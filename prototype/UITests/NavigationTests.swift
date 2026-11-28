@@ -38,6 +38,9 @@ final class NavigationTests: XCTestCase {
         if name.contains("testHostPresentation") {
             app.launchArguments.append("--probe-host-presentation")
         }
+        if name.contains("testHostPresentationUIKitCurrentContext") {
+            app.launchArguments.append("--probe-uikit-current-context")
+        }
         if name.contains("testCenterOverlay") {
             app.launchArguments.append("--probe-center-overlay")
         }
@@ -89,6 +92,14 @@ final class NavigationTests: XCTestCase {
     }
 
     func testHostPresentationUIKitFullScreenDefersDeepLinkUntilDismissal() {
+        verifyUIKitCoverDefersDeepLinkUntilDismissal()
+    }
+
+    func testHostPresentationUIKitCurrentContextDefersDeepLinkUntilDismissal() {
+        verifyUIKitCoverDefersDeepLinkUntilDismissal()
+    }
+
+    private func verifyUIKitCoverDefersDeepLinkUntilDismissal() {
         awaitLabel("probe-status") { $0 == self.home }
         app.buttons["probe-show-uikit-cover"].tap()
         awaitLabel("probe-uikit-cover-status") { $0 == self.home }
