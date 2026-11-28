@@ -264,7 +264,7 @@ internal sealed class AppNavStartupService : IAppNavStartupService
         {
             attached = await TryAttachAsync(window, windowId, attached);
 
-            _diagnostics.Write(
+            _diagnostics.WriteWithException(
                 NavigationDiagnosticEventKind.StartupFailed,
                 operationId,
                 "AppNav startup failed.",
@@ -272,7 +272,8 @@ internal sealed class AppNavStartupService : IAppNavStartupService
                     windowId,
                     (NavigationDiagnosticDataKeys.StartupOutcome, AppNavStartupOutcome.Failed.ToString()),
                     (NavigationDiagnosticDataKeys.ExceptionType, ex.GetType().FullName),
-                    (NavigationDiagnosticDataKeys.ExceptionMessage, ex.Message)));
+                    (NavigationDiagnosticDataKeys.ExceptionMessage, ex.Message)),
+                ex);
 
             return new AppNavStartupResult(
                 AppNavStartupOutcome.Failed,
@@ -289,7 +290,7 @@ internal sealed class AppNavStartupService : IAppNavStartupService
         }
         catch (Exception ex)
         {
-            _diagnostics.Write(
+            _diagnostics.WriteWithException(
                 NavigationDiagnosticEventKind.StartupFailed,
                 Guid.NewGuid().ToString("N"),
                 "Scheduled AppNav startup failed.",
@@ -297,7 +298,8 @@ internal sealed class AppNavStartupService : IAppNavStartupService
                     windowId,
                     (NavigationDiagnosticDataKeys.StartupOutcome, AppNavStartupOutcome.Failed.ToString()),
                     (NavigationDiagnosticDataKeys.ExceptionType, ex.GetType().FullName),
-                    (NavigationDiagnosticDataKeys.ExceptionMessage, ex.Message)));
+                    (NavigationDiagnosticDataKeys.ExceptionMessage, ex.Message)),
+                ex);
         }
     }
 
@@ -345,7 +347,7 @@ internal sealed class AppNavStartupService : IAppNavStartupService
                     clearException);
             }
 
-            _diagnostics.Write(
+            _diagnostics.WriteWithException(
                 NavigationDiagnosticEventKind.StartupStarted,
                 operationId,
                 "Invalid deferred navigation request store was cleared; startup will continue.",
@@ -353,7 +355,8 @@ internal sealed class AppNavStartupService : IAppNavStartupService
                     windowId,
                     (NavigationDiagnosticDataKeys.StartupDeferredRequestPending, false),
                     (NavigationDiagnosticDataKeys.ExceptionType, ex.GetType().FullName),
-                    (NavigationDiagnosticDataKeys.ExceptionMessage, ex.Message)));
+                    (NavigationDiagnosticDataKeys.ExceptionMessage, ex.Message)),
+                ex);
 
             return false;
         }
