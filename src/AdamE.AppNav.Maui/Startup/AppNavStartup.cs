@@ -33,7 +33,8 @@ public sealed class AppNavStartupOptions
     public TimeSpan AppLinkGracePeriod { get; set; } = TimeSpan.FromMilliseconds(250);
 
     /// <summary>
-    /// Creates the typed fallback route used when no external or deferred request is pending.
+    /// Creates the typed startup fallback route when startup continues without a successful app-link navigation.
+    /// Startup reports pending deferred requests through diagnostics and still evaluates the fallback.
     /// The route is wrapped in an in-app, canonical request for the startup window.
     /// </summary>
     public Func<IServiceProvider, CancellationToken, ValueTask<AppRoute?>>? FallbackRouteFactory { get; set; }
@@ -46,6 +47,11 @@ public sealed class AppNavStartupOptions
 
 public enum AppNavStartupOutcome
 {
+    /// <summary>
+    /// Legacy value recorded by the built-in startup service in the
+    /// <see cref="NavigationDiagnosticEventKind.StartupAppLinkPending"/> diagnostic event.
+    /// The service awaits buffered app-link dispatch before returning its startup result.
+    /// </summary>
     AppLinkPending,
     FallbackNavigated,
     NoNavigation,
@@ -105,7 +111,21 @@ internal sealed class AppNavStartupService : IAppNavStartupService
         ArgumentNullException.ThrowIfNull(window);
         ArgumentException.ThrowIfNullOrWhiteSpace(windowId);
 
+        // CreateWindow can call Start before MAUI has attached the Android activity. A restored
+        // modal needs the replacement window's native handler before its first push.
+        if (MainThread.IsMainThread && window.Handler is null && _windowAttachment.IsAwaitingReplacement(windowId))
+        {
+            window.Created += OnCreated;
+            return;
+        }
+
         _ = ObserveScheduledStartAsync(window, windowId);
+
+        void OnCreated(object? sender, EventArgs args)
+        {
+            window.Created -= OnCreated;
+            _ = ObserveScheduledStartAsync(window, windowId);
+        }
     }
 
     public ValueTask<AppNavStartupResult> StartAsync(
@@ -140,6 +160,7 @@ internal sealed class AppNavStartupService : IAppNavStartupService
     {
         var operationId = Guid.NewGuid().ToString("N");
         var attached = false;
+        bool replacingWindow = _windowAttachment.IsAwaitingReplacement(windowId);
 
         _diagnostics.Write(
             NavigationDiagnosticEventKind.StartupStarted,
@@ -191,6 +212,16 @@ internal sealed class AppNavStartupService : IAppNavStartupService
                             windowId,
                             (NavigationDiagnosticDataKeys.StartupDeferredRequestPending, true)));
                 }
+            }
+
+            // A replacement resumes the existing route. A freshly seeded navigator still needs its startup policy.
+            if (replacingWindow && _navigator.CurrentState.FindWindow(windowId) is not null)
+            {
+                attached = await AttachAsync(window, windowId, attached, cancellationToken);
+                return Complete(
+                    operationId,
+                    windowId,
+                    AppNavStartupOutcome.NoNavigation);
             }
 
             RouterNavigationRequest? fallbackRequest = await CreateFallbackRequestAsync(

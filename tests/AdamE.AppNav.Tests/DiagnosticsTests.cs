@@ -91,6 +91,70 @@ public sealed class DiagnosticsTests
     }
 
     [Fact]
+    public async Task NavigatorEmitsTimedDiagnosticsToHandlerAddedDuringPlanning()
+    {
+        var diagnostics = new NavigationDiagnostics();
+        var events = new List<NavigationDiagnosticEvent>();
+        var planningStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var continuePlanning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var timeout = TimeSpan.FromSeconds(5);
+        var innerPlanner = new TestPlanner();
+
+        var planner = new TestNavigationPlanner(async (context, cancellationToken) =>
+        {
+            planningStarted.SetResult();
+            await continuePlanning.Task.WaitAsync(timeout, cancellationToken);
+            return await innerPlanner.CreatePlanAsync(context, cancellationToken);
+        });
+
+        await using var navigator = new RouterNavigator(
+            TestRoutes.CreateTable(),
+            planner,
+            NullNavigationPresenter.Instance,
+            new RouterNavigatorOptions { Diagnostics = diagnostics });
+        var request = RouterNavigationRequest.FromUri(
+            new Uri("https://example.com/stores/northwind/products/123"),
+            NavigationRequestSource.Test);
+
+        long startedAt = Stopwatch.GetTimestamp();
+        Task<NavigationResult> navigation = navigator.NavigateAsync(request).AsTask();
+        await planningStarted.Task.WaitAsync(timeout);
+        diagnostics.EventWritten += (_, diagnosticEvent) => events.Add(diagnosticEvent);
+        continuePlanning.SetResult();
+        await navigation.WaitAsync(timeout);
+
+        Assert.Equal(
+            [
+                NavigationDiagnosticEventKind.PlanningCompleted,
+                NavigationDiagnosticEventKind.PresentationStarted,
+                NavigationDiagnosticEventKind.PresentationCompleted
+            ],
+            events.Select(static diagnosticEvent => diagnosticEvent.Kind));
+        double duration = Assert.IsType<double>(events[0].Data[NavigationDiagnosticDataKeys.DurationMs]);
+        Assert.InRange(duration, 0, Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds);
+    }
+
+    [Fact]
+    public async Task NavigatorInvokesCustomRedactorWithoutOtherDiagnosticConsumers()
+    {
+        var redactor = new CapturingRedactor();
+        var diagnostics = new NavigationDiagnostics(redactor: redactor);
+        await using var navigator = new RouterNavigator(
+            TestRoutes.CreateTable(),
+            new TestPlanner(),
+            NullNavigationPresenter.Instance,
+            new RouterNavigatorOptions { Diagnostics = diagnostics });
+
+        await navigator.NavigateAsync(RouterNavigationRequest.FromUri(
+            new Uri("https://example.com/stores/northwind/products/123"),
+            NavigationRequestSource.Test));
+
+        var diagnosticEvent = Assert.IsType<NavigationDiagnosticEvent>(redactor.Input);
+        Assert.Equal(NavigationDiagnosticEventKind.PresentationCompleted, diagnosticEvent.Kind);
+        Assert.IsType<double>(diagnosticEvent.Data[NavigationDiagnosticDataKeys.DurationMs]);
+    }
+
+    [Fact]
     public void SafeModeSanitizesBeforeObserversLoggersAndActivity()
     {
         var logger = new CapturingLogger();
@@ -541,27 +605,55 @@ public sealed class DiagnosticsTests
         Assert.True(notMatched.Data.ContainsKey(NavigationDiagnosticDataKeys.DurationMs));
     }
 
-    [Fact]
-    public async Task DiagnosticsMirrorEventsToLogger()
+    [Theory]
+    [InlineData(NavigationDiagnosticDataMode.Safe)]
+    [InlineData(NavigationDiagnosticDataMode.Full)]
+    public async Task DiagnosticsMirrorNavigationFailuresToLogger(NavigationDiagnosticDataMode mode)
     {
         var logger = new CapturingLogger();
-        var diagnostics = new NavigationDiagnostics(logger);
+        var diagnostics = new NavigationDiagnostics(logger, new NavigationDiagnosticsOptions { DataMode = mode });
         var navigator = new RouterNavigator(
             TestRoutes.CreateTable(),
             new TestPlanner(),
             new ThrowingPresenter(),
             new RouterNavigatorOptions { Diagnostics = diagnostics });
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => navigator
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => navigator
             .NavigateAsync(RouterNavigationRequest.FromRoute(
                 new TestRoutes.StoreRoute("northwind"), NavigationRequestSource.Test))
             .AsTask());
 
-        Assert.Contains(logger.Entries, entry =>
-            entry.Level == LogLevel.Error &&
+        var presentationFailure = Assert.Single(logger.Entries, entry =>
             entry.Message.Contains(nameof(NavigationDiagnosticEventKind.PresentationFailed), StringComparison.Ordinal));
-        Assert.Contains(logger.Entries, entry =>
+        var navigationFailure = Assert.Single(logger.Entries, entry =>
             entry.Message.Contains(nameof(NavigationDiagnosticEventKind.NavigationFailed), StringComparison.Ordinal));
+        Assert.Equal(LogLevel.Error, presentationFailure.Level);
+        Assert.Equal(LogLevel.Error, navigationFailure.Level);
+        Exception? expectedException = mode == NavigationDiagnosticDataMode.Full ? exception : null;
+        Assert.Same(expectedException, presentationFailure.Exception);
+        Assert.Same(expectedException, navigationFailure.Exception);
+    }
+
+    [Theory]
+    [InlineData(NavigationDiagnosticDataMode.Safe)]
+    [InlineData(NavigationDiagnosticDataMode.Full)]
+    public void DiagnosticsMirrorObserverFailuresToLogger(NavigationDiagnosticDataMode mode)
+    {
+        var logger = new CapturingLogger();
+        var diagnostics = new NavigationDiagnostics(logger, new NavigationDiagnosticsOptions { DataMode = mode });
+        var exception = new InvalidOperationException("Observer failed.");
+        diagnostics.EventWritten += (_, diagnosticEvent) =>
+        {
+            if (diagnosticEvent.Kind == NavigationDiagnosticEventKind.PlanningStarted)
+                throw exception;
+        };
+
+        diagnostics.Write(NavigationDiagnosticEventKind.PlanningStarted, "operation", "Planning started.");
+
+        var observerFailure = Assert.Single(logger.Entries, entry =>
+            entry.Message.Contains(nameof(NavigationDiagnosticEventKind.DiagnosticObserverFailed), StringComparison.Ordinal));
+        Assert.Equal(LogLevel.Error, observerFailure.Level);
+        Assert.Same(mode == NavigationDiagnosticDataMode.Full ? exception : null, observerFailure.Exception);
     }
 
     [Fact]
@@ -958,7 +1050,7 @@ public sealed class DiagnosticsTests
             Exception? exception,
             Func<TState, Exception?, string> formatter)
         {
-            Entries.Add(new LogEntry(logLevel, formatter(state, exception)));
+            Entries.Add(new LogEntry(logLevel, formatter(state, exception), exception));
             if (state is IEnumerable<KeyValuePair<string, object?>> properties &&
                 properties.FirstOrDefault(static pair => pair.Key is "Data" or "@Data").Value is
                     IReadOnlyDictionary<string, object?> data)
@@ -1016,5 +1108,5 @@ public sealed class DiagnosticsTests
             throw new InvalidOperationException("logger-secret");
     }
 
-    private sealed record LogEntry(LogLevel Level, string Message);
+    private sealed record LogEntry(LogLevel Level, string Message, Exception? Exception);
 }

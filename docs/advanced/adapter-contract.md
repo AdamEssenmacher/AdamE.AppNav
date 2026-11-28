@@ -32,6 +32,16 @@ using only public core APIs and is created with the router through
 ## Adapter owns
 
 - UI artifacts and mapping from `RouteEntry` to them;
+- how it lays out any `SplitNode` it presents: side by side when there is
+  room, or as one stack with the column `CompactColumn` names on top. Core
+  never learns which, and no plan depends on it. When the host closes the
+  secondary column itself, such as a native Back from its root in a
+  single-column window, the adapter reconciles to a state whose split has no
+  secondary column. A native pop inside either column reconciles to exactly
+  what the host shows, so a pop in the primary column beside a shown secondary
+  column keeps the secondary column, unlike a planned Back. An adapter that
+  cannot present splits refuses them with `NotSupportedException` before it
+  builds anything;
 - attaching each native artifact to its entry's lease, and detaching it once
   the artifact no longer uses the lease, including during rollback and
   shutdown, and finishing rollback before `ApplyAsync` throws;
@@ -82,6 +92,16 @@ and throws `StaleNavigationReconciliationException` before calling the
 presenter, leaving state and history unchanged. A queued event-path rejection
 is reported only through that diagnostic.
 
+A reconciliation counts as waiting from the moment it is raised or
+`ReconcileAsync` is called. Navigation, Back and refresh operations that are
+still queued give way to every waiting reconciliation, even ones that arrived
+after them, because the host already shows that state: a queued operation
+planned first would plan against state the host has left, and the
+reconciliation would then be rejected. A reconciliation never starts inline in
+its caller. To rely on this, submit the reconciliation before the operation it
+observed can release the lock, for example while that operation is still
+waiting for the host to accept its presentation.
+
 `BaseState` is compared by reference. An adapter tracks the state the router
 will hold when its reconciliation is admitted: the plan target of its last
 successful non-reconcile presentation, then the target of each reconciliation
@@ -103,7 +123,7 @@ structural verification and release, including inactive branches.
 
 The public adapter-contract test assembly exercises successful apply,
 failure/cancellation without commit, reconciliation, shutdown/event detachment,
-and Stack/BranchHost/Modal topology. A future Blazor adapter should satisfy the
+and Stack/BranchHost/Split/Modal topology. A future Blazor adapter should satisfy the
 same contract while owning browser history, component mapping, lifecycle, and
 storage rather than MAUI artifacts.
 

@@ -84,6 +84,7 @@ public sealed class PublicApiContractTests
                 "AdamE.AppNav.Policies.NavigationRequestPolicyContext",
                 "AdamE.AppNav.Policies.NavigationRequestTransformContext",
                 "AdamE.AppNav.Policies.RoutePlannerNotFoundException",
+                "AdamE.AppNav.Presentation.INavigationPresentationSettlement",
                 "AdamE.AppNav.Presentation.INavigationPresenter",
                 "AdamE.AppNav.Presentation.NavigationModalDeclaration",
                 "AdamE.AppNav.Presentation.NavigationModalPlacement",
@@ -138,6 +139,8 @@ public sealed class PublicApiContractTests
                 "AdamE.AppNav.State.NavigationNode",
                 "AdamE.AppNav.State.NavigationState",
                 "AdamE.AppNav.State.RouteEntry",
+                "AdamE.AppNav.State.SplitColumn",
+                "AdamE.AppNav.State.SplitNode",
                 "AdamE.AppNav.State.StackNode",
                 "AdamE.AppNav.State.WindowNode"
             ]);

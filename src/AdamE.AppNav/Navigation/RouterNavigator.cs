@@ -26,7 +26,8 @@ internal sealed class RouterNavigator : IRouterNavigator
     private readonly RouterNavigationDiagnostics _diagnostics;
     private readonly RouteEntryLeaseRegistry? _entryLeases;
     private readonly TimeSpan _entryLeaseShutdownWarningDelay;
-    private readonly SemaphoreSlim _operationLock = new(1, 1);
+    // Admits waiting reconciliations ahead of queued navigation, Back and refresh operations.
+    private readonly RouterOperationGate _operationLock = new();
     private readonly Lock _lifetimeGate = new();
     private readonly Lock _reconciliationGate = new();
     private readonly TaskCompletionSource<bool> _shutdownCompletion =
@@ -35,11 +36,12 @@ internal sealed class RouterNavigator : IRouterNavigator
     private readonly int _maxHistoryEntries;
     private Task _reconciliationQueue = Task.CompletedTask;
     private Task _entryLeaseDrain = Task.CompletedTask;
+    private Task _settlementDrain = Task.CompletedTask;
     private int _activeOperations;
     private bool _shutdownStarted;
     private bool _shutdownSignalIssued;
     private bool _shutdownCancellationCompleted;
-    private bool _operationLockDisposed;
+    private bool _shutdownCompleted;
 
     public RouterNavigator(
         RouteTable routes,
@@ -119,7 +121,7 @@ internal sealed class RouterNavigator : IRouterNavigator
             CancellationToken operationCancellation = CreateOperationCancellation(
                 cancellationToken,
                 out linkedCancellation);
-            await _operationLock.WaitAsync(operationCancellation).ConfigureAwait(false);
+            await _operationLock.EnterOperationAsync(operationCancellation).ConfigureAwait(false);
             lockTaken = true;
             operationCancellation.ThrowIfCancellationRequested();
             return await NavigateCoreAsync(request, operationCancellation).ConfigureAwait(false);
@@ -157,7 +159,7 @@ internal sealed class RouterNavigator : IRouterNavigator
             CancellationToken operationCancellation = CreateOperationCancellation(
                 cancellationToken,
                 out linkedCancellation);
-            await _operationLock.WaitAsync(operationCancellation).ConfigureAwait(false);
+            await _operationLock.EnterOperationAsync(operationCancellation).ConfigureAwait(false);
             lockTaken = true;
             operationCancellation.ThrowIfCancellationRequested();
             return await BackCoreAsync(request, operationCancellation).ConfigureAwait(false);
@@ -186,7 +188,7 @@ internal sealed class RouterNavigator : IRouterNavigator
             CancellationToken operationCancellation = CreateOperationCancellation(
                 cancellationToken,
                 out linkedCancellation);
-            await _operationLock.WaitAsync(operationCancellation).ConfigureAwait(false);
+            await _operationLock.ReserveReconciliation().EnterAsync(operationCancellation).ConfigureAwait(false);
             lockTaken = true;
             operationCancellation.ThrowIfCancellationRequested();
             return await ReconcileAdmittedAsync(reconciliation, operationCancellation).ConfigureAwait(false);
@@ -209,7 +211,7 @@ internal sealed class RouterNavigator : IRouterNavigator
             BeginOperation();
             operationAdmitted = true;
             CancellationToken operationCancellation = CreateOperationCancellation(cancellationToken, out linkedCancellation);
-            await _operationLock.WaitAsync(operationCancellation).ConfigureAwait(false);
+            await _operationLock.EnterOperationAsync(operationCancellation).ConfigureAwait(false);
             lockTaken = true;
             operationCancellation.ThrowIfCancellationRequested();
             // Read only AFTER admission: preceding navigation may still be committing while this request queues.
@@ -221,23 +223,24 @@ internal sealed class RouterNavigator : IRouterNavigator
             var plan = new NavigationPlan(state, NavigationPlanKind.Refresh, "Native host recreation");
             using RouterNavigationActivityScope activity =
                 _diagnostics.StartActivity("Navigation.Refresh", operationId, plan.Kind.ToString());
-            var timer = Stopwatch.StartNew();
+            var startedAt = Stopwatch.GetTimestamp();
             _diagnostics.Write(NavigationDiagnosticEventKind.PresentationStarted, operationId, plan.Kind.ToString());
             try
             {
                 _entryLeases?.BeginPresentation();
+                RecordPresentationSettlement(state, plan.Kind, operationId);
                 await _presenter.ApplyAsync(plan,
                     new NavigationPresentationContext(request, route, state, operationId), operationCancellation)
                     .ConfigureAwait(false);
                 _diagnostics.Write(NavigationDiagnosticEventKind.PresentationCompleted, operationId, plan.Kind.ToString(),
-                    RouterNavigationDiagnostics.Duration(timer));
+                    RouterNavigationDiagnostics.Duration(startedAt));
                 activity.SetStatus(ActivityStatusCode.Ok);
             }
             catch (Exception exception)
             {
                 activity.SetStatus(ActivityStatusCode.Error);
                 _diagnostics.WriteFailure(NavigationDiagnosticEventKind.PresentationFailed,
-                    operationId, plan.Kind.ToString(), exception, timer);
+                    operationId, plan.Kind.ToString(), exception, startedAt);
                 throw;
             }
             finally
@@ -295,7 +298,7 @@ internal sealed class RouterNavigator : IRouterNavigator
         var operationId = Guid.NewGuid().ToString("N");
         using RouterNavigationActivityScope activity =
             _diagnostics.StartActivity("Navigation.Navigate", operationId, request);
-        var operationTimer = Stopwatch.StartNew();
+        var operationStartedAt = Stopwatch.GetTimestamp();
         AppRoute? route = null;
 
         try
@@ -311,15 +314,18 @@ internal sealed class RouterNavigator : IRouterNavigator
             activity.SetTag("navigation.route_template", routeDefinition?.Template.Value);
             activity.SetTag("navigation.disposition", effectiveRequest.Disposition);
 
-            var planningTimer = Stopwatch.StartNew();
-            _diagnostics.Write(
-                NavigationDiagnosticEventKind.PlanningStarted,
-                operationId,
-                route.GetType().Name,
-                RouterNavigationDiagnostics.RequestData(
-                    effectiveRequest,
-                    (NavigationDiagnosticDataKeys.RouteType, route.GetType().FullName),
-                    (NavigationDiagnosticDataKeys.RequestDisposition, effectiveRequest.Disposition.ToString())));
+            var planningStartedAt = Stopwatch.GetTimestamp();
+            if (_diagnostics.MayWrite)
+            {
+                _diagnostics.Write(
+                    NavigationDiagnosticEventKind.PlanningStarted,
+                    operationId,
+                    route.GetType().Name,
+                    RouterNavigationDiagnostics.RequestData(
+                        effectiveRequest,
+                        (NavigationDiagnosticDataKeys.RouteType, route.GetType().FullName),
+                        (NavigationDiagnosticDataKeys.RequestDisposition, effectiveRequest.Disposition.ToString())));
+            }
             NavigationPlan plan;
             try
             {
@@ -331,6 +337,7 @@ internal sealed class RouterNavigator : IRouterNavigator
                     RouteEntryLeaseRegistry.ValidateUniqueEntryIds(plan.TargetState, "App navigation planner");
                 if (RouteEntryLeaseNavigation.TryGetLease(request, out RouteEntryLease? sentLease) &&
                     sentLease.EntryId is { } sentEntryId &&
+                    _diagnostics.MayWrite &&
                     !RouteEntryLeaseRegistry.EntryIds(plan.TargetState).Contains(sentEntryId))
                 {
                     // The lease will be abandoned when the request ends; say why instead of leaving it silent.
@@ -341,13 +348,16 @@ internal sealed class RouterNavigator : IRouterNavigator
                         RouterNavigationDiagnostics.Data((NavigationDiagnosticDataKeys.PlanKind, plan.Kind.ToString())));
                 }
                 activity.SetTag("navigation.plan_kind", plan.Kind);
-                _diagnostics.Write(
-                    NavigationDiagnosticEventKind.PlanningCompleted,
-                    operationId,
-                    plan.Kind.ToString(),
-                    RouterNavigationDiagnostics.Duration(planningTimer,
-                        (NavigationDiagnosticDataKeys.PlanKind, plan.Kind.ToString()),
-                        (NavigationDiagnosticDataKeys.ContextualFallback, plan.ContextualFallback)));
+                if (_diagnostics.MayWrite)
+                {
+                    _diagnostics.Write(
+                        NavigationDiagnosticEventKind.PlanningCompleted,
+                        operationId,
+                        plan.Kind.ToString(),
+                        RouterNavigationDiagnostics.Duration(planningStartedAt,
+                            (NavigationDiagnosticDataKeys.PlanKind, plan.Kind.ToString()),
+                            (NavigationDiagnosticDataKeys.ContextualFallback, plan.ContextualFallback)));
+                }
             }
             catch (Exception ex)
             {
@@ -356,32 +366,39 @@ internal sealed class RouterNavigator : IRouterNavigator
                     operationId,
                     route.GetType().Name,
                     ex,
-                    planningTimer,
+                    planningStartedAt,
                     (NavigationDiagnosticDataKeys.RouteType, route.GetType().FullName));
                 throw;
             }
 
             AppRoute finalRoute = ResolvePresentedRoute(plan.TargetState, effectiveRequest.WindowId, route);
             RouterNavigationRequest finalizedRequest = effectiveRequest;
-            var presentationTimer = Stopwatch.StartNew();
-            _diagnostics.Write(
-                NavigationDiagnosticEventKind.PresentationStarted,
-                operationId,
-                plan.Kind.ToString(),
-                RouterNavigationDiagnostics.Data((NavigationDiagnosticDataKeys.PlanKind, plan.Kind.ToString())));
+            var presentationStartedAt = Stopwatch.GetTimestamp();
+            if (_diagnostics.MayWrite)
+            {
+                _diagnostics.Write(
+                    NavigationDiagnosticEventKind.PresentationStarted,
+                    operationId,
+                    plan.Kind.ToString(),
+                    RouterNavigationDiagnostics.Data((NavigationDiagnosticDataKeys.PlanKind, plan.Kind.ToString())));
+            }
             try
             {
                 _entryLeases?.BeginPresentation();
+                RecordPresentationSettlement(CurrentState, plan.Kind, operationId);
                 await _presenter.ApplyAsync(
                     plan,
                     new NavigationPresentationContext(finalizedRequest, finalRoute, CurrentState, operationId),
                     cancellationToken).ConfigureAwait(false);
-                _diagnostics.Write(
-                    NavigationDiagnosticEventKind.PresentationCompleted,
-                    operationId,
-                    plan.Kind.ToString(),
-                    RouterNavigationDiagnostics.Duration(presentationTimer,
-                        (NavigationDiagnosticDataKeys.PlanKind, plan.Kind.ToString())));
+                if (_diagnostics.MayWrite)
+                {
+                    _diagnostics.Write(
+                        NavigationDiagnosticEventKind.PresentationCompleted,
+                        operationId,
+                        plan.Kind.ToString(),
+                        RouterNavigationDiagnostics.Duration(presentationStartedAt,
+                            (NavigationDiagnosticDataKeys.PlanKind, plan.Kind.ToString())));
+                }
             }
             catch (Exception ex)
             {
@@ -390,7 +407,7 @@ internal sealed class RouterNavigator : IRouterNavigator
                     operationId,
                     plan.Kind.ToString(),
                     ex,
-                    presentationTimer,
+                    presentationStartedAt,
                     (NavigationDiagnosticDataKeys.PlanKind, plan.Kind.ToString()));
                 _entryLeases?.Abandon(CurrentState);
                 throw;
@@ -401,6 +418,7 @@ internal sealed class RouterNavigator : IRouterNavigator
             History = History.Push(
                 CreateHistoryEntry(finalizedRequest, finalRoute, CurrentState),
                 _maxHistoryEntries);
+            RecordPresentationSettlement(CurrentState, plan.Kind, operationId);
             activity.SetStatus(ActivityStatusCode.Ok);
 
             return new NavigationResult(finalRoute, plan, CurrentState, true);
@@ -413,7 +431,7 @@ internal sealed class RouterNavigator : IRouterNavigator
                 operationId,
                 route?.GetType().Name ?? request.Uri?.ToString() ?? request.Source.ToString(),
                 ex,
-                operationTimer);
+                operationStartedAt);
             throw;
         }
     }
@@ -425,7 +443,7 @@ internal sealed class RouterNavigator : IRouterNavigator
         var operationId = Guid.NewGuid().ToString("N");
         using RouterNavigationActivityScope activity =
             _diagnostics.StartActivity("Navigation.Back", operationId, backRequest.Source.ToString());
-        var timer = Stopwatch.StartNew();
+        var startedAt = Stopwatch.GetTimestamp();
 
         var backContext = new BackNavigationContext(CurrentState, backRequest.WindowId, operationId);
         string? diagnosticWindowId =
@@ -456,20 +474,20 @@ internal sealed class RouterNavigator : IRouterNavigator
                     NavigationDiagnosticEventKind.BackUnhandled,
                     operationId,
                     "No host accepted back navigation.",
-                    RouterNavigationDiagnostics.Duration(timer,
+                    RouterNavigationDiagnostics.Duration(startedAt,
                         (NavigationDiagnosticDataKeys.WindowId, diagnosticWindowId)));
                 activity.SetStatus(ActivityStatusCode.Ok);
                 return BackNavigationResult.Unhandled;
             }
 
-            string backPlanSource = $"Back navigator '{_backNavigator.GetType().Name}'";
+            var backPlanSource = NavigationValidationSource.ForBackNavigator(_backNavigator.GetType());
             NavigationStateValidator.ValidatePlan(plan, backPlanSource);
             if (_entryLeases is not null)
                 RouteEntryLeaseRegistry.ValidateUniqueEntryIds(plan.TargetState, backPlanSource);
             var policyContext = new BackNavigationPolicyContext(backRequest, backContext, plan);
             foreach (IBackNavigationPolicy policy in _backNavigationPolicies)
             {
-                var policyTimer = Stopwatch.StartNew();
+                var policyStartedAt = Stopwatch.GetTimestamp();
                 string policyName = policy.GetType().FullName ?? policy.GetType().Name;
                 _diagnostics.Write(
                     NavigationDiagnosticEventKind.BackPolicyStarted,
@@ -494,7 +512,7 @@ internal sealed class RouterNavigator : IRouterNavigator
                         operationId,
                         decision.ToString(),
                         RouterNavigationDiagnostics.Duration(
-                            policyTimer,
+                            policyStartedAt,
                             (NavigationDiagnosticDataKeys.PolicyType, policyName),
                             (NavigationDiagnosticDataKeys.Decision, decision.ToString())));
                 }
@@ -505,7 +523,7 @@ internal sealed class RouterNavigator : IRouterNavigator
                         operationId,
                         policyName,
                         ex,
-                        policyTimer,
+                        policyStartedAt,
                         (NavigationDiagnosticDataKeys.PolicyType, policyName));
                     throw;
                 }
@@ -517,7 +535,7 @@ internal sealed class RouterNavigator : IRouterNavigator
                         operationId,
                         policyName,
                         RouterNavigationDiagnostics.Duration(
-                            timer,
+                            startedAt,
                             (NavigationDiagnosticDataKeys.PolicyType, policyName),
                             (NavigationDiagnosticDataKeys.WindowId, diagnosticWindowId)));
                     activity.SetStatus(ActivityStatusCode.Ok);
@@ -535,10 +553,11 @@ internal sealed class RouterNavigator : IRouterNavigator
                 operationId,
                 plan.Kind.ToString(),
                 RouterNavigationDiagnostics.Data((NavigationDiagnosticDataKeys.PlanKind, plan.Kind.ToString())));
-            var presentationTimer = Stopwatch.StartNew();
+            var presentationStartedAt = Stopwatch.GetTimestamp();
             try
             {
                 _entryLeases?.BeginPresentation();
+                RecordPresentationSettlement(CurrentState, plan.Kind, operationId);
                 await _presenter.ApplyAsync(
                     plan,
                     new NavigationPresentationContext(request, route, CurrentState, operationId),
@@ -547,7 +566,7 @@ internal sealed class RouterNavigator : IRouterNavigator
                     NavigationDiagnosticEventKind.PresentationCompleted,
                     operationId,
                     plan.Kind.ToString(),
-                    RouterNavigationDiagnostics.Duration(presentationTimer,
+                    RouterNavigationDiagnostics.Duration(presentationStartedAt,
                         (NavigationDiagnosticDataKeys.PlanKind, plan.Kind.ToString())));
             }
             catch (Exception ex)
@@ -557,7 +576,7 @@ internal sealed class RouterNavigator : IRouterNavigator
                     operationId,
                     plan.Kind.ToString(),
                     ex,
-                    presentationTimer,
+                    presentationStartedAt,
                     (NavigationDiagnosticDataKeys.PlanKind, plan.Kind.ToString()));
                 _entryLeases?.Abandon(CurrentState);
                 throw;
@@ -567,12 +586,13 @@ internal sealed class RouterNavigator : IRouterNavigator
             _entryLeases?.Commit(CurrentState);
             History = History.Push(CreateHistoryEntry(request, route, CurrentState),
                 _maxHistoryEntries);
+            RecordPresentationSettlement(CurrentState, plan.Kind, operationId);
 
             _diagnostics.Write(
                 NavigationDiagnosticEventKind.BackCompleted,
                 operationId,
                 plan.Reason ?? "Back handled.",
-                RouterNavigationDiagnostics.Duration(timer,
+                RouterNavigationDiagnostics.Duration(startedAt,
                     (NavigationDiagnosticDataKeys.PlanKind, plan.Kind.ToString())));
             activity.SetStatus(ActivityStatusCode.Ok);
             return BackNavigationResult.CompletedBy(new NavigationResult(route, plan, CurrentState, true));
@@ -585,7 +605,7 @@ internal sealed class RouterNavigator : IRouterNavigator
                 operationId,
                 backRequest.WindowId ?? "active",
                 ex,
-                timer);
+                startedAt);
             throw;
         }
     }
@@ -598,7 +618,7 @@ internal sealed class RouterNavigator : IRouterNavigator
         var operationId = Guid.NewGuid().ToString("N");
         using RouterNavigationActivityScope activity =
             _diagnostics.StartActivity("Navigation.Reconcile", operationId, reconciliation.Source.ToString());
-        var timer = Stopwatch.StartNew();
+        var startedAt = Stopwatch.GetTimestamp();
         AppRoute route = request.Route ?? new ReconciledRoute();
         var plan = new NavigationPlan(reconciliation.TargetState, NavigationPlanKind.Reconcile, reconciliation.Reason);
 
@@ -615,7 +635,7 @@ internal sealed class RouterNavigator : IRouterNavigator
                 NavigationDiagnosticEventKind.ReconciliationRejected,
                 operationId,
                 reconciliation.Source.ToString(),
-                RouterNavigationDiagnostics.Duration(timer,
+                RouterNavigationDiagnostics.Duration(startedAt,
                     (NavigationDiagnosticDataKeys.ReconciliationSource, reconciliation.Source.ToString())));
             activity.SetStatus(ActivityStatusCode.Error);
             throw new StaleNavigationReconciliationException(
@@ -632,7 +652,7 @@ internal sealed class RouterNavigator : IRouterNavigator
 
             AppRoute finalRoute = ResolvePresentedRoute(plan.TargetState, request.WindowId, route);
             RouterNavigationRequest finalizedRequest = request;
-            var presentationTimer = Stopwatch.StartNew();
+            var presentationStartedAt = Stopwatch.GetTimestamp();
             _diagnostics.Write(
                 NavigationDiagnosticEventKind.PresentationStarted,
                 operationId,
@@ -641,6 +661,7 @@ internal sealed class RouterNavigator : IRouterNavigator
             try
             {
                 _entryLeases?.BeginPresentation();
+                RecordPresentationSettlement(CurrentState, plan.Kind, operationId);
                 await _presenter.ApplyAsync(
                     plan,
                     new NavigationPresentationContext(finalizedRequest, finalRoute, CurrentState, operationId),
@@ -649,7 +670,7 @@ internal sealed class RouterNavigator : IRouterNavigator
                     NavigationDiagnosticEventKind.PresentationCompleted,
                     operationId,
                     plan.Kind.ToString(),
-                    RouterNavigationDiagnostics.Duration(presentationTimer,
+                    RouterNavigationDiagnostics.Duration(presentationStartedAt,
                         (NavigationDiagnosticDataKeys.PlanKind, plan.Kind.ToString())));
             }
             catch (Exception ex)
@@ -659,7 +680,7 @@ internal sealed class RouterNavigator : IRouterNavigator
                     operationId,
                     plan.Kind.ToString(),
                     ex,
-                    presentationTimer,
+                    presentationStartedAt,
                     (NavigationDiagnosticDataKeys.PlanKind, plan.Kind.ToString()));
                 _entryLeases?.Abandon(CurrentState);
                 throw;
@@ -670,12 +691,13 @@ internal sealed class RouterNavigator : IRouterNavigator
             History = History.Push(
                 CreateHistoryEntry(finalizedRequest, finalRoute, CurrentState),
                 _maxHistoryEntries);
+            RecordPresentationSettlement(CurrentState, plan.Kind, operationId);
 
             _diagnostics.Write(
                 NavigationDiagnosticEventKind.ReconciliationCompleted,
                 operationId,
                 reconciliation.Source.ToString(),
-                RouterNavigationDiagnostics.Duration(timer,
+                RouterNavigationDiagnostics.Duration(startedAt,
                     (NavigationDiagnosticDataKeys.ReconciliationSource, reconciliation.Source.ToString())));
             activity.SetStatus(ActivityStatusCode.Ok);
             return new NavigationResult(finalRoute, plan, CurrentState, false);
@@ -684,8 +706,32 @@ internal sealed class RouterNavigator : IRouterNavigator
         {
             activity.SetStatus(ActivityStatusCode.Error);
             _diagnostics.WriteFailure(NavigationDiagnosticEventKind.ReconciliationFailed, operationId,
-                reconciliation.Source.ToString(), ex, timer);
+                reconciliation.Source.ToString(), ex, startedAt);
             throw;
+        }
+    }
+
+    private void RecordPresentationSettlement(NavigationState state, NavigationPlanKind kind, string operationId)
+    {
+        if (_presenter is INavigationPresentationSettlement settlement)
+        {
+            RouterOperationContext context = CurrentOperationContext.Value!;
+            context.Settlement = new(settlement, state, kind, operationId);
+        }
+    }
+
+    private async Task NotifyPresentationSettledAsync(INavigationPresentationSettlement settlement,
+        NavigationState state, NavigationPlanKind kind, string operationId)
+    {
+        var startedAt = Stopwatch.GetTimestamp();
+        try
+        {
+            await settlement.OnPresentationSettledAsync(state, operationId).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            _diagnostics.WriteFailure(NavigationDiagnosticEventKind.PresentationSettlementFailed,
+                operationId, kind.ToString(), exception, startedAt);
         }
     }
 
@@ -700,17 +746,21 @@ internal sealed class RouterNavigator : IRouterNavigator
             lock (_reconciliationGate)
             {
                 NavigationReconciliation reconciliation = e.Reconciliation;
+                // Take its place in line now, in report order, so a navigation queued behind the current operation
+                // gives way to it.
+                RouterOperationGate.Reservation reservation = _operationLock.ReserveReconciliation();
                 _reconciliationQueue = _reconciliationQueue
                     .ContinueWith(
                         static async (_, state) =>
                         {
-                            (RouterNavigator navigator, NavigationReconciliation nextReconciliation) =
-                                ((RouterNavigator, NavigationReconciliation))state!;
+                            (RouterNavigator navigator, NavigationReconciliation nextReconciliation,
+                                RouterOperationGate.Reservation nextReservation) =
+                                ((RouterNavigator, NavigationReconciliation, RouterOperationGate.Reservation))state!;
                             var lockTaken = false;
                             RouterOperationContext? operationContext = null;
                             try
                             {
-                                await navigator._operationLock.WaitAsync(
+                                await nextReservation.EnterAsync(
                                     navigator._shutdownCancellation.Token).ConfigureAwait(false);
                                 lockTaken = true;
                                 navigator._shutdownCancellation.Token.ThrowIfCancellationRequested();
@@ -728,7 +778,7 @@ internal sealed class RouterNavigator : IRouterNavigator
                                     operationAdmitted: true);
                             }
                         },
-                        (this, reconciliation),
+                        (this, reconciliation, reservation),
                         CancellationToken.None,
                         TaskContinuationOptions.None,
                         TaskScheduler.Default)
@@ -763,7 +813,7 @@ internal sealed class RouterNavigator : IRouterNavigator
                 operationId,
                 "Queued presenter reconciliation failed.",
                 ex,
-                Stopwatch.StartNew());
+                Stopwatch.GetTimestamp());
         }
     }
 
@@ -830,7 +880,7 @@ internal sealed class RouterNavigator : IRouterNavigator
         try
         {
             if (lockTaken)
-                _operationLock.Release();
+                _operationLock.Exit();
         }
         finally
         {
@@ -840,10 +890,60 @@ internal sealed class RouterNavigator : IRouterNavigator
             }
             finally
             {
+                // Register settlement while this operation still holds admission. Once the count reaches
+                // zero a pending shutdown completes, and a settlement started after that would escape the
+                // drain disposal waits on.
+                StartPresentationSettlement(operationContext);
                 if (operationAdmitted)
                     EndOperation();
             }
         }
+
+        if (operationContext?.Settlement is { } settlement)
+        {
+            operationContext.Settlement = null;
+            // Cleanup runs independently of router admission. Do not flow an active operation
+            // context into arbitrary presenter code.
+            if (ExecutionContext.IsFlowSuppressed())
+                _ = Task.Run(SettleAsync);
+            else
+                using (ExecutionContext.SuppressFlow())
+                    _ = Task.Run(SettleAsync);
+
+            Task SettleAsync() => NotifyPresentationSettledAsync(
+                settlement.Presenter, settlement.State, settlement.Kind, settlement.OperationId);
+        }
+    }
+
+    private void StartPresentationSettlement(RouterOperationContext? operationContext)
+    {
+        if (operationContext?.Settlement is not { } settlement)
+            return;
+
+        operationContext.Settlement = null;
+        // Cleanup runs independently of router admission and never blocks the operation, but disposal
+        // waits for it. Do not flow an active operation context into arbitrary presenter code.
+        Task settling;
+        if (ExecutionContext.IsFlowSuppressed())
+        {
+            settling = Task.Run(SettleAsync);
+        }
+        else
+        {
+            using (ExecutionContext.SuppressFlow())
+                settling = Task.Run(SettleAsync);
+        }
+
+        lock (_lifetimeGate)
+        {
+            // A faulted drain is dropped rather than chained: its failure was already reported.
+            _settlementDrain = _settlementDrain.IsCompleted
+                ? settling
+                : Task.WhenAll(_settlementDrain, settling);
+        }
+
+        Task SettleAsync() => NotifyPresentationSettledAsync(
+            settlement.Presenter, settlement.State, settlement.Kind, settlement.OperationId);
     }
 
     private bool TryBeginOperation()
@@ -868,9 +968,9 @@ internal sealed class RouterNavigator : IRouterNavigator
                 throw new InvalidOperationException("Router operation admission count became negative.");
 
             if (_shutdownStarted && _shutdownSignalIssued && _shutdownCancellationCompleted &&
-                _activeOperations == 0 && !_operationLockDisposed)
+                _activeOperations == 0 && !_shutdownCompleted)
             {
-                _operationLockDisposed = true;
+                _shutdownCompleted = true;
                 completeShutdown = true;
             }
         }
@@ -927,9 +1027,9 @@ internal sealed class RouterNavigator : IRouterNavigator
                     _shutdownSignalIssued = true;
 
                 if (_shutdownStarted && _shutdownSignalIssued && _shutdownCancellationCompleted &&
-                    _activeOperations == 0 && !_operationLockDisposed)
+                    _activeOperations == 0 && !_shutdownCompleted)
                 {
-                    _operationLockDisposed = true;
+                    _shutdownCompleted = true;
                     completeShutdown = true;
                 }
             }
@@ -956,9 +1056,9 @@ internal sealed class RouterNavigator : IRouterNavigator
         lock (_lifetimeGate)
         {
             _shutdownCancellationCompleted = true;
-            if (_shutdownStarted && _shutdownSignalIssued && _activeOperations == 0 && !_operationLockDisposed)
+            if (_shutdownStarted && _shutdownSignalIssued && _activeOperations == 0 && !_shutdownCompleted)
             {
-                _operationLockDisposed = true;
+                _shutdownCompleted = true;
                 completeShutdown = true;
             }
         }
@@ -971,23 +1071,39 @@ internal sealed class RouterNavigator : IRouterNavigator
     {
         try
         {
-            _operationLock.Dispose();
             _shutdownCancellation.Dispose();
         }
         finally
         {
-            if (_entryLeaseDrain.IsCompletedSuccessfully)
+            Task entryLeaseDrain = _entryLeaseDrain;
+            Task settlementDrain;
+            lock (_lifetimeGate)
+                settlementDrain = _settlementDrain;
+
+            if (entryLeaseDrain.IsCompletedSuccessfully && settlementDrain.IsCompleted)
                 _shutdownCompletion.TrySetResult(true);
             else
-                _ = CompleteShutdownAfterEntryLeasesAsync();
+                _ = CompleteShutdownAfterDrainsAsync(entryLeaseDrain, settlementDrain);
         }
     }
 
-    private async Task CompleteShutdownAfterEntryLeasesAsync()
+    private async Task CompleteShutdownAfterDrainsAsync(Task entryLeaseDrain, Task settlementDrain)
     {
+        // Settlement releases what an entry lease may still be waiting on, so it is awaited first. Its
+        // failures are reported through diagnostics and never change an operation's outcome, so they must
+        // not fault disposal either: disposal only waits for settlement to finish.
         try
         {
-            await _entryLeaseDrain.ConfigureAwait(false);
+            await settlementDrain.ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Reported when it happened; nothing further to surface here.
+        }
+
+        try
+        {
+            await entryLeaseDrain.ConfigureAwait(false);
             _shutdownCompletion.TrySetResult(true);
         }
         catch (Exception ex)
@@ -1064,6 +1180,9 @@ internal sealed class RouterNavigator : IRouterNavigator
         return linkedCancellation.Token;
     }
 
+    private readonly record struct PresentationSettlement(INavigationPresentationSettlement Presenter,
+        NavigationState State, NavigationPlanKind Kind, string OperationId);
+
     private sealed class RouterOperationContext(
         RouterNavigator navigator,
         RouterOperationContext? parent)
@@ -1073,6 +1192,7 @@ internal sealed class RouterNavigator : IRouterNavigator
         public RouterNavigator? ActiveNavigator => Volatile.Read(ref _activeNavigator);
 
         public RouterOperationContext? Parent { get; } = parent;
+        public PresentationSettlement? Settlement { get; set; }
 
         public void Deactivate()
         {

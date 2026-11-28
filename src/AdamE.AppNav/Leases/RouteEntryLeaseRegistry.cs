@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using AdamE.AppNav.Internal;
 using AdamE.AppNav.Navigation;
 using AdamE.AppNav.State;
 
@@ -163,7 +164,7 @@ public sealed class RouteEntryLeaseRegistry
     }
 
     // One occurrence, one lease: with leases configured, an entry ID may appear only once in a state.
-    internal static void ValidateUniqueEntryIds(NavigationState state, string source)
+    internal static void ValidateUniqueEntryIds(NavigationState state, NavigationValidationSource source)
     {
         var ids = new HashSet<string>(StringComparer.Ordinal);
         foreach (string entryId in EnumerateEntryIds(state))
@@ -675,6 +676,12 @@ public sealed class RouteEntryLeaseRegistry
             case BranchHostNode branchHost:
                 foreach (NavigationBranch branch in branchHost.Branches)
                     AddEntryIds(branch.Content, ids);
+                break;
+            // Both columns are committed state, shown side by side or not, so both keep their leases.
+            case SplitNode split:
+                AddEntryIds(split.Primary, ids);
+                if (split.Secondary is not null)
+                    AddEntryIds(split.Secondary, ids);
                 break;
             case ModalNode modal:
                 ids.Add(modal.RouteEntry.Id);

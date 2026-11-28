@@ -95,8 +95,14 @@ while (( SECONDS < deadline )); do
     # Only into the check app's own window: a dialog in front would take the key. Otherwise the press waits for the
     # next pass, and the report and crash checks below still run.
     if clear_anr; then
-      "${ADB[@]}" shell input keyevent KEYCODE_BACK
-      "${ADB[@]}" shell run-as "$PACKAGE" rm -f files/appnav-android-press
+      if ! "${ADB[@]}" shell input keyevent KEYCODE_BACK ||
+         ! "${ADB[@]}" shell run-as "$PACKAGE" rm -f files/appnav-android-press; then
+        echo "Could not send or acknowledge the Back key." >&2
+        report >&2
+        focus
+        "${ADB[@]}" shell am force-stop "$PACKAGE" >/dev/null 2>&1 || true
+        exit 1
+      fi
       continue
     fi
   fi

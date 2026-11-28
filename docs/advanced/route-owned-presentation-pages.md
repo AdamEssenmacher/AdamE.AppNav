@@ -43,8 +43,8 @@ modal without a navigation stack cannot push presentation pages.
 
 ## Lifecycle hooks
 
-With `UseScopedPages`, the page factory opens an [entry lease](entry-leases.md)
-for each route-entry occurrence it presents and gives that lease one DI scope.
+The MAUI page factory opens an [entry lease](entry-leases.md) for each
+route-entry occurrence it presents and gives that lease one DI scope.
 A page rebuilt for an entry that is still committed resolves from the same
 scope, and the scope is disposed only after the commit that drops the entry and
 the release of every page built for it. When the application opened the entry's
@@ -63,6 +63,17 @@ A hook cannot synchronously or asynchronously re-enter `NavigateAsync`,
 `BackAsync`, or `ReconcileAsync` on the same `IRouterNavigator`. Begin any
 follow-up navigation after the hook and its owning router operation complete.
 Reentrant calls fail immediately with `InvalidOperationException`.
+
+## Window recreation
+
+When MAUI destroys the attached window, AppNav drops its native pages. It keeps
+the committed routes, logical modals, and live route-entry scopes. Navigation
+during the gap updates the logical state. Starting the replacement window
+rebuilds fresh pages and restores logical modals after attaching the new root.
+Route-owned presentation pages are transient and must be opened again.
+
+Destruction skips page-release hooks on abandoned pages. Keep resources that
+must be disposed independently of a page in its DI scope or route-entry lease.
 
 ## Transaction and Back behavior
 

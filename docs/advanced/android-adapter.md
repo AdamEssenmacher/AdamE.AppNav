@@ -108,6 +108,12 @@ commits nothing. If a page's lease retires after it was built while the router
 still shows its entry, the operation applies the same plan again, and the retired
 lease then gets its placeholder.
 
+Caller cancellation no longer applies after native acceptance, including when
+the presenter retries with a placeholder for a retired committed lease. The
+router commits once the replacement is verified and retirement finishes. If
+the accepted navigation fails safely and cannot complete, the presenter asks
+the host to reapply the router's committed state after the failure.
+
 Dialogs are not disposed. `Dialog.Dismiss` queues its dismiss message, and a
 disposed peer of a dialog subclass cannot be activated again when that message
 arrives, which crashes the app. A dialog out of the window is what makes its
@@ -162,8 +168,9 @@ attaching, a real `Recreate()` with a dialog showing, an operation on a stopped
 activity, one canceled there, an activity stopped during a page build, a rollback
 after the activity stopped, an operation waiting for the next activity, a finishing activity and
 disposal mid-operation; the first-draw gate holding and then opening; and, through a real router, lease release order,
-placeholders, presenter-opened leases and the router host. The release workflow
-runs them on API 28 and API 36 emulators. `eng/verify.sh native-android`
+placeholders, presenter-opened leases, the router host and cancellation after
+acceptance. The release workflow runs them on API 28 and API 36 emulators.
+`eng/verify.sh native-android`
 publishes the same app fully trimmed, so the package stays trim-clean.
 
 ## Next steps

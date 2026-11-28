@@ -132,7 +132,7 @@ public sealed class RouteTemplate
         {
             if (segment.ParameterName is null)
             {
-                segments.Add(Uri.EscapeDataString(segment.Literal!));
+                segments.Add(segment.EscapedLiteral!);
                 continue;
             }
 
@@ -169,15 +169,25 @@ public sealed class RouteTemplate
                     throw new InvalidOperationException(
                         $"Path parameter '{segment.ParameterName}' value '{value}' does not satisfy constraint '{segment.Constraint}'.");
                 case true:
-                    segments.AddRange(catchAllSegments!.Select(Uri.EscapeDataString));
+                    foreach (string part in catchAllSegments!)
+                        segments.Add(FormatParameterSegment(segment.ParameterName, part));
                     continue;
                 default:
-                    segments.Add(Uri.EscapeDataString(value));
+                    segments.Add(FormatParameterSegment(segment.ParameterName, value));
                     break;
             }
         }
 
         return "/" + string.Join("/", segments);
+    }
+
+    private static string FormatParameterSegment(string parameterName, string value)
+    {
+        if (value is "." or "..")
+            throw new InvalidOperationException(
+                $"Path parameter '{parameterName}' cannot contain the dot segment '{value}'.");
+
+        return Uri.EscapeDataString(value);
     }
 
     internal bool IsOptionalParameter(string name)
@@ -307,6 +317,9 @@ public sealed class RouteTemplate
         {
             TemplateSegment segment = segments[i];
 
+            if (segment.Literal is "." or "..")
+                throw new ArgumentException($"Route template '{template}' contains the literal dot segment '{segment.Literal}'.");
+
             if (segment.ParameterName is not null && !seenNames.Add(segment.ParameterName))
                 throw new ArgumentException(
                     $"Route template '{template}' contains duplicate parameter '{segment.ParameterName}'.");
@@ -400,6 +413,8 @@ public sealed class RouteTemplate
         bool IsOptional,
         bool IsCatchAll)
     {
+        public string? EscapedLiteral { get; private init; }
+
         public int Precedence =>
             Literal is not null ? 5 :
             Constraint is not null ? 4 :
@@ -409,7 +424,10 @@ public sealed class RouteTemplate
 
         public static TemplateSegment ForLiteral(string value)
         {
-            return new TemplateSegment(value, null, null, false, false);
+            return new TemplateSegment(value, null, null, false, false)
+            {
+                EscapedLiteral = Uri.EscapeDataString(value)
+            };
         }
 
         public static TemplateSegment Parameter(string name, string? constraint, bool optional)

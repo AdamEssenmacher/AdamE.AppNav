@@ -106,6 +106,22 @@ public sealed class NavigationDiagnostics
         }
     }
 
+    // A conservative check for callers that would otherwise construct a payload before Write.
+    internal bool MayWrite
+    {
+        get
+        {
+            if (!_enabled)
+                return false;
+
+            if (_logger is not null || _redactor is not null || Activity.Current is not null)
+                return true;
+
+            lock (_gate)
+                return _eventWritten is not null || _observers.Count != 0;
+        }
+    }
+
     /// <summary>
     /// Writes a navigation diagnostic event.
     /// </summary>
@@ -120,6 +136,18 @@ public sealed class NavigationDiagnostics
         string operationId,
         string message,
         IReadOnlyDictionary<string, object?>? data = null,
+        LogLevel? severity = null,
+        NavigationDiagnosticPhase? phase = null)
+    {
+        WriteWithException(kind, operationId, message, data, exception: null, severity, phase);
+    }
+
+    internal void WriteWithException(
+        NavigationDiagnosticEventKind kind,
+        string operationId,
+        string message,
+        IReadOnlyDictionary<string, object?>? data,
+        Exception? exception,
         LogLevel? severity = null,
         NavigationDiagnosticPhase? phase = null)
     {
@@ -163,7 +191,7 @@ public sealed class NavigationDiagnostics
             effectivePhase);
         NavigationDiagnosticEvent diagnosticEvent = PrepareEvent(rawEvent);
 
-        TryMirrorToLogger(diagnosticEvent);
+        TryMirrorToLogger(diagnosticEvent, exception);
         TryMirrorToActivity(diagnosticEvent);
 
         // Observer callbacks must never become part of the navigation control flow.
@@ -216,7 +244,7 @@ public sealed class NavigationDiagnostics
             NavigationDiagnosticPhase.Diagnostics);
         NavigationDiagnosticEvent failureEvent = PrepareEvent(rawFailureEvent);
 
-        TryMirrorToLogger(failureEvent);
+        TryMirrorToLogger(failureEvent, exception);
         TryMirrorToActivity(failureEvent);
 
         EventHandler<NavigationDiagnosticEvent>? eventWritten;
@@ -283,11 +311,11 @@ public sealed class NavigationDiagnostics
         }
     }
 
-    private void TryMirrorToLogger(NavigationDiagnosticEvent diagnosticEvent)
+    private void TryMirrorToLogger(NavigationDiagnosticEvent diagnosticEvent, Exception? exception)
     {
         try
         {
-            MirrorToLogger(diagnosticEvent);
+            MirrorToLogger(diagnosticEvent, exception);
         }
         catch
         {
@@ -307,13 +335,14 @@ public sealed class NavigationDiagnostics
         }
     }
 
-    private void MirrorToLogger(NavigationDiagnosticEvent diagnosticEvent)
+    private void MirrorToLogger(NavigationDiagnosticEvent diagnosticEvent, Exception? exception)
     {
         if (_logger is null || !_logger.IsEnabled(diagnosticEvent.Severity))
             return;
 
         _logger.Log(
             diagnosticEvent.Severity,
+            _dataMode == NavigationDiagnosticDataMode.Full && _redactor is null ? exception : null,
             "Navigation {Kind} ({Phase}) operation {OperationId}: {Message} {@Data}",
             diagnosticEvent.Kind,
             diagnosticEvent.Phase,
@@ -439,6 +468,7 @@ public sealed class NavigationDiagnostics
                 NavigationDiagnosticEventKind.EntryLeaseReleaseFailed or
                 NavigationDiagnosticEventKind.EntryLeaseShutdownWaiting or
                 NavigationDiagnosticEventKind.PresentationCompleted or
+                NavigationDiagnosticEventKind.PresentationSettlementFailed or
                 NavigationDiagnosticEventKind.PresentationFailed =>
                 NavigationDiagnosticPhase.Presentation,
             NavigationDiagnosticEventKind.DeferredRequestStoreQuarantined or
