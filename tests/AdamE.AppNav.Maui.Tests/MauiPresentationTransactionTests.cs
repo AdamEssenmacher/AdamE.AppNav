@@ -1159,6 +1159,95 @@ public sealed class MauiPresentationTransactionTests
         await presenter.StartShutdown();
     }
 
+    [UIFact]
+    public Task DestroyingWindowDuringModalPushCommitsNavigationForReplacement() =>
+        AssertNavigationAcrossWindowDestructionAsync();
+
+    [UIFact]
+    public Task CallerCancellationDuringWindowDestructionPreventsCommit() =>
+        AssertNavigationAcrossWindowDestructionAsync(cancelRequest: true);
+
+    [UIFact]
+    public Task NativeFailureDuringWindowDestructionPreventsCommit() =>
+        AssertNavigationAcrossWindowDestructionAsync(
+            pushFailure: new InvalidOperationException("Injected native failure."));
+
+    private static async Task AssertNavigationAcrossWindowDestructionAsync(
+        bool cancelRequest = false,
+        Exception? pushFailure = null)
+    {
+        var nativeOperations = new FaultingNativeOperations();
+        var presenter = new MauiNavigationPresenter(
+            new InstrumentedRoutePageFactory(),
+            nativeOperations: nativeOperations);
+        var routes = RouteTable.Create(builder => builder.MapRoute<TestRoute>("/tests/{id}"));
+        await using var navigator = new RouterNavigator(routes, new ModalPlanner(), presenter);
+        using var cancellation = new CancellationTokenSource();
+        var oldWindow = new Window();
+        await navigator.NavigateAsync(new TestRoute("home"));
+        await presenter.AttachWindowAsync(oldWindow);
+        ((Microsoft.Maui.IWindow)oldWindow).Created();
+        var oldRoot = Assert.IsType<NavigationPage>(oldWindow.Page);
+
+        var pushStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishPush = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        nativeOperations.AfterModalPush = async () =>
+        {
+            pushStarted.SetResult();
+            await finishPush.Task;
+            if (pushFailure is not null)
+                throw pushFailure;
+        };
+
+        Task<NavigationResult> navigation =
+            navigator.NavigateAsync(new TestRoute("editor"), cancellation.Token).AsTask();
+        Page oldModal;
+        try
+        {
+            await pushStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            oldModal = Assert.Single(oldRoot.Navigation.ModalStack);
+            Assert.Single(navigator.History.Entries);
+            ((Microsoft.Maui.IWindow)oldWindow).Destroying();
+            if (cancelRequest)
+                cancellation.Cancel();
+        }
+        finally
+        {
+            nativeOperations.AfterModalPush = null;
+            finishPush.SetResult();
+        }
+
+        if (cancelRequest)
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => navigation.WaitAsync(TimeSpan.FromSeconds(5)));
+        else if (pushFailure is not null)
+            Assert.Same(pushFailure, await Record.ExceptionAsync(() => navigation.WaitAsync(TimeSpan.FromSeconds(5))));
+        else
+            Assert.Equal(new TestRoute("editor"), (await navigation.WaitAsync(TimeSpan.FromSeconds(5))).Route);
+
+        var replacement = new Window();
+        await presenter.AttachWindowAsync(replacement);
+        var replacementRoot = Assert.IsType<NavigationPage>(replacement.Page);
+        Assert.NotSame(oldRoot, replacementRoot);
+        var logicalModals = navigator.CurrentState.ActiveWindow!.Modals;
+        var nativeModals = replacementRoot.Navigation.ModalStack;
+        if (cancelRequest || pushFailure is not null)
+        {
+            Assert.Single(navigator.History.Entries);
+            Assert.Empty(logicalModals);
+            Assert.Empty(nativeModals);
+        }
+        else
+        {
+            Assert.Equal(2, navigator.History.Entries.Count);
+            Assert.Equal(new TestRoute("editor"), Assert.Single(logicalModals).RouteEntry.Route);
+            Page replacementModal = Assert.Single(nativeModals);
+            Assert.NotSame(oldModal, replacementModal);
+            Assert.Equal("editor-entry", MauiPresentationMetadata.GetRouteEntryId(replacementModal));
+        }
+
+        await presenter.StartShutdown();
+    }
+
     private static string[] NativeRouteEntryIds(NavigationPage navigationPage)
     {
         return navigationPage.Navigation.NavigationStack
@@ -1399,6 +1488,18 @@ public sealed class MauiPresentationTransactionTests
         }
     }
 
+    private sealed class ModalPlanner : IAppNavigationPlanner
+    {
+        public ValueTask<NavigationPlan> CreatePlanAsync(
+            NavigationPlanningContext context,
+            CancellationToken cancellationToken = default)
+        {
+            var route = Assert.IsType<TestRoute>(context.Route);
+            return ValueTask.FromResult(new NavigationPlan(
+                route.Id == "home" ? ModalState() : ModalState(route.Id)));
+        }
+    }
+
     private sealed record TestRoute(string Id) : AppRoute;
 
     private sealed record NativePresentationSnapshot(
@@ -1593,6 +1694,8 @@ public sealed class MauiPresentationTransactionTests
 
         public Action<Page>? BeforeModalPush { get; set; }
 
+        public Func<Task>? AfterModalPush { get; set; }
+
         public bool AlwaysFailPush { get; set; }
 
         public bool BlockNextPush { get; set; }
@@ -1672,6 +1775,8 @@ public sealed class MauiPresentationTransactionTests
         {
             BeforeModalPush?.Invoke(host);
             await MauiNativeNavigationOperations.Instance.PushModalAsync(host, page, animated);
+            if (AfterModalPush is { } afterModalPush)
+                await afterModalPush();
             ThrowAfterMutation(NativeMutation.PushModal);
         }
 

@@ -840,16 +840,14 @@ internal sealed class MauiNavigationPresenter :
     {
         cancellationToken.ThrowIfCancellationRequested();
         ValidatePlanForMaui(plan);
-        if (!_nativeTreeEpoch.IsOpen)
+        MauiNativeTreeEpoch epoch = _nativeTreeEpoch;
+        if (!epoch.IsOpen)
         {
-            foreach (string entryId in CreateRouteEntryMap(plan.TargetState).Keys)
-                _pageFactory.PrepareEntry(entryId);
-            _lastState = _routerState = plan.TargetState;
-            _lastNavigationPresentationContext = context;
+            CommitWithoutNativePresentation(plan.TargetState, context);
             return;
         }
-        using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _nativeTreeEpoch.CancellationToken);
-        cancellationToken = operation.Token;
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, epoch.CancellationToken);
+        CancellationToken nativeCancellation = operation.Token;
         bool previousSuppressReconciliation = _suppressReconciliation;
         _suppressReconciliation = true;
         _activeOperationId = context.OperationId;
@@ -884,18 +882,19 @@ internal sealed class MauiNavigationPresenter :
                         CurrentPage,
                         context.OperationId,
                         isNavigationTarget: window.Modals.Count == 0,
-                        cancellationToken,
+                        nativeCancellation,
                         placement: MauiBranchHostPlacement.WindowRoot);
 
                 await SetCurrentPageAsync(nextRoot);
-                await ApplyModalsAsync(nextRoot, window.Modals, context.OperationId, cancellationToken);
+                await ApplyModalsAsync(nextRoot, window.Modals, context.OperationId, nativeCancellation);
             }
 
-            cancellationToken.ThrowIfCancellationRequested();
+            CheckNativeTree();
             SuppressedNavigationPopFold popFold = await FoldSuppressedNavigationPopsAsync(
                 plan.TargetState,
                 transaction,
-                cancellationToken);
+                nativeCancellation);
+            CheckNativeTree();
             VerifyPresentation(popFold.EffectiveState, context.OperationId);
             _lastState = popFold.EffectiveState;
             _activeTransaction = null;
@@ -908,6 +907,12 @@ internal sealed class MauiNavigationPresenter :
         }
         catch (Exception presentationException)
         {
+            bool interruptedByWindowDestruction = ReferenceEquals(_activeTransaction, transaction) &&
+                !epoch.IsOpen &&
+                (presentationException is MauiNativeTreeInvalidatedException ||
+                 presentationException is OperationCanceledException canceled &&
+                 nativeCancellation.IsCancellationRequested &&
+                 canceled.CancellationToken == nativeCancellation);
             _activeTransaction = null;
             _activePresentationOperation = null;
             try
@@ -919,7 +924,14 @@ internal sealed class MauiNavigationPresenter :
                 DiscardSuppressedNavigationPops();
             }
 
-            throw;
+            if (!interruptedByWindowDestruction)
+                throw;
+
+            // Window destruction abandons the native transaction. Caller cancellation and
+            // shutdown can still win while its branch-host updates are being disposed.
+            cancellationToken.ThrowIfCancellationRequested();
+            _shutdownCancellation.Token.ThrowIfCancellationRequested();
+            CommitWithoutNativePresentation(plan.TargetState, context);
         }
         finally
         {
@@ -930,6 +942,22 @@ internal sealed class MauiNavigationPresenter :
             if (!previousSuppressReconciliation)
                 ScheduleSuppressedNativeChangeDrain();
         }
+
+        void CheckNativeTree()
+        {
+            if (!epoch.IsOpen)
+                throw new MauiNativeTreeInvalidatedException();
+
+            nativeCancellation.ThrowIfCancellationRequested();
+        }
+    }
+
+    private void CommitWithoutNativePresentation(NavigationState state, NavigationPresentationContext context)
+    {
+        foreach (string entryId in CreateRouteEntryMap(state).Keys)
+            _pageFactory.PrepareEntry(entryId);
+        _lastState = _routerState = state;
+        _lastNavigationPresentationContext = context;
     }
 
     private void ValidatePlanForMaui(NavigationPlan plan)
