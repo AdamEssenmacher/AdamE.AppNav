@@ -8,6 +8,7 @@ using AdamE.AppNav.Routing;
 using AdamE.AppNav.State;
 using BenchmarkDotNet.Attributes;
 using BenchmarkDotNet.Running;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace AdamE.AppNav.Benchmarks;
 
@@ -519,6 +520,24 @@ internal static class AllocationBudgetRunner
                 $"DeferredSerializationBenchmarks.JsonRoundTripSnapshot/{routeCount}",
                 () => deferred.JsonRoundTripSnapshot());
         }
+
+        foreach (bool useNullLogger in new[] { false, true })
+        {
+            using var router = new RouterDiagnosticsBudgetFixture(useNullLogger ? NullLogger.Instance : null);
+            string logger = useNullLogger ? "NullLogger" : "NoLogger";
+
+            // Pin these caps below the cost of eager diagnostics, including after budget regeneration.
+            yield return new AllocationScenario(
+                $"RouterDiagnostics.BackWithPolicy/{logger}", router.Back,
+                PinnedBudget: 2800, Prepare: router.PrepareBack);
+            router.PrepareReconciliation();
+            yield return new AllocationScenario(
+                $"RouterDiagnostics.Reconcile/{logger}", router.Reconcile,
+                PinnedBudget: 1920, IncludeWorkerThreads: true);
+            yield return new AllocationScenario(
+                $"RouterDiagnostics.Refresh/{logger}", router.Refresh,
+                PinnedBudget: 600);
+        }
     }
 
     private static long MeasureMedianAllocatedBytesPerOperation(AllocationScenario scenario)
@@ -535,7 +554,10 @@ internal static class AllocationBudgetRunner
     private static void WarmScenario(AllocationScenario scenario)
     {
         for (var i = 0; i < OperationsPerBatch; i++)
+        {
+            scenario.Prepare?.Invoke();
             _sink = scenario.Invoke();
+        }
     }
 
     private static long MeasureBatch(AllocationScenario scenario)
@@ -544,16 +566,36 @@ internal static class AllocationBudgetRunner
         GC.WaitForPendingFinalizers();
         GC.Collect();
 
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < OperationsPerBatch; i++)
-            _sink = scenario.Invoke();
-
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        long allocated = 0;
+        if (scenario.Prepare is { } prepare)
+        {
+            for (var i = 0; i < OperationsPerBatch; i++)
+            {
+                prepare();
+                long before = ReadAllocatedBytes();
+                _sink = scenario.Invoke();
+                allocated += ReadAllocatedBytes() - before;
+            }
+        }
+        else
+        {
+            long before = ReadAllocatedBytes();
+            for (var i = 0; i < OperationsPerBatch; i++)
+                _sink = scenario.Invoke();
+            allocated = ReadAllocatedBytes() - before;
+        }
         return (long)Math.Ceiling(allocated / (double)OperationsPerBatch);
+
+        // Reconciliation yields to the thread pool even when the router is uncontended.
+        long ReadAllocatedBytes() => scenario.IncludeWorkerThreads
+            ? GC.GetTotalAllocatedBytes(precise: true)
+            : GC.GetAllocatedBytesForCurrentThread();
     }
 
     private sealed record AllocationScenario(
         string Name,
         Func<object?> Invoke,
-        long? PinnedBudget = null);
+        long? PinnedBudget = null,
+        Action? Prepare = null,
+        bool IncludeWorkerThreads = false);
 }
