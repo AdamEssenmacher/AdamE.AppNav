@@ -783,10 +783,8 @@ public sealed class RouteEntryLeaseTests : IAsyncLifetime
             workRan = true;
             return ValueTask.CompletedTask;
         });
-        lease.Close();
         host.FailInvocations = true;
-
-        lease.Retire();
+        lease.Close();
         RouteEntryLeaseReleaseException fatal = await host.Fatal.Task.WaitAsync(Timeout);
 
         Assert.Equal("one", fatal.EntryId);
@@ -794,7 +792,9 @@ public sealed class RouteEntryLeaseTests : IAsyncLifetime
         Assert.False(workRan);
         Assert.False(resourceDisposed);
         Assert.False(lease.Released.IsCompleted);
-        await Assert.ThrowsAnyAsync<Exception>(() => router.DisposeAsync().AsTask().WaitAsync(Timeout));
+        var disposalFailure = await Assert.ThrowsAsync<RouteEntryLeaseReleaseException>(
+            () => router.DisposeAsync().AsTask().WaitAsync(Timeout));
+        Assert.Same(fatal, disposalFailure);
         Assert.False(resourceDisposed);
     }
 
