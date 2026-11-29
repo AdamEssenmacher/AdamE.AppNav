@@ -105,9 +105,18 @@ class NavigationBranchStateTests {
     private fun assertMaintenanceReshape(operation: String) {
         val scene = DetailScene()
         scene.editDetail()
-        scene.show("inbox", operation = operation, insertUnderDetail = true)
-        scene.assertDetail("edited")
-        scene.assertReportedStack("inbox-entry", "extra", "detail-5")
+        compose.mainClock.autoAdvance = false
+        try {
+            scene.show("inbox", operation = operation, insertUnderDetail = true)
+            for (frame in 1..10) {
+                compose.mainClock.advanceTimeByFrame()
+                scene.assertDetail("edited")
+                if (scene.hasReportedCurrentRevision()) break
+            }
+            scene.assertReportedStack("inbox-entry", "extra", "detail-5")
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
     }
 
     private inner class DetailScene {
@@ -150,7 +159,11 @@ class NavigationBranchStateTests {
                     transition = NavigationPresentationTransition(operation = operation),
                 )
             }
-            compose.waitForIdle()
+            if (compose.mainClock.autoAdvance) compose.waitForIdle()
+        }
+
+        fun hasReportedCurrentRevision() = compose.runOnIdle {
+            observations.lastOrNull()?.revision == target.value.revision
         }
 
         fun assertReportedStack(vararg entries: String) {
