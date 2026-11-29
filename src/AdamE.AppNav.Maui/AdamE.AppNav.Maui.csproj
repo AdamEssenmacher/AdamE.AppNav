@@ -45,6 +45,8 @@
 
 	<ItemGroup>
 		<!-- Share implementation with core without exposing its internals to the production adapter. -->
+		<Compile Include="..\AdamE.AppNav\Requests\DeferredNavigationRequestReplayLease.cs"
+		         Link="Requests\DeferredNavigationRequestReplayLease.cs" />
 		<Compile Include="..\AdamE.AppNav\Internal\OperationShutdown.cs"
 		         Link="Internal\OperationShutdown.cs" />
 		<Compile Include="..\AdamE.AppNav\Navigation\PresentedRouteTraversal.cs"

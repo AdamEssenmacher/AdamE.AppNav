@@ -216,6 +216,46 @@ public sealed class DeferredNavigationRequestStoreTests
     }
 
     [Fact]
+    public async Task ReplayLease_DisposalWaitsForAcknowledgementAndAsynchronousRelease()
+    {
+        var finishAcknowledgement = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        var lease = new DeferredNavigationRequestReplayLease(
+            [new(Guid.NewGuid(), Request("first", NavigationRequestSource.AppLink))],
+            (_, _) => new ValueTask(finishAcknowledgement.Task),
+            () =>
+            {
+                releaseStarted.SetResult();
+                return new ValueTask(finishRelease.Task);
+            },
+            static () => 0);
+
+        Task acknowledgement = lease.AcknowledgeAsync(0).AsTask();
+        Task disposal = lease.DisposeAsync().AsTask();
+
+        try
+        {
+            Assert.False(releaseStarted.Task.IsCompleted);
+            Assert.False(disposal.IsCompleted);
+
+            finishAcknowledgement.SetResult();
+            await acknowledgement.WaitAsync(timeout);
+            await releaseStarted.Task.WaitAsync(timeout);
+            Assert.False(disposal.IsCompleted);
+        }
+        finally
+        {
+            finishAcknowledgement.TrySetResult();
+            finishRelease.TrySetResult();
+        }
+
+        await disposal.WaitAsync(timeout);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => lease.AcknowledgeAsync(0).AsTask());
+    }
+
+    [Fact]
     public async Task EnqueueAsync_NullRequest_Throws()
     {
         var store = new InMemoryDeferredNavigationRequestStore();
