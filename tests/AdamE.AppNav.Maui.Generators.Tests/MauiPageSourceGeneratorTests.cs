@@ -528,6 +528,8 @@ public sealed class MauiPageSourceGeneratorTests
                     double scale = double.NaN,
                     double offset = 0.84551240822557006,
                     float ratio = 0.1f,
+                    double doubleNegativeZero = -0.0,
+                    float floatNegativeZero = -0.0f,
                     Span<byte> buffer = default) { }
             }
             """;
@@ -547,6 +549,8 @@ public sealed class MauiPageSourceGeneratorTests
         Assert.Contains("global::System.Double.NaN", generated);
         Assert.Contains("0.84551240822557006d", generated);
         Assert.Contains("0.100000001f", generated);
+        Assert.Contains("-0.0d", generated);
+        Assert.Contains("-0.0f", generated);
         AssertCompileClean(result.Compilation);
     }
 
