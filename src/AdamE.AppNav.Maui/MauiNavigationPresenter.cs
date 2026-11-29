@@ -1027,8 +1027,8 @@ internal sealed class MauiNavigationPresenter :
             try
             {
                 DiscardSuppressedNativeChanges();
-                // Retry any remaining first-presentation pops before rebuilding detaches their host.
-                await transaction.DismissFirstPresentationModalsAsync();
+                // Retry any remaining modal pops on the replacement root before rebuilding detaches it.
+                await transaction.DismissModalsOnReplacementRootAsync();
                 await RebuildStateFromScratchAsync(
                     transaction.RollbackChanges.EffectiveState,
                     operationId,
@@ -4181,9 +4181,9 @@ internal sealed class MauiNavigationPresenter :
                 _presenter.InvokeRootPageChanged(_presenter.CurrentPage);
         }
 
-        public async ValueTask DismissFirstPresentationModalsAsync()
+        public async ValueTask DismissModalsOnReplacementRootAsync()
         {
-            if (_previousCurrentPage is not null || _presenter.CurrentPage is not { } host)
+            if (_presenter.CurrentPage is not { } host || ReferenceEquals(host, _previousCurrentPage))
                 return;
 
             while (host.Navigation.ModalStack is [.., Page modal] && _createdPages.Contains(modal))
@@ -4224,7 +4224,7 @@ internal sealed class MauiNavigationPresenter :
                 }
 
                 // Replacing Window.Page can clear MAUI's logical modal stack before native dismissal finishes.
-                await DismissFirstPresentationModalsAsync();
+                await DismissModalsOnReplacementRootAsync();
                 _presenter.CurrentPage = _previousCurrentPage;
                 if (_previousAttachedWindow is not null)
                     _presenter._nativeOperations.SetWindowPage(
