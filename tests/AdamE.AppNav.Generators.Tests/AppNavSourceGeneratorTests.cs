@@ -6,6 +6,7 @@ using AdamE.AppNav.Generators;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Text;
 
 namespace AdamE.AppNav.Generators.Tests;
 
@@ -18,6 +19,69 @@ public static class ReferencedMetadataKeys
 
 public sealed class AppNavSourceGeneratorTests
 {
+    [Fact]
+    public void RouteEmissionIsCachedUntilMappingChanges()
+    {
+        const string declarations = """
+            using AdamE.AppNav;
+            using Route = AdamE.AppNav.Routing.AppNavRouteAttribute;
+
+            [Route("/shared")]
+            public sealed partial record FirstRoute : AppRoute;
+            public sealed partial record FirstRoute;
+
+            [Route("/shared")]
+            public sealed record SecondRoute : AppRoute;
+            """;
+        CSharpCompilation compilation = CreateCompilation("Commerce.Sample", declarations);
+        SyntaxTree declarationTree = compilation.SyntaxTrees.Single();
+        SyntaxTree unrelatedTree = CSharpSyntaxTree.ParseText("class Unrelated { int Value() => 1; }");
+        compilation = compilation.AddSyntaxTrees(unrelatedTree);
+
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            [new AppNavSourceGenerator().AsSourceGenerator()],
+            driverOptions: new GeneratorDriverOptions(default, trackIncrementalGeneratorSteps: true));
+        driver = driver.RunGenerators(compilation);
+        GeneratorRunResult initial = driver.GetRunResult().Results.Single();
+        Diagnostic initialDiagnostic = Assert.Single(initial.Diagnostics, diagnostic => diagnostic.Id == "APPNAV009");
+
+        compilation = compilation.ReplaceSyntaxTree(
+            unrelatedTree, unrelatedTree.WithChangedText(SourceText.From(
+                "class Unrelated { int Value() => 2; }")));
+        driver = driver.RunGenerators(compilation);
+        Assert.Equal(IncrementalStepRunReason.Cached, GetEmissionReason(driver.GetRunResult().Results.Single()));
+
+        const string comment = "// Moved declarations\n";
+        SyntaxTree movedTree = declarationTree.WithChangedText(SourceText.From(comment + declarations));
+        compilation = compilation.ReplaceSyntaxTree(declarationTree, movedTree);
+        driver = driver.RunGenerators(compilation);
+        GeneratorRunResult moved = driver.GetRunResult().Results.Single();
+        Assert.Equal(IncrementalStepRunReason.Cached, GetEmissionReason(moved));
+        Diagnostic movedDiagnostic = Assert.Single(moved.Diagnostics, diagnostic => diagnostic.Id == "APPNAV009");
+        Assert.Same(movedTree, movedDiagnostic.Location.SourceTree);
+        Assert.Equal(initialDiagnostic.Location.SourceSpan.Start + comment.Length, movedDiagnostic.Location.SourceSpan.Start);
+
+        string changed = declarations.Replace(
+            "[Route(\"/shared\")]\npublic sealed record SecondRoute",
+            "[Route(\"/changed\")]\npublic sealed record SecondRoute",
+            StringComparison.Ordinal);
+        compilation = compilation.ReplaceSyntaxTree(movedTree, movedTree.WithChangedText(
+            SourceText.From(comment + changed)));
+        driver = driver.RunGenerators(compilation);
+        GeneratorRunResult updated = driver.GetRunResult().Results.Single();
+        Assert.Equal(IncrementalStepRunReason.Modified, GetEmissionReason(updated));
+        Assert.Empty(updated.Diagnostics);
+        Assert.Contains("\"/changed\"", Assert.Single(updated.GeneratedSources).SourceText.ToString(), StringComparison.Ordinal);
+
+        static IncrementalStepRunReason GetEmissionReason(GeneratorRunResult result)
+        {
+            IncrementalGeneratorRunStep step = Assert.Single(result.TrackedOutputSteps.Values
+                .SelectMany(static steps => steps),
+                static step => step.Inputs.Single().Source.Name == "RouteSource");
+            return Assert.Single(step.Outputs).Reason;
+        }
+    }
+
     [Theory]
     [InlineData("""
         [AppNavRoute("/routes/{id}")]

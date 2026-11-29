@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Linq;
 using System.Text;
@@ -18,66 +19,89 @@ public sealed class MauiPageSourceGenerator : IIncrementalGenerator
 {
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
-        IncrementalValueProvider<(Compilation Compilation, AnalyzerConfigOptionsProvider Options)> input =
-            context.CompilationProvider.Combine(context.AnalyzerConfigOptionsProvider);
+        var declarations = context.SyntaxProvider.ForAttributeWithMetadataName(
+                MauiPageSymbols.MauiRoutePageAttributeName,
+                static (node, _) => node is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax,
+                static (attributeContext, _) => AnalyzePage(attributeContext))
+            .Where(static result => result is not null)
+            .Select(static (result, _) => result!);
 
-        context.RegisterSourceOutput(input, static (productionContext, value) =>
-            Execute(productionContext, value.Compilation, value.Options));
+        var rootNamespace = context.CompilationProvider
+            .Select(static (compilation, _) => compilation.AssemblyName)
+            .Combine(context.AnalyzerConfigOptionsProvider)
+            .Select(static (input, _) => NamespaceFacts.GetRootNamespace(input.Left, input.Right));
+
+        var mappings = declarations.Where(static result => result.Mapping is not null)
+            .Select(static (result, _) => result.Mapping!).Collect();
+        var source = mappings.Combine(rootNamespace).WithTrackingName("PageSource");
+        context.RegisterSourceOutput(source, static (production, input) =>
+        {
+            if (!input.Left.IsEmpty)
+                production.AddSource("AppNavMauiPages.g.cs", SourceText.From(
+                    MauiPageSourceEmitter.Emit(input.Right, input.Left), Encoding.UTF8));
+        });
+
+        context.RegisterSourceOutput(
+            declarations.SelectMany(static (result, _) => result.Diagnostics),
+            static (production, diagnostic) => production.ReportDiagnostic(diagnostic));
+
+        var pages = declarations.Where(static result => result.Page.HasValue)
+            .Select(static (result, _) => result.Page!.Value).Collect();
+        context.RegisterSourceOutput(pages, static (production, input) =>
+            ValidatePageMappings(input, production.ReportDiagnostic));
     }
 
-    private static void Execute(
-        SourceProductionContext context,
-        Compilation compilation,
-        AnalyzerConfigOptionsProvider options)
+    private static PageAnalysis? AnalyzePage(GeneratorAttributeSyntaxContext context)
     {
+        if (context.TargetSymbol is not INamedTypeSymbol type ||
+            SymbolFacts.GetGeneratorAttribute(context, MauiPageSymbols.MauiRoutePageAttributeName) is not { } attribute)
+            return null;
+
+        Compilation compilation = context.SemanticModel.Compilation;
         MauiPageSymbols symbols = MauiPageSymbols.Create(compilation);
         if (symbols.AppRoute is null || symbols.MauiRoutePageAttribute is null)
-            return;
+            return null;
 
-        List<PageModel> pages = new();
-        foreach (INamedTypeSymbol type in SymbolWalker.GetAllTypes(compilation.GlobalNamespace))
-        {
-            if (!SymbolFacts.IsDeclaredInSource(type))
-                continue;
+        var diagnostics = ImmutableArray.CreateBuilder<Diagnostic>();
+        PageModel? model = PageModelFactory.TryCreate(type, attribute, symbols, compilation, diagnostics.Add);
+        return model is null
+            ? new PageAnalysis(null, null, diagnostics.ToImmutable())
+            : new PageAnalysis(
+                MauiPageSourceEmitter.EmitMapping(model),
+                (model.RouteType.ContainingAssembly.Identity, SymbolFacts.TypeName(model.RouteType),
+                    model.RouteType.ToDisplayString(), type.ToDisplayString(), model.Location),
+                diagnostics.ToImmutable());
+    }
 
-            AttributeData? pageAttribute = SymbolFacts.GetAttribute(type, MauiPageSymbols.MauiRoutePageAttributeName);
-            if (pageAttribute is null)
-                continue;
-
-            PageModel? model = PageModelFactory.TryCreate(type, pageAttribute, symbols, compilation, context.ReportDiagnostic);
-            if (model is not null)
-                pages.Add(model);
-        }
-
-        ValidatePageMappings(pages, context.ReportDiagnostic);
-        if (pages.Count == 0)
-            return;
-
-        string rootNamespace = NamespaceFacts.GetRootNamespace(compilation, options);
-        context.AddSource(
-            "AppNavMauiPages.g.cs",
-            SourceText.From(MauiPageSourceEmitter.Emit(rootNamespace, pages), Encoding.UTF8));
+    private sealed class PageAnalysis(
+        string? mapping,
+        (AssemblyIdentity Assembly, string RouteKey, string RouteName, string PageName, Location? Location)? page,
+        ImmutableArray<Diagnostic> diagnostics)
+    {
+        public string? Mapping { get; } = mapping;
+        public (AssemblyIdentity Assembly, string RouteKey, string RouteName, string PageName, Location? Location)? Page { get; } = page;
+        public ImmutableArray<Diagnostic> Diagnostics { get; } = diagnostics;
     }
 
     private static void ValidatePageMappings(
-        IReadOnlyList<PageModel> pages,
+        ImmutableArray<(AssemblyIdentity Assembly, string RouteKey, string RouteName, string PageName, Location? Location)> pages,
         Action<Diagnostic> reportDiagnostic)
     {
-        for (var i = 0; i < pages.Count; i++)
+        for (var i = 0; i < pages.Length; i++)
         {
-            for (int j = i + 1; j < pages.Count; j++)
+            for (int j = i + 1; j < pages.Length; j++)
             {
-                PageModel left = pages[i];
-                PageModel right = pages[j];
-                if (!SymbolEqualityComparer.Default.Equals(left.RouteType, right.RouteType))
+                var left = pages[i];
+                var right = pages[j];
+                if (!left.Assembly.Equals(right.Assembly) || !StringComparer.Ordinal.Equals(left.RouteKey, right.RouteKey))
                     continue;
 
                 reportDiagnostic(Diagnostic.Create(
                     MauiPageDiagnostics.DuplicatePageRoute,
                     right.Location,
-                    right.RouteType.ToDisplayString(),
-                    left.PageType.ToDisplayString(),
-                    right.PageType.ToDisplayString()));
+                    right.RouteName,
+                    left.PageName,
+                    right.PageName));
             }
         }
     }
@@ -120,14 +144,14 @@ internal sealed class MauiPageSymbols
 internal static class NamespaceFacts
 {
     public static string GetRootNamespace(
-        Compilation compilation,
+        string? assemblyName,
         AnalyzerConfigOptionsProvider options)
     {
         if (options.GlobalOptions.TryGetValue("build_property.RootNamespace", out string? rootNamespace) &&
             IsValidNamespace(rootNamespace))
             return rootNamespace!;
 
-        string fallback = compilation.AssemblyName ?? "AppNavGeneratedAssembly";
+        string fallback = assemblyName ?? "AppNavGeneratedAssembly";
         var builder = new StringBuilder(fallback.Length);
         var nextMustStart = true;
         foreach (char ch in fallback)
@@ -174,40 +198,6 @@ internal static class NamespaceFacts
         }
 
         return true;
-    }
-}
-
-internal static class SymbolWalker
-{
-    public static IEnumerable<INamedTypeSymbol> GetAllTypes(INamespaceSymbol root)
-    {
-        foreach (INamespaceSymbol namespaceSymbol in root.GetNamespaceMembers())
-            foreach (INamedTypeSymbol type in GetAllTypesInNamespace(namespaceSymbol))
-                yield return type;
-
-        foreach (INamedTypeSymbol type in root.GetTypeMembers())
-            foreach (INamedTypeSymbol nestedOrSelf in GetAllTypes(type))
-                yield return nestedOrSelf;
-    }
-
-    private static IEnumerable<INamedTypeSymbol> GetAllTypesInNamespace(INamespaceSymbol namespaceSymbol)
-    {
-        foreach (INamespaceSymbol child in namespaceSymbol.GetNamespaceMembers())
-            foreach (INamedTypeSymbol type in GetAllTypesInNamespace(child))
-                yield return type;
-
-        foreach (INamedTypeSymbol type in namespaceSymbol.GetTypeMembers())
-            foreach (INamedTypeSymbol nestedOrSelf in GetAllTypes(type))
-                yield return nestedOrSelf;
-    }
-
-    private static IEnumerable<INamedTypeSymbol> GetAllTypes(INamedTypeSymbol type)
-    {
-        yield return type;
-
-        foreach (INamedTypeSymbol nested in type.GetTypeMembers())
-            foreach (INamedTypeSymbol nestedOrSelf in GetAllTypes(nested))
-                yield return nestedOrSelf;
     }
 }
 
@@ -455,7 +445,7 @@ internal static class MauiPageSourceEmitter
     internal const string MapPagesMethodName = "MapPages";
     internal const string GeneratedCodeAttributeName = "System.CodeDom.Compiler.GeneratedCodeAttribute";
 
-    public static string Emit(string rootNamespace, IReadOnlyList<PageModel> pages)
+    public static string Emit(string rootNamespace, ImmutableArray<string> mappings)
     {
         var builder = new StringBuilder();
         builder.AppendLine("// <auto-generated />");
@@ -477,12 +467,19 @@ internal static class MauiPageSourceEmitter
             .AppendLine("(global::AdamE.AppNav.Maui.MauiRoutePageRegistry pages)");
         builder.AppendLine("        {");
 
-        foreach (PageModel page in pages)
-            EmitPageMapping(builder, page);
+        foreach (string mapping in mappings)
+            builder.Append(mapping);
 
         builder.AppendLine("        }");
         builder.AppendLine("    }");
         builder.AppendLine("}");
+        return builder.ToString();
+    }
+
+    public static string EmitMapping(PageModel page)
+    {
+        var builder = new StringBuilder();
+        EmitPageMapping(builder, page);
         return builder.ToString();
     }
 

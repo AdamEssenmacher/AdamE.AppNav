@@ -11,6 +11,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Text;
 using Microsoft.CodeAnalysis.Emit;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui.Controls;
@@ -19,6 +20,76 @@ namespace AdamE.AppNav.Maui.Generators.Tests;
 
 public sealed class MauiPageSourceGeneratorTests
 {
+    [Fact]
+    public void PageEmissionIsCachedUntilMappingChanges()
+    {
+        const string declarations = """
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+            using PageMapping = AdamE.AppNav.Maui.MauiRoutePageAttribute;
+            using Microsoft.Maui.Controls;
+
+            [AppNavRoute("/first")]
+            public sealed record FirstRoute : AppRoute;
+            [AppNavRoute("/second")]
+            public sealed record SecondRoute : AppRoute;
+
+            [PageMapping(typeof(FirstRoute), FromServices = true)]
+            public sealed partial class FirstPage : ContentPage;
+            public sealed partial class FirstPage;
+
+            [PageMapping(typeof(FirstRoute), FromServices = true)]
+            public sealed class SecondPage : ContentPage;
+            """;
+        CSharpCompilation compilation = CreateCompilation("Commerce.Sample", declarations);
+        SyntaxTree declarationTree = compilation.SyntaxTrees.Single();
+        SyntaxTree unrelatedTree = CSharpSyntaxTree.ParseText("class Unrelated { int Value() => 1; }");
+        compilation = compilation.AddSyntaxTrees(unrelatedTree);
+
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            [new MauiPageSourceGenerator().AsSourceGenerator()],
+            driverOptions: new GeneratorDriverOptions(default, trackIncrementalGeneratorSteps: true));
+        driver = driver.RunGenerators(compilation);
+        GeneratorRunResult initial = driver.GetRunResult().Results.Single();
+        Diagnostic initialDiagnostic = Assert.Single(initial.Diagnostics, diagnostic => diagnostic.Id == "APPNAV024");
+
+        compilation = compilation.ReplaceSyntaxTree(
+            unrelatedTree, unrelatedTree.WithChangedText(SourceText.From(
+                "class Unrelated { int Value() => 2; }")));
+        driver = driver.RunGenerators(compilation);
+        Assert.Equal(IncrementalStepRunReason.Cached, GetEmissionReason(driver.GetRunResult().Results.Single()));
+
+        const string comment = "// Moved declarations\n";
+        SyntaxTree movedTree = declarationTree.WithChangedText(SourceText.From(comment + declarations));
+        compilation = compilation.ReplaceSyntaxTree(declarationTree, movedTree);
+        driver = driver.RunGenerators(compilation);
+        GeneratorRunResult moved = driver.GetRunResult().Results.Single();
+        Assert.Equal(IncrementalStepRunReason.Cached, GetEmissionReason(moved));
+        Diagnostic movedDiagnostic = Assert.Single(moved.Diagnostics, diagnostic => diagnostic.Id == "APPNAV024");
+        Assert.Same(movedTree, movedDiagnostic.Location.SourceTree);
+        Assert.Equal(initialDiagnostic.Location.SourceSpan.Start + comment.Length, movedDiagnostic.Location.SourceSpan.Start);
+
+        string changed = declarations.Replace(
+            "typeof(FirstRoute), FromServices = true)]\npublic sealed class SecondPage",
+            "typeof(SecondRoute), FromServices = true)]\npublic sealed class SecondPage",
+            StringComparison.Ordinal);
+        compilation = compilation.ReplaceSyntaxTree(movedTree, movedTree.WithChangedText(
+            SourceText.From(comment + changed)));
+        driver = driver.RunGenerators(compilation);
+        GeneratorRunResult updated = driver.GetRunResult().Results.Single();
+        Assert.Equal(IncrementalStepRunReason.Modified, GetEmissionReason(updated));
+        Assert.Empty(updated.Diagnostics);
+        Assert.Contains("global::SecondRoute", Assert.Single(updated.GeneratedSources).SourceText.ToString(), StringComparison.Ordinal);
+
+        static IncrementalStepRunReason GetEmissionReason(GeneratorRunResult result)
+        {
+            IncrementalGeneratorRunStep step = Assert.Single(result.TrackedOutputSteps.Values
+                .SelectMany(static steps => steps),
+                static step => step.Inputs.Single().Source.Name == "PageSource");
+            return Assert.Single(step.Outputs).Reason;
+        }
+    }
+
     [Theory]
     [InlineData("""
         [MauiRoutePage(typeof(TestRoute))]

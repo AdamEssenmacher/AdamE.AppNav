@@ -18,71 +18,90 @@ public sealed class AppNavSourceGenerator : IIncrementalGenerator
 {
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
-        IncrementalValueProvider<(Compilation Compilation, AnalyzerConfigOptionsProvider Options)> input =
-            context.CompilationProvider.Combine(context.AnalyzerConfigOptionsProvider);
+        var declarations = context.SyntaxProvider.ForAttributeWithMetadataName(
+                AppNavSymbols.RouteAttributeName,
+                static (node, _) => node is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax,
+                static (attributeContext, _) => AnalyzeRoute(attributeContext))
+            .Where(static result => result is not null)
+            .Select(static (result, _) => result!);
 
-        context.RegisterSourceOutput(input, static (productionContext, value) =>
-            Execute(productionContext, value.Compilation, value.Options));
+        var rootNamespace = context.CompilationProvider
+            .Select(static (compilation, _) => compilation.AssemblyName)
+            .Combine(context.AnalyzerConfigOptionsProvider)
+            .Select(static (input, _) => GetRootNamespace(input.Left, input.Right));
+
+        // Source fragments compare by value even when a diagnostic needs a fresh source location.
+        var mappings = declarations.Select(static (result, _) => result.Mapping).Collect();
+        var source = mappings.Combine(rootNamespace).WithTrackingName("RouteSource");
+        context.RegisterSourceOutput(source, static (production, input) =>
+        {
+            if (!input.Left.IsEmpty)
+                production.AddSource("AppNavRoutes.g.cs", SourceText.From(
+                    AppNavSourceEmitter.Emit(input.Right, input.Left), Encoding.UTF8));
+        });
+
+        context.RegisterSourceOutput(
+            declarations.SelectMany(static (result, _) => result.Diagnostics),
+            static (production, diagnostic) => production.ReportDiagnostic(diagnostic));
+
+        var routes = declarations.Where(static result => result.Route.HasValue)
+            .Select(static (result, _) => result.Route!.Value).Collect();
+        context.RegisterSourceOutput(routes, static (production, input) =>
+            ValidateRouteTable(input, production.ReportDiagnostic));
     }
 
-    private static void Execute(
-        SourceProductionContext context,
-        Compilation compilation,
-        AnalyzerConfigOptionsProvider options)
+    private static RouteAnalysis? AnalyzeRoute(GeneratorAttributeSyntaxContext context)
     {
+        if (context.TargetSymbol is not INamedTypeSymbol type ||
+            SymbolFacts.GetGeneratorAttribute(context, AppNavSymbols.RouteAttributeName) is not { } attribute)
+            return null;
+
+        Compilation compilation = context.SemanticModel.Compilation;
         var symbols = AppNavSymbols.Create(compilation);
         if (symbols.AppRoute is null)
-            return;
+            return null;
 
-        var sawAppNavDeclaration = false;
-        List<RouteModel> routes = new();
-        foreach (INamedTypeSymbol type in SymbolWalker.GetAllTypes(compilation.GlobalNamespace))
+        if (type.IsAbstract ||
+            SymbolFacts.ContainsTypeParameters(type) ||
+            !SymbolFacts.IsAccessibleFromGeneratedCode(type, compilation) ||
+            !SymbolFacts.InheritsFrom(type, symbols.AppRoute))
         {
-            if (!SymbolFacts.IsDeclaredInSource(type))
-                continue;
-
-            AttributeData? routeAttribute = SymbolFacts.GetAttribute(type, AppNavSymbols.RouteAttributeName);
-            if (routeAttribute is null)
-                continue;
-
-            sawAppNavDeclaration = true;
-            if (type.IsAbstract ||
-                SymbolFacts.ContainsTypeParameters(type) ||
-                !SymbolFacts.IsAccessibleFromGeneratedCode(type, compilation) ||
-                !SymbolFacts.InheritsFrom(type, symbols.AppRoute))
-            {
-                context.ReportDiagnostic(Diagnostic.Create(
-                    AppNavDiagnostics.InvalidRouteType,
-                    SymbolFacts.GetLocation(type, routeAttribute),
-                    type.ToDisplayString()));
-                continue;
-            }
-
-            RouteModel? model = RouteModelFactory.TryCreate(type, routeAttribute, symbols, context.ReportDiagnostic);
-            if (model is not null)
-                routes.Add(model);
+            return new RouteAnalysis(default, null, ImmutableArray.Create(Diagnostic.Create(
+                AppNavDiagnostics.InvalidRouteType,
+                SymbolFacts.GetLocation(type, attribute),
+                type.ToDisplayString())));
         }
 
-        ValidateRouteTable(routes, context.ReportDiagnostic);
+        var diagnostics = ImmutableArray.CreateBuilder<Diagnostic>();
+        RouteModel? model = RouteModelFactory.TryCreate(type, attribute, symbols, diagnostics.Add);
+        return model is null
+            ? new RouteAnalysis(default, null, diagnostics.ToImmutable())
+            : new RouteAnalysis(
+                AppNavSourceEmitter.EmitMapping(model),
+                (model.Template, type.ToDisplayString(), model.Location),
+                diagnostics.ToImmutable());
+    }
 
-        if (routes.Count == 0 && !sawAppNavDeclaration)
-            return;
-
-        string rootNamespace = GetRootNamespace(compilation, options);
-        string source = AppNavSourceEmitter.Emit(rootNamespace, routes);
-        context.AddSource("AppNavRoutes.g.cs", SourceText.From(source, Encoding.UTF8));
+    private sealed class RouteAnalysis(
+        (string? Source, bool ValidateQueryNames) mapping,
+        (ParsedRouteTemplate Template, string Name, Location? Location)? route,
+        ImmutableArray<Diagnostic> diagnostics)
+    {
+        public (string? Source, bool ValidateQueryNames) Mapping { get; } = mapping;
+        public (ParsedRouteTemplate Template, string Name, Location? Location)? Route { get; } = route;
+        public ImmutableArray<Diagnostic> Diagnostics { get; } = diagnostics;
     }
 
     private static void ValidateRouteTable(
-        IReadOnlyList<RouteModel> routes,
+        ImmutableArray<(ParsedRouteTemplate Template, string Name, Location? Location)> routes,
         Action<Diagnostic> reportDiagnostic)
     {
-        for (var i = 0; i < routes.Count; i++)
+        for (var i = 0; i < routes.Length; i++)
         {
-            for (int j = i + 1; j < routes.Count; j++)
+            for (int j = i + 1; j < routes.Length; j++)
             {
-                RouteModel left = routes[i];
-                RouteModel right = routes[j];
+                var left = routes[i];
+                var right = routes[j];
 
                 if (StringComparer.Ordinal.Equals(left.Template.Value, right.Template.Value))
                 {
@@ -90,8 +109,8 @@ public sealed class AppNavSourceGenerator : IIncrementalGenerator
                         AppNavDiagnostics.DuplicateRouteTemplate,
                         right.Location,
                         right.Template.Value,
-                        left.RouteType.ToDisplayString(),
-                        right.RouteType.ToDisplayString()));
+                        left.Name,
+                        right.Name));
                     continue;
                 }
 
@@ -109,14 +128,14 @@ public sealed class AppNavSourceGenerator : IIncrementalGenerator
     }
 
     private static string GetRootNamespace(
-        Compilation compilation,
+        string? assemblyName,
         AnalyzerConfigOptionsProvider options)
     {
         if (options.GlobalOptions.TryGetValue("build_property.RootNamespace", out string? rootNamespace) &&
             IsValidNamespace(rootNamespace))
             return rootNamespace!;
 
-        string fallback = compilation.AssemblyName ?? "AppNavGeneratedAssembly";
+        string fallback = assemblyName ?? "AppNavGeneratedAssembly";
         var builder = new StringBuilder(fallback.Length);
         var nextMustStart = true;
         foreach (char ch in fallback)
@@ -249,40 +268,6 @@ internal sealed class AppNavSymbols
             compilation,
             compilation.GetTypeByMetadataName(AppRouteName),
             compilation.GetTypeByMetadataName(RouteMetadataKeyName));
-    }
-}
-
-internal static class SymbolWalker
-{
-    public static IEnumerable<INamedTypeSymbol> GetAllTypes(INamespaceSymbol root)
-    {
-        foreach (INamespaceSymbol namespaceSymbol in root.GetNamespaceMembers())
-            foreach (INamedTypeSymbol type in GetAllTypesInNamespace(namespaceSymbol))
-                yield return type;
-
-        foreach (INamedTypeSymbol type in root.GetTypeMembers())
-            foreach (INamedTypeSymbol nestedOrSelf in GetAllTypes(type))
-                yield return nestedOrSelf;
-    }
-
-    private static IEnumerable<INamedTypeSymbol> GetAllTypesInNamespace(INamespaceSymbol namespaceSymbol)
-    {
-        foreach (INamespaceSymbol child in namespaceSymbol.GetNamespaceMembers())
-            foreach (INamedTypeSymbol type in GetAllTypesInNamespace(child))
-                yield return type;
-
-        foreach (INamedTypeSymbol type in namespaceSymbol.GetTypeMembers())
-            foreach (INamedTypeSymbol nestedOrSelf in GetAllTypes(type))
-                yield return nestedOrSelf;
-    }
-
-    private static IEnumerable<INamedTypeSymbol> GetAllTypes(INamedTypeSymbol type)
-    {
-        yield return type;
-
-        foreach (INamedTypeSymbol nested in type.GetTypeMembers())
-            foreach (INamedTypeSymbol nestedOrSelf in GetAllTypes(nested))
-                yield return nestedOrSelf;
     }
 }
 
@@ -1142,7 +1127,7 @@ internal enum ConstructorArgumentKind
     Default
 }
 
-internal sealed class ParsedRouteTemplate
+internal sealed class ParsedRouteTemplate : IEquatable<ParsedRouteTemplate>
 {
     private ParsedRouteTemplate(string value, IReadOnlyList<TemplateSegment> segments)
     {
@@ -1204,6 +1189,13 @@ internal sealed class ParsedRouteTemplate
         template = new ParsedRouteTemplate(value, segments);
         return true;
     }
+
+    public bool Equals(ParsedRouteTemplate? other) =>
+        other is not null && StringComparer.Ordinal.Equals(Value, other.Value);
+
+    public override bool Equals(object? obj) => obj is ParsedRouteTemplate other && Equals(other);
+
+    public override int GetHashCode() => StringComparer.Ordinal.GetHashCode(Value);
 
     public bool CanOverlap(ParsedRouteTemplate other)
     {
@@ -1679,7 +1671,9 @@ internal static class RouteValueSourceEmitter
 
 internal static class AppNavSourceEmitter
 {
-    public static string Emit(string rootNamespace, IReadOnlyList<RouteModel> routes)
+    public static string Emit(
+        string rootNamespace,
+        ImmutableArray<(string? Source, bool ValidateQueryNames)> mappings)
     {
         var builder = new StringBuilder();
         builder.AppendLine("// <auto-generated />");
@@ -1707,7 +1701,7 @@ internal static class AppNavSourceEmitter
         builder.AppendLine();
         builder.AppendLine("    public static global::AdamE.AppNav.Routing.IRouteTableModule RouteTableModule { get; } = new GeneratedRouteTableModule();");
 
-        if (routes.Any(static route => route.MetadataQueryBindings.Any(static binding => binding.QueryName is null)))
+        if (mappings.Any(static mapping => mapping.ValidateQueryNames))
         {
             builder.AppendLine();
             builder.AppendLine("    private static void ValidateQueryNames<TRoute>(params string[] names)");
@@ -1721,13 +1715,15 @@ internal static class AppNavSourceEmitter
             builder.AppendLine("    }");
         }
 
-        EmitRouteModule(builder, routes);
+        EmitRouteModule(builder, mappings);
 
         builder.AppendLine("}");
         return builder.ToString();
     }
 
-    private static void EmitRouteModule(StringBuilder builder, IReadOnlyList<RouteModel> routes)
+    private static void EmitRouteModule(
+        StringBuilder builder,
+        ImmutableArray<(string? Source, bool ValidateQueryNames)> mappings)
     {
         builder.AppendLine();
         builder.AppendLine("    private sealed class GeneratedRouteTableModule : global::AdamE.AppNav.Routing.IRouteTableModule");
@@ -1735,14 +1731,22 @@ internal static class AppNavSourceEmitter
         builder.AppendLine("        public void MapRoutes(global::AdamE.AppNav.Routing.RouteTableBuilder routes)");
         builder.AppendLine("        {");
 
-        foreach (RouteModel route in routes)
-            EmitRouteMapping(builder, route);
+        foreach (var mapping in mappings)
+            builder.Append(mapping.Source);
 
         builder.AppendLine("        }");
         builder.AppendLine("    }");
     }
 
-    private static void EmitRouteMapping(StringBuilder builder, RouteModel route)
+    public static (string Source, bool ValidateQueryNames) EmitMapping(RouteModel route)
+    {
+        var builder = new StringBuilder();
+        bool validateQueryNames = route.MetadataQueryBindings.Any(static binding => binding.QueryName is null);
+        EmitRouteMapping(builder, route, validateQueryNames);
+        return (builder.ToString(), validateQueryNames);
+    }
+
+    private static void EmitRouteMapping(StringBuilder builder, RouteModel route, bool validateQueryNames)
     {
         string routeTypeName = SymbolFacts.TypeName(route.RouteType);
 
@@ -1755,7 +1759,7 @@ internal static class AppNavSourceEmitter
                 builder.AppendLine("            routes.RequireValueCodec<" + valueTypeName + ">();");
         }
 
-        if (route.MetadataQueryBindings.Any(static binding => binding.QueryName is null))
+        if (validateQueryNames)
         {
             IEnumerable<string> queryNameExpressions = route.QueryBindings
                 .Select(static binding => SymbolDisplay.FormatLiteral(binding.QueryName, quote: true))

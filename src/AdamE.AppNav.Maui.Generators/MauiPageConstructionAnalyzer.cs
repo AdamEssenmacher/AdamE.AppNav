@@ -53,7 +53,7 @@ public sealed class MauiPageConstructionAnalyzer : DiagnosticAnalyzer
     private static ImmutableHashSet<INamedTypeSymbol> FindPagesWithViolations(SymbolAnalysisContext context)
     {
         Compilation compilation = context.Compilation;
-        string rootNamespace = NamespaceFacts.GetRootNamespace(compilation, context.Options.AnalyzerConfigOptionsProvider);
+        string rootNamespace = NamespaceFacts.GetRootNamespace(compilation.AssemblyName, context.Options.AnalyzerConfigOptionsProvider);
         string moduleName = rootNamespace + "." + MauiPageSourceEmitter.GeneratedTypeName +
             "+" + MauiPageSourceEmitter.PageModuleTypeName;
         var pages = ImmutableHashSet.CreateBuilder<INamedTypeSymbol>(SymbolEqualityComparer.Default);

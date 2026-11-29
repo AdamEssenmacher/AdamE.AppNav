@@ -51,9 +51,17 @@ internal static class SymbolFacts
         return syntaxReference?.GetSyntax().GetLocation() ?? symbol.Locations.FirstOrDefault();
     }
 
-    public static bool IsDeclaredInSource(ISymbol symbol)
+    public static AttributeData? GetGeneratorAttribute(GeneratorAttributeSyntaxContext context, string metadataName)
     {
-        return symbol.Locations.Any(static location => location.IsInSource);
+        // A partial type can appear in multiple callbacks if the marker is duplicated.
+        // Analyze it at the first application, as when discovering the type by symbol.
+        AttributeData? attribute = GetAttribute(context.TargetSymbol, metadataName);
+        SyntaxReference? reference = attribute?.ApplicationSyntaxReference;
+        return reference is not null &&
+               reference.SyntaxTree == context.TargetNode.SyntaxTree &&
+               context.TargetNode.Span.Contains(reference.Span)
+            ? attribute
+            : null;
     }
 
     public static bool ContainsTypeParameters(INamedTypeSymbol type)
