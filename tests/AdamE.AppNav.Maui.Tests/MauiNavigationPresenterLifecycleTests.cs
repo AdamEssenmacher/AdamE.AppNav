@@ -107,6 +107,74 @@ public sealed class MauiNavigationPresenterLifecycleTests
     }
 
     [UIFact]
+    public async Task RecreatedWindowDestroyedAfterFailedRebuildWaitsForNextCreatedEvent()
+    {
+        var verifier = new TogglePresentationVerifier();
+        var fixture = new PresenterFixture(presentationVerifier: verifier);
+        var window = new Window();
+        var lifecycle = (Microsoft.Maui.IWindow)window;
+        await fixture.Presenter.AttachWindowAsync(window);
+        await fixture.Presenter.ApplyAsync(
+            Plan(Stack("schools", Entry("schools"))),
+            Context(new TestPageRoute("schools")));
+        Page? firstRoot = window.Page;
+
+        lifecycle.Created();
+        lifecycle.Destroying();
+        lifecycle.Created();
+
+        verifier.Fail = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fixture.Presenter.AttachWindowAsync(window).AsTask());
+        Assert.Null(fixture.Presenter.AttachedWindow);
+        Assert.False(fixture.Presenter.ObserveWindowAndCheckForRecreation(window));
+
+        lifecycle.Destroying();
+        verifier.Fail = false;
+        Assert.True(fixture.Presenter.ObserveWindowAndCheckForRecreation(window));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fixture.Presenter.AttachWindowAsync(window).AsTask());
+        Assert.Null(fixture.Presenter.CurrentPage);
+
+        lifecycle.Created();
+        await fixture.Presenter.AttachWindowAsync(window);
+
+        Assert.Same(window, fixture.Presenter.AttachedWindow);
+        Assert.IsType<NavigationPage>(window.Page);
+        Assert.NotSame(firstRoot, window.Page);
+        Assert.Same(window.Page, fixture.Presenter.CurrentPage);
+        await fixture.Presenter.StartShutdown();
+    }
+
+    [UIFact]
+    public async Task DetachedWindowDestroyedBeforeReattachmentWaitsForNextCreatedEvent()
+    {
+        var fixture = new PresenterFixture();
+        var window = new Window();
+        var lifecycle = (Microsoft.Maui.IWindow)window;
+        await fixture.Presenter.ApplyAsync(
+            Plan(Stack("schools", Entry("schools"))),
+            Context(new TestPageRoute("schools")));
+        Page? root = fixture.Presenter.CurrentPage;
+
+        await fixture.Presenter.AttachWindowAsync(window);
+        lifecycle.Created();
+        await fixture.Presenter.DetachWindowAsync(window);
+        lifecycle.Destroying();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fixture.Presenter.AttachWindowAsync(window).AsTask());
+        Assert.Same(root, fixture.Presenter.CurrentPage);
+
+        lifecycle.Created();
+        await fixture.Presenter.AttachWindowAsync(window);
+
+        Assert.Same(window, fixture.Presenter.AttachedWindow);
+        Assert.Same(root, window.Page);
+        await fixture.Presenter.StartShutdown();
+    }
+
+    [UIFact]
     public async Task FailedReplacementPublishesNoPartialTreeAndRemainsRetryable()
     {
         var verifier = new TogglePresentationVerifier();
@@ -285,8 +353,11 @@ public sealed class MauiNavigationPresenterLifecycleTests
         Assert.Empty(fixture.Factory.ReleasedPages);
         foreach (string eventName in WindowLifecycleEventNames)
         {
-            Assert.Equal(originalHandlerCounts[eventName], EventHandlerCount(originalWindow, eventName));
-            Assert.Equal(replacementHandlerCounts[eventName] + 1, EventHandlerCount(replacementWindow, eventName));
+            int lifetimeHandler = eventName is nameof(Window.Created) or nameof(Window.Destroying) ? 1 : 0;
+            int attachmentHandler = eventName == nameof(Window.Created) ? 0 : 1;
+            Assert.Equal(originalHandlerCounts[eventName] + lifetimeHandler, EventHandlerCount(originalWindow, eventName));
+            Assert.Equal(replacementHandlerCounts[eventName] + lifetimeHandler + attachmentHandler,
+                EventHandlerCount(replacementWindow, eventName));
         }
 
         await fixture.Presenter.StartShutdown();
@@ -398,14 +469,16 @@ public sealed class MauiNavigationPresenterLifecycleTests
 
         foreach (var eventName in WindowLifecycleEventNames)
         {
-            Assert.Equal(initialHandlerCounts[eventName] + 1, EventHandlerCount(window, eventName));
+            int handlersAdded = eventName == nameof(Window.Destroying) ? 2 : 1;
+            Assert.Equal(initialHandlerCounts[eventName] + handlersAdded, EventHandlerCount(window, eventName));
         }
 
         await fixture.Presenter.DetachWindowAsync(window);
 
         foreach (var eventName in WindowLifecycleEventNames)
         {
-            Assert.Equal(initialHandlerCounts[eventName], EventHandlerCount(window, eventName));
+            int lifetimeHandler = eventName is nameof(Window.Created) or nameof(Window.Destroying) ? 1 : 0;
+            Assert.Equal(initialHandlerCounts[eventName] + lifetimeHandler, EventHandlerCount(window, eventName));
         }
 
         _ = fixture.Presenter.StartShutdown();
@@ -2858,6 +2931,7 @@ public sealed class MauiNavigationPresenterLifecycleTests
 
     private static readonly string[] WindowLifecycleEventNames =
     [
+        "Created",
         "Activated",
         "Deactivated",
         "Stopped",

@@ -15,6 +15,8 @@ internal sealed class MauiNavigationPresenter :
     IMauiPresentationState,
     IMauiRoutePresentationNavigator
 {
+    private static readonly ConditionalWeakTable<Window, WindowLifetime> WindowLifetimes = new();
+
     private readonly IMauiRoutePageFactory _pageFactory;
     private readonly IMauiBranchHostFactory _defaultBranchHostFactory = new MauiTabbedBranchHostFactory();
     private readonly IServiceProvider _services;
@@ -33,7 +35,6 @@ internal sealed class MauiNavigationPresenter :
     private readonly IMauiMainThreadDispatcher _mainThreadDispatcher;
     private readonly ConditionalWeakTable<Page, MauiNativeTreeEpoch> _pageEpochs = new();
     private readonly ConditionalWeakTable<Window, MauiNativeTreeEpoch> _windowEpochs = new();
-    private readonly ConditionalWeakTable<Window, RetiredWindowLifetime> _retiredWindows = new();
     private readonly ConditionalWeakTable<Page, ReleasedPageMarker> _releasedPages = new();
     private readonly Lock _releaseGate = new();
     private readonly SemaphoreSlim _presentationOperationLock = new(1, 1);
@@ -143,8 +144,8 @@ internal sealed class MauiNavigationPresenter :
     public bool IsAwaitingReplacement(string windowId) =>
         !_nativeTreeEpoch.IsOpen && _lastState.FindWindow(windowId) is not null;
 
-    public bool IsWaitingForWindowRecreation(Window window) =>
-        _retiredWindows.TryGetValue(window, out var lifetime) && !lifetime.IsCreated;
+    public bool ObserveWindowAndCheckForRecreation(Window window) =>
+        WindowLifetimes.GetValue(window, static candidate => new WindowLifetime(candidate)).IsWaitingForRecreation;
 
     public Page? RootPage => CurrentPage;
 
@@ -514,6 +515,7 @@ internal sealed class MauiNavigationPresenter :
 
     private async Task AttachWindowOnMainThreadAsync(Window window, string windowId, CancellationToken cancellationToken)
     {
+        bool waitingForRecreation = ObserveWindowAndCheckForRecreation(window);
         WindowNode? presentedWindow = _lastState.ActiveWindow;
         if (presentedWindow is not null &&
             !StringComparer.Ordinal.Equals(presentedWindow.Id, windowId))
@@ -522,15 +524,14 @@ internal sealed class MauiNavigationPresenter :
                 $"Presented navigation state window id '{presentedWindow.Id}' does not match the MAUI window id '{windowId}'.");
         }
 
-        if (_retiredWindows.TryGetValue(window, out var lifetime))
+        if (waitingForRecreation)
+            throw new InvalidOperationException("Wait for the MAUI window to be created again before attaching it.");
+
+        if (_windowEpochs.TryGetValue(window, out var previousEpoch) && !previousEpoch.IsOpen)
         {
-            if (!lifetime.IsCreated)
-                throw new InvalidOperationException("Wait for the MAUI window to be created again before attaching it.");
             if (_nativeTreeEpoch.IsOpen)
                 throw new InvalidOperationException("A recreated MAUI window cannot replace an active native tree.");
 
-            lifetime.StopObserving(window);
-            _retiredWindows.Remove(window);
             ForgetWindow(window);
         }
 
@@ -751,10 +752,7 @@ internal sealed class MauiNavigationPresenter :
     private void HandleWindowDestroying(object? sender, EventArgs e)
     {
         if (sender is Window window && ReferenceEquals(window, _attachedWindow))
-        {
-            _retiredWindows.Add(window, new RetiredWindowLifetime(window));
             SuspendWindow(window);
-        }
     }
 
     private void SuspendWindow(Window window)
@@ -3775,26 +3773,20 @@ internal sealed class MauiNavigationPresenter :
                epoch.Owns(window);
     }
 
-    // A retired window may outlive its presenter. These event handlers only retain the marker.
-    private sealed class RetiredWindowLifetime
+    // The managed window can span native trees and presenters. These handlers retain only its lifecycle state.
+    private sealed class WindowLifetime
     {
-        public RetiredWindowLifetime(Window window)
+        public WindowLifetime(Window window)
         {
             window.Created += HandleCreated;
             window.Destroying += HandleDestroying;
         }
 
-        public bool IsCreated { get; private set; }
+        public bool IsWaitingForRecreation { get; private set; }
 
-        public void StopObserving(Window window)
-        {
-            window.Created -= HandleCreated;
-            window.Destroying -= HandleDestroying;
-        }
+        private void HandleCreated(object? sender, EventArgs e) => IsWaitingForRecreation = false;
 
-        private void HandleCreated(object? sender, EventArgs e) => IsCreated = true;
-
-        private void HandleDestroying(object? sender, EventArgs e) => IsCreated = false;
+        private void HandleDestroying(object? sender, EventArgs e) => IsWaitingForRecreation = true;
     }
 
     private sealed class MauiPresentationTransaction

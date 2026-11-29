@@ -130,7 +130,7 @@ internal sealed class AppNavStartupService : IAppNavStartupService
         // CreateWindow runs before MAUI installs the new native handler. A reused window may
         // still reference the previous handler, so wait for its next Created event as well.
         if (MainThread.IsMainThread &&
-            (_windowAttachment.IsWaitingForWindowRecreation(window) ||
+            (_windowAttachment.ObserveWindowAndCheckForRecreation(window) ||
              (window.Handler is null && _windowAttachment.IsAwaitingReplacement(windowId))))
         {
             window.Created += OnCreated;
@@ -176,6 +176,7 @@ internal sealed class AppNavStartupService : IAppNavStartupService
         string windowId,
         CancellationToken cancellationToken)
     {
+        _windowAttachment.ObserveWindowAndCheckForRecreation(window);
         var operationId = Guid.NewGuid().ToString("N");
         var attached = false;
         bool replacingWindow = _windowAttachment.IsAwaitingReplacement(windowId);
