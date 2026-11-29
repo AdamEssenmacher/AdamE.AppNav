@@ -244,6 +244,12 @@ internal sealed class MauiRoutePageFactory : IMauiRoutePageFactory
                     "Register presentation pages as transient.");
             }
 
+            if (MauiNavigationContainer.IsContainer(resolvedPage, branchHosts: null))
+            {
+                throw new InvalidOperationException(
+                    $"Route-owned presentation page '{resolvedPage.GetType().FullName}' cannot be a navigation container.");
+            }
+
             if (resolvedPage.Parent is not null)
             {
                 throw new InvalidOperationException(
