@@ -30,10 +30,19 @@ public sealed class MauiExternalNavigationDispatcherTests
         using var app = builder.Build();
         var lifecycle = app.Services.GetRequiredService<ILifecycleEventService>();
 
-        Assert.Single(lifecycle.GetEventDelegates<iOSLifecycle.SceneOpenUrl>(nameof(iOSLifecycle.SceneOpenUrl)));
-        Assert.Single(lifecycle.GetEventDelegates<iOSLifecycle.SceneWillConnect>(nameof(iOSLifecycle.SceneWillConnect)));
-        var continueActivity = Assert.Single(lifecycle.GetEventDelegates<iOSLifecycle.SceneContinueUserActivity>(
-            nameof(iOSLifecycle.SceneContinueUserActivity)));
+        // MAUI can register its own handlers for the same scene events.
+        var appNavAssembly = typeof(AppNavExternalNavigationBuilderExtensions).Assembly;
+        bool IsAppNavHandler(Delegate handler) => handler.Method.Module.Assembly == appNavAssembly;
+
+        Assert.Single(
+            lifecycle.GetEventDelegates<iOSLifecycle.SceneOpenUrl>(nameof(iOSLifecycle.SceneOpenUrl)),
+            IsAppNavHandler);
+        Assert.Single(
+            lifecycle.GetEventDelegates<iOSLifecycle.SceneWillConnect>(nameof(iOSLifecycle.SceneWillConnect)),
+            IsAppNavHandler);
+        var continueActivity = Assert.Single(
+            lifecycle.GetEventDelegates<iOSLifecycle.SceneContinueUserActivity>(nameof(iOSLifecycle.SceneContinueUserActivity)),
+            IsAppNavHandler);
 
         var navigator = new RecordingRouterNavigator();
         var options = app.Services.GetRequiredService<MauiExternalNavigationOptions>();
