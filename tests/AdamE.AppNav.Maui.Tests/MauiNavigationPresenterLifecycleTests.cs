@@ -2229,6 +2229,42 @@ public sealed class MauiNavigationPresenterLifecycleTests
     }
 
     [UIFact]
+    public async Task NativeModalDismissalBeforeAFailedPresentationIsStillReconciled()
+    {
+        var verifier = new TogglePresentationVerifier { FailOnce = true };
+        var fixture = new PresenterFixture(presentationVerifier: verifier);
+        await fixture.Presenter.ApplyAsync(
+            new NavigationPlan(ModalState(Stack("schools", Entry("schools")), new ModalNode("cart", Entry("cart")))),
+            Context(new TestPageRoute("cart")));
+        var root = Assert.IsType<NavigationPage>(fixture.Presenter.CurrentPage);
+        Page cartPage = Assert.Single(root.Navigation.ModalStack);
+        var reconciliation = new TaskCompletionSource<NavigationReconciliation>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Presenter.ReconciliationRequested += (_, args) => reconciliation.TrySetResult(args.Reconciliation);
+
+        // Disappearing lands while the modal is still on screen, so no drain is queued, and the modal leaves the
+        // native stack afterward. The next presentation starts with the dismissal pending, then fails and rolls back.
+        fixture.Presenter.ScheduleModalDismissalReconciliation(cartPage);
+        await Task.Delay(50);
+        await root.Navigation.PopModalAsync(animated: false);
+        verifier.Fail = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await fixture.Presenter.ApplyAsync(
+            new NavigationPlan(ModalState(
+                Stack("schools", Entry("schools"), Entry("school-riverside")),
+                new ModalNode("cart", Entry("cart")))),
+            Context(new TestPageRoute("school-riverside"))));
+        Assert.False(verifier.Fail);
+
+        NavigationReconciliation dismissal = await reconciliation.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(NavigationReconciliationSource.ModalDismissed, dismissal.Source);
+        Assert.Empty(Assert.IsType<WindowNode>(dismissal.TargetState.ActiveWindow).Modals);
+        Assert.Same(root, fixture.Presenter.CurrentPage);
+        Assert.Empty(root.Navigation.ModalStack);
+        Assert.Equal(1, fixture.Factory.ReleaseCountFor(cartPage));
+        await fixture.Presenter.StartShutdown();
+    }
+
+    [UIFact]
     public async Task NativeModalDismissalDuringRootBuildIsNotPresentedAgain()
     {
         NavigationPage? root = null;
@@ -3325,10 +3361,18 @@ public sealed class MauiNavigationPresenterLifecycleTests
     {
         public bool Fail { get; set; }
 
-        public MauiPresentationVerificationMismatch? Verify(MauiPresentationVerificationContext context) =>
-            Fail
-                ? new MauiPresentationVerificationMismatch("$.root", "valid", "invalid")
-                : MauiPresentationVerifier.Instance.Verify(context);
+        // Clears Fail after the first rejected verification, so a rollback can verify cleanly.
+        public bool FailOnce { get; set; }
+
+        public MauiPresentationVerificationMismatch? Verify(MauiPresentationVerificationContext context)
+        {
+            if (!Fail)
+                return MauiPresentationVerifier.Instance.Verify(context);
+
+            if (FailOnce)
+                Fail = false;
+            return new MauiPresentationVerificationMismatch("$.root", "valid", "invalid");
+        }
     }
 
     private sealed class ControlledMainThreadDispatcher : IMauiMainThreadDispatcher
