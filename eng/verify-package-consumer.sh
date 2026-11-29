@@ -28,7 +28,7 @@ if [[ -z "$package_version" ]]; then
   exit 1
 fi
 
-consumer_root="$(mktemp -d "${TMPDIR:-/tmp}/appnav-package-consumer.XXXXXX")"
+consumer_root="$(cd "${TMPDIR:-/tmp}" && mktemp -d "$PWD/appnav-package-consumer.XXXXXX")"
 cleanup() {
   rm -rf "$consumer_root"
 }
@@ -36,15 +36,21 @@ trap cleanup EXIT
 
 cp -R "$FIXTURE/." "$consumer_root/project"
 cp "$ROOT/NuGet.config" "$consumer_root/NuGet.config"
-dotnet nuget add source "$PACKAGE_DIRECTORY" \
-  --name appnav-local \
-  --configfile "$consumer_root/NuGet.config"
+cp "$ROOT/global.json" "$consumer_root/global.json"
+cd "$consumer_root"
 
 export NUGET_PACKAGES="$consumer_root/packages"
 export NUGET_HTTP_CACHE_PATH="$consumer_root/http-cache"
 export DOTNET_CLI_HOME="$consumer_root/dotnet-home"
 export DOTNET_CLI_TELEMETRY_OPTOUT=1
 export DOTNET_NOLOGO=1
+
+sdk_version="$(dotnet --version)"
+printf 'Isolated MAUI package consumer .NET SDK: %s\n' "$sdk_version"
+
+dotnet nuget add source "$PACKAGE_DIRECTORY" \
+  --name appnav-local \
+  --configfile "$consumer_root/NuGet.config"
 
 dotnet restore "$consumer_root/project/PackageConsumer.Maui.csproj" \
   --configfile "$consumer_root/NuGet.config" \
