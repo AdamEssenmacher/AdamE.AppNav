@@ -390,6 +390,8 @@ native pop, swipe, or modal dismissal that commits without going through this
 dispatcher is reconciled afterward and cannot be asynchronously vetoed
 retroactively. One that commits while a navigation is being presented is folded
 into that navigation's result and reconciled once the navigation completes.
+If the presentation fails, rollback preserves the user's committed native
+dismissal or pop and reconciles the restored state afterward.
 
 ### Native presentation motion
 
