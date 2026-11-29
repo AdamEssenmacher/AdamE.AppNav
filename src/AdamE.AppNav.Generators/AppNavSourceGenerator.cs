@@ -903,11 +903,25 @@ internal static class RouteModelFactory
                 isMaybeNull = true;
         }
 
-        // Reflection reads nullability from the declaration of a generic constructor parameter.
-        // Defer to the binder when a type substitution is involved.
-        return isMaybeNull ||
-            parameter.OriginalDefinition.Type is ITypeParameterSymbol ||
-            parameter.NullableAnnotation == NullableAnnotation.Annotated;
+        if (isMaybeNull)
+            return true;
+
+        // Reflection reads T from the generic declaration, even for a closed route type.
+        var declaration = parameter.OriginalDefinition;
+        if (declaration.Type is ITypeParameterSymbol typeParameter)
+        {
+            if (declaration.NullableAnnotation != NullableAnnotation.NotAnnotated)
+                return declaration.NullableAnnotation == NullableAnnotation.Annotated;
+
+            if (typeParameter.HasReferenceTypeConstraint)
+                return typeParameter.ReferenceTypeConstraintNullableAnnotation != NullableAnnotation.NotAnnotated;
+
+            // Reflection treats a bare T with a base or interface constraint as non-nullable,
+            // including when the constraint itself is nullable.
+            return !typeParameter.HasNotNullConstraint && typeParameter.ConstraintTypes.IsEmpty;
+        }
+
+        return parameter.NullableAnnotation == NullableAnnotation.Annotated;
     }
 
     private static IReadOnlyList<ConstructorArgument> BindConstructorParameters(
