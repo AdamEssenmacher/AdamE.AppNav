@@ -1059,16 +1059,12 @@ internal sealed class MauiNavigationPresenter :
         }
         catch (Exception rollbackException)
         {
-            _diagnostics.WriteWithException(
+            _diagnostics.WriteFailure(
                 NavigationDiagnosticEventKind.PresentationRollbackFailed,
                 operationId,
                 "Presentation rollback failed.",
-                new Dictionary<string, object?>
-                {
-                    [NavigationDiagnosticDataKeys.ExceptionType] = rollbackException.GetType().FullName,
-                    [NavigationDiagnosticDataKeys.ExceptionMessage] = rollbackException.Message
-                },
-                rollbackException);
+                rollbackException,
+                includeExceptionMessage: true);
 
             if (_disposed || !_nativeTreeEpoch.IsOpen)
                 return;
@@ -2042,16 +2038,12 @@ internal sealed class MauiNavigationPresenter :
             }
             catch (Exception ex)
             {
-                _diagnostics.WriteWithException(
+                _diagnostics.WriteFailure(
                     NavigationDiagnosticEventKind.DiagnosticObserverFailed,
                     LifecycleOperationId(),
                     "A root-page observer failed.",
-                    new Dictionary<string, object?>
-                    {
-                        [NavigationDiagnosticDataKeys.ExceptionType] = ex.GetType().FullName,
-                        [NavigationDiagnosticDataKeys.ExceptionMessage] = ex.Message
-                    },
                     ex,
+                    includeExceptionMessage: true,
                     phase: NavigationDiagnosticPhase.Diagnostics);
             }
         }
@@ -2882,16 +2874,12 @@ internal sealed class MauiNavigationPresenter :
         }
         catch (Exception ex)
         {
-            _diagnostics.WriteWithException(
+            _diagnostics.WriteFailure(
                 NavigationDiagnosticEventKind.ReconciliationFailed,
                 LifecycleOperationId(),
                 "Queued native presentation cleanup failed.",
-                new Dictionary<string, object?>
-                {
-                    [NavigationDiagnosticDataKeys.ExceptionType] = ex.GetType().FullName,
-                    [NavigationDiagnosticDataKeys.ExceptionMessage] = ex.Message
-                },
                 ex,
+                includeExceptionMessage: true,
                 phase: NavigationDiagnosticPhase.Reconciliation);
         }
         finally
@@ -2920,20 +2908,17 @@ internal sealed class MauiNavigationPresenter :
 
     private void WritePageReleaseFailure(Page? page, Exception exception)
     {
-        var data = new Dictionary<string, object?>
-        {
-            [NavigationDiagnosticDataKeys.ExceptionType] = exception.GetType().FullName,
-            [NavigationDiagnosticDataKeys.ExceptionMessage] = exception.Message
-        };
+        var data = new Dictionary<string, object?>();
         if (page is not null)
             data[NavigationDiagnosticDataKeys.PageType] = page.GetType().FullName;
 
-        _diagnostics.WriteWithException(
+        _diagnostics.WriteFailure(
             NavigationDiagnosticEventKind.PresentationPageReleaseFailed,
             LifecycleOperationId(),
             "A page could not be fully released.",
+            exception,
             data,
-            exception);
+            includeExceptionMessage: true);
     }
 
     private void ReconcileStackFromNative(string stackId, NavigationPage navigationPage)
