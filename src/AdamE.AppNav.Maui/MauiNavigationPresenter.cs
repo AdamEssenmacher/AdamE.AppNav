@@ -1175,7 +1175,7 @@ internal sealed class MauiNavigationPresenter :
                 owner.RoutePage,
                 options.InheritBindingContext,
                 cancellationToken);
-            if (page is NavigationPage or TabbedPage or FlyoutPage)
+            if (MauiNavigationContainer.IsContainer(page, branchHosts: null))
             {
                 await _pageFactory.ReleasePresentationPageAsync(page);
                 throw new InvalidOperationException(
