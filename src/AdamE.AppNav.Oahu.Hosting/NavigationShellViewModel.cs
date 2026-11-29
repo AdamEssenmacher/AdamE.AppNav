@@ -31,8 +31,8 @@ public sealed class NavigationShellViewModel(
     Action<Exception> reportFailure) : INavigationShellViewModel, IOahuNavigationSurface, IDisposable, IAsyncDisposable
 {
     private readonly MountedNavigationSurface surface = new(leases, mount, reportFailure);
+    private readonly object teardownGate = new();
     private volatile bool disposed;
-    private int disposing;
     private Task? teardown;
     private Action? detach;
 
@@ -156,13 +156,18 @@ public sealed class NavigationShellViewModel(
     /// <summary>Disconnects immediately and releases remaining mounts on a fresh UI turn.</summary>
     public void Dispose()
     {
-        if (Volatile.Read(ref disposing) == 0)
-            _ = ObserveTeardownAsync(DisposeAsync().AsTask());
+        if (StartTeardown(startOnly: true) is { } task)
+            _ = ObserveTeardownAsync(task);
     }
 
     private async Task ObserveTeardownAsync(Task task)
     {
         try { await task.ConfigureAwait(false); }
+        catch (MountedNavigationSurface.RetainedMountsException error)
+        {
+            if (error.CurrentFailure is { } failure)
+                ReportFailure(failure);
+        }
         catch (Exception error)
         {
             ReportFailure(error);
@@ -176,22 +181,48 @@ public sealed class NavigationShellViewModel(
     }
 
     /// <summary>Waits for final screen cleanup after the native hosting view has been removed.</summary>
-    public ValueTask DisposeAsync()
+    /// <exception cref="AggregateException">Mount cleanup failed or a native close could not be certified.
+    /// Affected lease attachments remain held.</exception>
+    public ValueTask DisposeAsync() => new(StartTeardown(startOnly: false)!);
+
+    private Task? StartTeardown(bool startOnly)
     {
-        if (Interlocked.Exchange(ref disposing, 1) == 0)
+        TaskCompletionSource<Task> scheduled;
+        Task attempt;
+        bool firstAttempt;
+        lock (teardownGate)
         {
-            // Detach before marking this shell disposed: once the presenter has dropped the attachment, an
-            // in-flight presentation sees a detached host and replays on the next one instead of failing
-            // against a disposed shell.
-            try { Detach(); }
-            finally
+            firstAttempt = teardown is null;
+            if (teardown is { } previous)
             {
-                disposed = true;
-                teardown = dispatch(surface.ReleaseAll);
+                if (startOnly)
+                    return null;
+                if (!previous.IsFaulted ||
+                    previous.Exception!.InnerException is MountedNavigationSurface.RetainedMountsException { CanRetry: false })
+                    return previous;
             }
+
+            scheduled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            teardown = attempt = scheduled.Task.Unwrap();
         }
-        else if (teardown is { IsFaulted: true })
-            teardown = dispatch(surface.ReleaseAll);
-        return new ValueTask(teardown ?? Task.CompletedTask);
+
+        // Publish the shared task before calling detach or dispatch, which can reenter the shell.
+        scheduled.SetResult(RunTeardownAsync(firstAttempt));
+        return attempt;
+    }
+
+    private async Task RunTeardownAsync(bool firstAttempt)
+    {
+        try
+        {
+            // Detach first so in-flight presentation can replay on the next host.
+            if (firstAttempt)
+                Detach();
+        }
+        finally
+        {
+            disposed = true;
+            await dispatch(surface.ReleaseAll).ConfigureAwait(false);
+        }
     }
 }

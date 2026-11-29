@@ -10,7 +10,8 @@ internal static class AcceptanceChecks
     {
         CheckAcknowledgementTimeoutRange();
         await RetirementAfterPublicationAsync(loop, dispatch);
-        await UncertifiedCloseAsync(loop, dispatch);
+        await UncertifiedCloseAsync(loop, dispatch, startSynchronously: false);
+        await UncertifiedCloseAsync(loop, dispatch, startSynchronously: true);
     }
 
     private static void CheckAcknowledgementTimeoutRange()
@@ -95,15 +96,19 @@ internal static class AcceptanceChecks
         }
     }
 
-    private static async Task UncertifiedCloseAsync(OahuTestLoop loop, Func<Action, Task> dispatch)
+    private static async Task UncertifiedCloseAsync(OahuTestLoop loop, Func<Action, Task> dispatch, bool startSynchronously)
     {
         var leases = new RouteEntryLeaseRegistry(new LeaseHost(dispatch));
         using var presenter = new OahuNavigationPresenter();
         var router = new ProbeRouter(presenter, leases);
         var reports = new List<Exception>();
+        var disposalReport = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
         var healthyLeases = new List<RouteEntryLease>();
+        var ownerFailure = new ApplicationException("Healthy mount owner cleanup failed on its first attempt.");
+        var ownerCleanupAttempts = 0;
         bool deferNativeClose = false;
         RouteEntryLease? detail = null;
+        long detailMountId = 0;
         bool cleaned = false;
         NavigationShellViewModel? shell = null;
         shell = new NavigationShellViewModel(leases, (entry, lease, _) =>
@@ -112,16 +117,30 @@ internal static class AcceptanceChecks
             if (entry.Id != "home-detail")
             {
                 healthyLeases.Add(lease);
+                if (startSynchronously && entry.Id == "home")
+                    return new(mount, () =>
+                    {
+                        if (++ownerCleanupAttempts == 1)
+                            throw ownerFailure;
+                    });
                 return new(mount);
             }
             detail = lease;
+            detailMountId = mount.Id;
             return new(mount, () => cleaned = true);
         }, action => dispatch(() =>
         {
             // Fault injection: posting into an OAHU native callback defers Dispose's completion.
             using var nativeCall = deferNativeClose ? loop.NativeCall() : null;
             action();
-        }), _ => Task.CompletedTask, reports.Add);
+        }), _ => Task.CompletedTask, error =>
+        {
+            // Synchronous Dispose reports asynchronously. Capture its new failure separately.
+            if (error is AggregateException aggregate && aggregate.InnerExceptions.Contains(ownerFailure))
+                disposalReport.TrySetResult(error);
+            else
+                reports.Add(error);
+        });
         long epoch = 0;
         var surface = new Witness(shell, target => Report(presenter, epoch, target));
         epoch = presenter.Attach(surface);
@@ -134,7 +153,19 @@ internal static class AcceptanceChecks
         deferNativeClose = false;
         await router.Navigator.RefreshPresentationAsync();
         presenter.Detach(epoch);
-        await shell.DisposeAsync();
+        if (startSynchronously)
+            shell.Dispose();
+        var teardown = shell.DisposeAsync().AsTask();
+        var concurrentTeardown = shell.DisposeAsync().AsTask();
+        await AssertRetainedMountAsync(teardown);
+        await AssertRetainedMountAsync(concurrentTeardown);
+        await AssertRetainedMountAsync(shell.DisposeAsync().AsTask());
+        if (startSynchronously)
+        {
+            var reported = (AggregateException)await disposalReport.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (!reported.InnerExceptions.SequenceEqual([ownerFailure]) || ownerCleanupAttempts != 2)
+                throw new InvalidOperationException("Disposal must report new failures and retry certified mount cleanup.");
+        }
         var shutdown = router.DisposeAsync().AsTask();
         // Shutdown deliberately stays pending for the uncertified mount. Drain the other
         // leases so their host callbacks finish before the next check uses this loop.
@@ -148,6 +179,21 @@ internal static class AcceptanceChecks
         await healthyReleases;
         if (reports.Count != 1 || !detail!.IsRetired || cleaned || detail.Released.IsCompleted)
             throw new InvalidOperationException("An uncertified close must report once and keep its lease attached.");
+
+        async Task AssertRetainedMountAsync(Task disposal)
+        {
+            try
+            {
+                await disposal.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            catch (AggregateException error) when (
+                error.InnerExceptions.Any(failure =>
+                    failure.Message.Contains($"route entry 'home-detail' (mount {detailMountId})", StringComparison.Ordinal)))
+            {
+                return;
+            }
+            throw new InvalidOperationException("Shell disposal succeeded with an uncertified native close.");
+        }
     }
 
     private static Task Report(OahuNavigationPresenter presenter, long epoch, ShellTarget target) =>

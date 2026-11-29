@@ -9,7 +9,7 @@ internal sealed class MountedNavigationSurface(RouteEntryLeaseRegistry leases, O
 {
     private readonly record struct MountKey(RouteEntryLease Lease, AppRoute Route);
 
-    private sealed record ScreenMount(OahuMountedScreen Screen, RouteEntryLeaseAttachment Attachment)
+    private sealed record ScreenMount(string EntryId, OahuMountedScreen Screen, RouteEntryLeaseAttachment Attachment)
     {
         public long Id => Screen.Mount.Id;
         public long LastStagedRevision { get; set; }
@@ -39,8 +39,17 @@ internal sealed class MountedNavigationSurface(RouteEntryLeaseRegistry leases, O
     private readonly HashSet<ScreenMount> pendingReleases = new(ReferenceEqualityComparer.Instance);
 
     // Retain borrowers with uncertified native teardown for the lifetime of this host.
-    // They cannot safely retry and have already reported their failure.
-    private readonly List<ScreenMount> uncertifiedCloses = [];
+    // A later teardown can report their outcome without trying to close them again.
+    private readonly List<(ScreenMount Mount, Exception Failure)> uncertifiedCloses = [];
+
+    internal sealed class RetainedMountsException(
+        IEnumerable<Exception> previousFailures, AggregateException? currentFailure, bool canRetry)
+        : AggregateException("Native close could not be certified for one or more mounts. Their lease attachments remain held.",
+            previousFailures.Concat(currentFailure?.InnerExceptions.AsEnumerable() ?? []))
+    {
+        public AggregateException? CurrentFailure { get; } = currentFailure;
+        public bool CanRetry { get; } = canRetry;
+    }
 
     private readonly StateSource<ShellTarget> target = new(new(0, "", false, [], "", [], new("initial", "", "", "", "", ""),
         new("", "", [], "")));
@@ -110,7 +119,12 @@ internal sealed class MountedNavigationSurface(RouteEntryLeaseRegistry leases, O
 
     public void ReleaseAll()
     {
-        if (ReleaseExcept([]) is { } failure)
+        var previouslyUncertified = uncertifiedCloses.Count;
+        var failure = ReleaseExcept([]);
+        if (uncertifiedCloses.Count != 0)
+            throw new RetainedMountsException(uncertifiedCloses.Take(previouslyUncertified).Select(close => close.Failure),
+                failure, pendingReleases.Count != 0);
+        if (failure is not null)
             throw failure;
     }
 
@@ -170,7 +184,7 @@ internal sealed class MountedNavigationSurface(RouteEntryLeaseRegistry leases, O
             var screen = mount(entry, lease, opened);
             if (screen?.Mount is not { IsDisposed: false } handle || mounts.Values.Any(existing => existing.Id == handle.Id))
                 throw new InvalidOperationException($"The screen factory must return a fresh mount for '{entry.Id}'.");
-            mounts.Add(key, new(screen, attachment) { LastStagedRevision = revision });
+            mounts.Add(key, new(entry.Id, screen, attachment) { LastStagedRevision = revision });
             return handle.Id;
         }
         catch
@@ -202,9 +216,15 @@ internal sealed class MountedNavigationSurface(RouteEntryLeaseRegistry leases, O
                 if (!screen.NativeClosed)
                 {
                     pendingReleases.Remove(screen);
-                    uncertifiedCloses.Add(screen);
+                    var uncertified = new InvalidOperationException(
+                        $"Native close could not be certified for route entry '{screen.EntryId}' (mount {screen.Id}).", failure);
+                    uncertifiedCloses.Add((screen, uncertified));
+                    failures.Add(uncertified);
                 }
-                failures.Add(failure);
+                else
+                {
+                    failures.Add(failure);
+                }
             }
         }
         return failures.Count == 0 ? null :
