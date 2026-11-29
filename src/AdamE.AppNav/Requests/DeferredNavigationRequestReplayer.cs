@@ -52,8 +52,8 @@ public sealed class DeferredNavigationRequestReplayer(
             {
                 await navigator.NavigateAsync(request, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException ||
-                                       !cancellationToken.IsCancellationRequested)
+            catch (Exception ex) when (!RouterNavigationDiagnostics.IsOperationCancellation(ex, cancellationToken) &&
+                                       !RouterNavigator.IsShutdownException(ex))
             {
                 failed++;
                 var data = new Dictionary<string, object?>

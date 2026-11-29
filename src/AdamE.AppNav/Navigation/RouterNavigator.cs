@@ -109,9 +109,17 @@ internal sealed class RouterNavigator : IRouterNavigator
                 "send a lease only through the router configured with the registry that opened it.");
         }
 
-        return await RunAdmittedAsync(
-            operationCancellation => NavigateCoreAsync(request, operationCancellation),
-            cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await RunAdmittedAsync(
+                operationCancellation => NavigateCoreAsync(request, operationCancellation),
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (_shutdownCancellation.IsCancellationRequested &&
+                                                    !cancellationToken.IsCancellationRequested)
+        {
+            throw new ShutdownCancellationException(ex);
+        }
     }
 
     public async ValueTask<BackNavigationResult> BackAsync(
@@ -792,6 +800,9 @@ internal sealed class RouterNavigator : IRouterNavigator
         return PresentedRouteResolver.FindPresentedRoute(window) ?? fallbackRoute;
     }
 
+    internal static bool IsShutdownException(Exception exception) =>
+        exception is ShutdownCancellationException or ObjectDisposedException { ObjectName: nameof(RouterNavigator) };
+
     private void BeginOperation()
     {
         if (!_shutdown.TryBeginOperation())
@@ -1055,6 +1066,10 @@ internal sealed class RouterNavigator : IRouterNavigator
             _ => NavigationRequestSource.InAppCommand
         };
     }
+
+    // The caller's token may still be active, and adapters forward the exception without the router's lifetime state.
+    private sealed class ShutdownCancellationException(OperationCanceledException cause)
+        : OperationCanceledException(cause.Message, cause, cause.CancellationToken);
 
     private sealed record BackRoute : AppRoute;
 }

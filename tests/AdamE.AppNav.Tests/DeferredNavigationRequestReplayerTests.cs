@@ -319,6 +319,57 @@ public sealed class DeferredNavigationRequestReplayerTests
         Assert.Equal([first, second, third], await SnapshotAsync(store));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReplayAsync_StopsOnNavigatorShutdownThroughAForwardingNavigator(bool shutdownBeforeReplay)
+    {
+        var timeout = TimeSpan.FromSeconds(5);
+        using var callerCancellation = new CancellationTokenSource();
+        var applyStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var presenter = new RecordingNavigationPresenter
+        {
+            OnApplyAsync = async (_, _, operationCancellation) =>
+            {
+                applyStarted.SetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, operationCancellation);
+            }
+        };
+        await using var router = new RouterNavigator(
+            TestRoutes.CreateTable(), TestNavigationPlanner.EchoStack(), presenter);
+        var navigator = new RecordingRouterNavigator(router.NavigateAsync);
+        var store = new InMemoryDeferredNavigationRequestStore();
+        var first = RouterNavigationRequest.FromRoute(new TestRoutes.StoreRoute("first"), NavigationRequestSource.AppLink);
+        var second = RouterNavigationRequest.FromRoute(new TestRoutes.StoreRoute("second"), NavigationRequestSource.AppLink);
+        await store.EnqueueAsync(first);
+        await store.EnqueueAsync(second);
+        var diagnostics = new NavigationDiagnostics();
+        var events = new List<NavigationDiagnosticEvent>();
+        diagnostics.EventWritten += (_, diagnosticEvent) => events.Add(diagnosticEvent);
+        var replayer = new DeferredNavigationRequestReplayer(store, navigator, logger: null, diagnostics: diagnostics);
+
+        if (shutdownBeforeReplay)
+        {
+            await router.DisposeAsync();
+            await Assert.ThrowsAsync<ObjectDisposedException>(() =>
+                replayer.ReplayAsync(callerCancellation.Token).AsTask().WaitAsync(timeout));
+            Assert.Equal(0, presenter.ApplyCount);
+        }
+        else
+        {
+            Task<DeferredNavigationReplayResult> replay = replayer.ReplayAsync(callerCancellation.Token).AsTask();
+            await applyStarted.Task.WaitAsync(timeout);
+            router.Dispose();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => replay.WaitAsync(timeout));
+            Assert.Equal(1, presenter.ApplyCount);
+        }
+
+        Assert.False(callerCancellation.IsCancellationRequested);
+        Assert.Equal([first], navigator.Calls);
+        Assert.Empty(events);
+        Assert.Equal([first, second], await SnapshotAsync(store).WaitAsync(timeout));
+    }
+
     private static async Task<IReadOnlyList<RouterNavigationRequest>> SnapshotAsync(
         InMemoryDeferredNavigationRequestStore store)
     {
