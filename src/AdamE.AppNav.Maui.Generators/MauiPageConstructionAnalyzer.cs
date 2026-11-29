@@ -1,6 +1,4 @@
 using System.Collections.Immutable;
-using System.IO;
-using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
@@ -9,7 +7,7 @@ using SymbolFacts = AdamE.AppNav.Generators.SymbolFacts;
 namespace AdamE.AppNav.Maui.Generators;
 
 // XAML can supply the page's base class in another generator's output.
-// Analyze the emitted factory once both partial declarations have been bound.
+// Check the bound factory in the completed compilation and report from the page's symbol action.
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class MauiPageConstructionAnalyzer : DiagnosticAnalyzer
 {
@@ -20,31 +18,77 @@ public sealed class MauiPageConstructionAnalyzer : DiagnosticAnalyzer
     {
         context.EnableConcurrentExecution();
         context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.Analyze | GeneratedCodeAnalysisFlags.ReportDiagnostics);
-        context.RegisterSemanticModelAction(AnalyzeFactory);
+        context.RegisterCompilationStartAction(start =>
+        {
+            if (start.Compilation.GetTypeByMetadataName(MauiPageSymbols.MauiRoutePageAttributeName) is null)
+                return;
+
+            ImmutableHashSet<INamedTypeSymbol>? pagesWithViolations = null;
+            start.RegisterSymbolAction(symbolContext =>
+            {
+                var page = (INamedTypeSymbol)symbolContext.Symbol;
+                AttributeData? mapping = SymbolFacts.GetAttribute(page, MauiPageSymbols.MauiRoutePageAttributeName);
+                if (mapping is null || !SymbolFacts.HasRequiredMembers(page))
+                    return;
+
+                var pages = Volatile.Read(ref pagesWithViolations);
+                if (pages is null)
+                {
+                    pages = FindPagesWithViolations(symbolContext);
+                    // A canceled analysis leaves the cache empty so a later request can populate it.
+                    pages = Interlocked.CompareExchange(ref pagesWithViolations, pages, null) ?? pages;
+                }
+
+                if (pages.Contains(page))
+                {
+                    symbolContext.ReportDiagnostic(Diagnostic.Create(
+                        MauiPageDiagnostics.UnsetRequiredPageMembers,
+                        SymbolFacts.GetLocation(page, mapping),
+                        page.ToDisplayString()));
+                }
+            }, SymbolKind.NamedType);
+        });
     }
 
-    private static void AnalyzeFactory(SemanticModelAnalysisContext context)
+    private static ImmutableHashSet<INamedTypeSymbol> FindPagesWithViolations(SymbolAnalysisContext context)
     {
-        SemanticModel model = context.SemanticModel;
-        string path = model.SyntaxTree.FilePath;
-        if (Path.GetFileName(path) != MauiPageSourceGenerator.HintName ||
-            Path.GetFileName(Path.GetDirectoryName(path)) != typeof(MauiPageSourceGenerator).FullName)
-            return;
-
-        foreach (var creation in model.SyntaxTree.GetRoot(context.CancellationToken).DescendantNodes().OfType<ObjectCreationExpressionSyntax>())
+        Compilation compilation = context.Compilation;
+        string rootNamespace = NamespaceFacts.GetRootNamespace(compilation, context.Options.AnalyzerConfigOptionsProvider);
+        string moduleName = rootNamespace + "." + MauiPageSourceEmitter.GeneratedTypeName +
+            "+" + MauiPageSourceEmitter.PageModuleTypeName;
+        var pages = ImmutableHashSet.CreateBuilder<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        INamedTypeSymbol? module = compilation.Assembly.GetTypeByMetadataName(moduleName);
+        AttributeData? generatedCode = module is null
+            ? null
+            : SymbolFacts.GetAttribute(module, MauiPageSourceEmitter.GeneratedCodeAttributeName);
+        if (module is null || generatedCode is null || generatedCode.ConstructorArguments.Length == 0 ||
+            generatedCode.ConstructorArguments[0].Value as string != typeof(MauiPageSourceGenerator).FullName)
         {
-            if (model.GetSymbolInfo(creation, context.CancellationToken).Symbol is not IMethodSymbol constructor)
+            return pages.ToImmutable();
+        }
+
+        foreach (ISymbol member in module.GetMembers(MauiPageSourceEmitter.MapPagesMethodName))
+        {
+            if (member is not IMethodSymbol method)
                 continue;
 
-            INamedTypeSymbol page = constructor.ContainingType;
-            AttributeData? mapping = SymbolFacts.GetAttribute(page, MauiPageSymbols.MauiRoutePageAttributeName);
-            if (mapping is not null && SymbolFacts.HasRequiredMembers(page) && !SymbolFacts.SetsRequiredMembers(constructor))
+            foreach (SyntaxReference reference in method.DeclaringSyntaxReferences)
             {
-                context.ReportDiagnostic(Diagnostic.Create(
-                    MauiPageDiagnostics.UnsetRequiredPageMembers,
-                    SymbolFacts.GetLocation(page, mapping),
-                    page.ToDisplayString()));
+                // Document analysis supplies the page's model. Bind the emitted call in the factory's model.
+#pragma warning disable RS1030
+                SemanticModel model = compilation.GetSemanticModel(reference.SyntaxTree);
+#pragma warning restore RS1030
+                foreach (var creation in reference.GetSyntax(context.CancellationToken).DescendantNodes().OfType<ObjectCreationExpressionSyntax>())
+                {
+                    if (model.GetSymbolInfo(creation, context.CancellationToken).Symbol is IMethodSymbol constructor &&
+                        !SymbolFacts.SetsRequiredMembers(constructor))
+                    {
+                        pages.Add(constructor.ContainingType);
+                    }
+                }
             }
         }
+
+        return pages.ToImmutable();
     }
 }

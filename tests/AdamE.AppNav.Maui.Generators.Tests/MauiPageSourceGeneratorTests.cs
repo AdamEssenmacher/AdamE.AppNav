@@ -185,22 +185,62 @@ public sealed class MauiPageSourceGeneratorTests
         var xamlPartial = CSharpSyntaxTree.ParseText(
             "namespace Commerce.Sample; public partial class TestPage : BasePage { }",
             path: "TestPage.xaml.g.cs");
-        var compilation = result.Compilation.AddSyntaxTrees(xamlPartial);
+        SyntaxTree pageTree = result.Compilation.SyntaxTrees.First();
+        SyntaxTree factoryTree = result.Compilation.SyntaxTrees.Last();
+        SyntaxTree renamedFactoryTree = factoryTree.WithFilePath("host/GeneratedFactory.cs");
+        var compilation = result.Compilation.ReplaceSyntaxTree(factoryTree, renamedFactoryTree).AddSyntaxTrees(xamlPartial);
+
+        var documentAnalysis = compilation.WithAnalyzers([new MauiPageConstructionAnalyzer()]);
+        var documentDiagnostics = await documentAnalysis.GetAnalyzerSemanticDiagnosticsAsync(
+            compilation.GetSemanticModel(pageTree), null, CancellationToken.None);
         var diagnostics = await compilation.WithAnalyzers([new MauiPageConstructionAnalyzer()])
             .GetAnalyzerDiagnosticsAsync();
 
         if (expectError)
         {
             var diagnostic = Assert.Single(diagnostics);
+            var documentDiagnostic = Assert.Single(documentDiagnostics);
             Assert.Equal("APPNAV026", diagnostic.Id);
+            Assert.Same(pageTree, diagnostic.Location.SourceTree);
             Assert.Equal("MauiRoutePage(typeof(TestRoute))",
-                diagnostic.Location.SourceTree!.GetText().ToString(diagnostic.Location.SourceSpan));
+                pageTree.GetText().ToString(diagnostic.Location.SourceSpan));
+            Assert.Equal(diagnostic.Id, documentDiagnostic.Id);
+            Assert.Equal(diagnostic.Location, documentDiagnostic.Location);
         }
         else
         {
+            Assert.Empty(documentDiagnostics);
             Assert.Empty(diagnostics);
             AssertCompileClean(compilation);
         }
+    }
+
+    [Fact]
+    public async Task UserCodeWithTheGeneratedModuleNameDoesNotReportAppNav026()
+    {
+        string source = PageSource("""
+            [MauiRoutePage(typeof(TestRoute), FromServices = true)]
+            public class TestPage : ContentPage
+            {
+                public required string TitleText { get; init; }
+            }
+
+            public static class AppNavGenerated
+            {
+                private sealed class GeneratedMauiPageModule
+                {
+                    public TestPage MapPages() => new TestPage { TitleText = "Set by user code" };
+                }
+            }
+            """);
+
+        // Analyze a compilation without any emitted factory.
+        var compilation = CreateCompilation("Commerce.Sample", source);
+        var diagnostics = await compilation.WithAnalyzers([new MauiPageConstructionAnalyzer()])
+            .GetAnalyzerDiagnosticsAsync();
+
+        Assert.Empty(diagnostics);
+        AssertCompileClean(compilation);
     }
 
     private static string PageSource(string declaration) => """
