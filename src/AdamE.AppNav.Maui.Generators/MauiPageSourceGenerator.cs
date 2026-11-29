@@ -677,9 +677,8 @@ internal static class MauiPageSourceEmitter
         }
 
         IMethodSymbol constructor = page.Constructor!;
-        // Give overload resolution the selected parameter types for calls that rely on SetsRequiredMembers.
-        bool bindSelectedOverload = page.PageType.InstanceConstructors.Length > 1 &&
-            SymbolFacts.SetsRequiredMembers(constructor) && SymbolFacts.HasRequiredMembers(page.PageType);
+        // Preserve the generator's constructor selection during C# overload resolution.
+        bool bindSelectedOverload = page.PageType.InstanceConstructors.Length > 1;
         string arguments = string.Join(", ", constructor.Parameters.Select(parameter =>
         {
             string expression = EmitConstructorArgument(page, parameter);

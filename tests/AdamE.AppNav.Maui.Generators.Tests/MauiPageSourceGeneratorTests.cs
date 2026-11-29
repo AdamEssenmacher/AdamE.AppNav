@@ -6,6 +6,7 @@ using AdamE.AppNav.Maui.Generators;
 using AdamE.AppNav.Routing;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Emit;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui.Controls;
@@ -118,6 +119,32 @@ public sealed class MauiPageSourceGeneratorTests
         Assert.Empty(Errors(result));
         Assert.Single(result.HintNames);
         AssertCompileClean(result.Compilation);
+    }
+
+    [Fact]
+    public void PageFactoryBindsMarkedConstructorOverMoreSpecificRouteOverload()
+    {
+        const string declaration = """
+            [MauiRoutePage(typeof(TestRoute))]
+            public sealed class TestPage : ContentPage
+            {
+                [ActivatorUtilitiesConstructor]
+                public TestPage(AppRoute route) { }
+
+                public TestPage(TestRoute route) { }
+            }
+            """;
+
+        GeneratorResult result = RunGenerators(PageSource(declaration));
+
+        Assert.Empty(Errors(result));
+        AssertCompileClean(result.Compilation);
+        ObjectCreationExpressionSyntax creation = Assert.Single(result.Compilation.SyntaxTrees
+            .SelectMany(static tree => tree.GetRoot().DescendantNodes().OfType<ObjectCreationExpressionSyntax>()),
+            static creation => creation.Type.ToString() == "global::Commerce.Sample.TestPage");
+        SemanticModel semanticModel = result.Compilation.GetSemanticModel(creation.SyntaxTree);
+        var constructor = Assert.IsAssignableFrom<IMethodSymbol>(semanticModel.GetSymbolInfo(creation).Symbol);
+        Assert.Equal(typeof(AppRoute).FullName, Assert.Single(constructor.Parameters).Type.ToDisplayString());
     }
 
     private static string PageSource(string declaration) => """

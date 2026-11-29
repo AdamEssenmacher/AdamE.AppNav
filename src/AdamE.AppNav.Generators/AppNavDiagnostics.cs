@@ -32,7 +32,7 @@ internal static class AppNavDiagnostics
     public static readonly DiagnosticDescriptor NoUsableConstructor = Error(
         "APPNAV006",
         "Route has no usable public constructor",
-        "Route '{0}' does not expose a public constructor compatible with route template '{1}'.{2}");
+        "Route '{0}' does not expose a public constructor compatible with route template '{1}'{2}");
 
     public static readonly DiagnosticDescriptor AmbiguousConstructor = Error(
         "APPNAV007",

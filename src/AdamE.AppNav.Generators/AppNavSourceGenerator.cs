@@ -884,7 +884,7 @@ internal static class RouteModelFactory
                 routeType.ToDisplayString(),
                 template.Value,
                 hasRequiredMembers
-                    ? " Routes with required members need a compatible constructor marked with SetsRequiredMembersAttribute."
+                    ? ". Routes with required members need a compatible constructor marked with SetsRequiredMembersAttribute."
                     : string.Empty));
             hasErrors = true;
             return null;
@@ -2074,9 +2074,8 @@ internal static class AppNavSourceEmitter
             }
         }
 
-        // Give overload resolution the selected parameter types for calls that rely on SetsRequiredMembers.
-        bool bindSelectedOverload = route.RouteType.InstanceConstructors.Length > 1 &&
-            SymbolFacts.SetsRequiredMembers(route.Constructor) && SymbolFacts.HasRequiredMembers(route.RouteType);
+        // Preserve the generator's constructor selection during C# overload resolution.
+        bool bindSelectedOverload = route.RouteType.InstanceConstructors.Length > 1;
         string arguments = string.Join(", ", route.ConstructorArguments.Select((argument, index) =>
         {
             string expression = EmitConstructorArgument(argument, index);

@@ -107,6 +107,62 @@ public sealed class AppNavSourceGeneratorTests
     }
 
     [Fact]
+    public void RouteFactoryBindsSelectedConstructorWithNullDefault()
+    {
+        const string source = """
+            using System;
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            namespace Commerce.Sample;
+
+            [AppNavRoute("/routes/{id}")]
+            public sealed record TestRoute : AppRoute
+            {
+                public TestRoute(int id, object? value = null) => (Id, Picked) = (id, "object");
+                public TestRoute(int id, Uri? url) => (Id, Picked) = (id, "uri");
+
+                public int Id { get; }
+                public string Picked { get; }
+            }
+            """;
+
+        GeneratorResult result = RunGenerator(source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        Assembly assembly = Emit(result.Compilation);
+        Type generatedType = assembly.GetRequiredType("Commerce.Sample.AppNavGenerated");
+        var table = Assert.IsType<RouteTable>(generatedType.GetMethod("CreateRouteTable", Type.EmptyTypes)!.Invoke(null, null));
+        RouteMatchResult match = table.Match(new Uri("/routes/5", UriKind.Relative));
+
+        Assert.True(match.IsSuccess);
+        AppRoute route = match.Route!;
+        Assert.Equal("object", route.GetType().GetProperty("Picked")!.GetValue(route));
+    }
+
+    [Fact]
+    public void NoUsableConstructorDiagnosticOmitsPeriodWithoutRequiredMemberGuidance()
+    {
+        const string source = """
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            namespace Commerce.Sample;
+
+            [AppNavRoute("/routes/{id}")]
+            public sealed record TestRoute(int Id, object Value) : AppRoute;
+            """;
+
+        GeneratorResult result = RunGenerator(source);
+
+        string message = Assert.Single(result.GeneratorDiagnostics
+            .Where(static diagnostic => diagnostic.Id == "APPNAV006")
+            .Select(static diagnostic => diagnostic.GetMessage())
+            .Distinct());
+        Assert.Equal("Route 'Commerce.Sample.TestRoute' does not expose a public constructor compatible with route template '/routes/{id}'", message);
+    }
+
+    [Fact]
     public void GeneratedRouteTableMatchesAndFormatsAttributedConventionRoute()
     {
         const string source = """
