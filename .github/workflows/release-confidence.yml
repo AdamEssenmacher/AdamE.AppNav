@@ -267,11 +267,11 @@ jobs:
 
   swiftui-ios16-build:
     name: SwiftUI iOS 16 compile
-    # Fork PRs cannot access the private OAHU runtime checkout.
+    # Fork and Dependabot PRs cannot access the private OAHU runtime deploy key.
     if: >-
-      vars.APPNAV_SWIFTUI_IOS16_CI == 'true' &&
-      (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.actor != 'dependabot[bot]')
     runs-on: xcode-27
     timeout-minutes: 15
     env:
@@ -280,12 +280,20 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Verify OAHU checkout credentials are configured
+        env:
+          OAHU_RUNTIME_DEPLOY_KEY: ${{ secrets.OAHU_RUNTIME_DEPLOY_KEY }}
+        run: |
+          if [[ -z "$OAHU_RUNTIME_DEPLOY_KEY" ]]; then
+            echo '::error::Set OAHU_RUNTIME_DEPLOY_KEY to the private half of a read-only deploy key for AdamE.Oahu.'
+            exit 1
+          fi
       - name: Check out the iOS 16 OAHU Swift runtime
         uses: actions/checkout@v7
         with:
           repository: AdamEssenmacher/AdamE.Oahu
           ref: 55f15909aca327f2d307d5103cb0b123e0d750d2
-          token: ${{ secrets.OAHU_RUNTIME_READ_TOKEN }}
+          ssh-key: ${{ secrets.OAHU_RUNTIME_DEPLOY_KEY }}
           path: .oahu-runtime
           sparse-checkout: src/platforms/apple/OahuRuntime
           persist-credentials: false

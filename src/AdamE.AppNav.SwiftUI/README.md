@@ -12,7 +12,7 @@ On a Mac with Xcode, run the floor check against an iOS 16-capable `OahuRuntime`
 OAHU_RUNTIME_SWIFT=/path/to/OahuRuntime bash eng/check-swiftui-ios16.sh
 ```
 
-The check builds the AppNavSwiftUI package and Swift runtime for the arm64 iOS Simulator at a 16.0 deployment target. To enable the CI job, set the repository Actions variable `APPNAV_SWIFTUI_IOS16_CI` to `true` and set the Actions secret `OAHU_RUNTIME_READ_TOKEN` to a token with read-only contents access to `AdamEssenmacher/AdamE.Oahu`. The job skips pull requests from forks. Runtime coverage of the iOS 16 fallbacks requires an iOS 16 simulator or device.
+The check builds the AppNavSwiftUI package and Swift runtime for the arm64 iOS Simulator at a 16.0 deployment target. Release Confidence runs this check on same-repository pull requests and on its push, scheduled, and manual runs. The job uses a read-only deploy key for `AdamEssenmacher/AdamE.Oahu`. Register the public half in OAHU and store the private half as the `OAHU_RUNTIME_DEPLOY_KEY` Actions secret in AppNav. The job skips fork and Dependabot pull requests. Runtime coverage of the iOS 16 fallbacks requires an iOS 16 simulator or device.
 
 ## Integrate
 
