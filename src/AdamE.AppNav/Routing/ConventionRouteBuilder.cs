@@ -11,14 +11,14 @@ public sealed class ConventionRouteBuilder<
     where TRoute : AppRoute
 {
     private readonly List<ConventionQueryBinding> _queryBindings = [];
-    private readonly List<ConventionMetadataQueryBinding> _metadataQueryBindings = [];
+    private readonly List<MetadataQueryBinding> _metadataQueryBindings = [];
     private readonly HashSet<string> _queryNames = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _propertyNames = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _metadataNames = new(StringComparer.Ordinal);
 
     internal IReadOnlyList<ConventionQueryBinding> QueryBindings => _queryBindings;
 
-    internal IReadOnlyList<ConventionMetadataQueryBinding> MetadataQueryBindings => _metadataQueryBindings;
+    internal IReadOnlyList<MetadataQueryBinding> MetadataQueryBindings => _metadataQueryBindings;
 
 #pragma warning disable RS0026 // The name-inferred and explicitly named query forms are an intentional pair.
     public ConventionRouteBuilder<TRoute> Query<TValue>(
@@ -59,7 +59,7 @@ public sealed class ConventionRouteBuilder<
                 $"Query binding for query parameter '{key.Name}' is already registered for route type '{typeof(TRoute).FullName}'.");
 
         _metadataQueryBindings.Add(
-            new ConventionMetadataQueryBinding(key.Name, key.Name, RouteMetadataKey<TValue>.ValueType, omitWhenNull));
+            new MetadataQueryBinding(key.Name, RouteMetadataKey<TValue>.ValueType, omitWhenNull));
         return this;
     }
 
@@ -104,12 +104,6 @@ public sealed class ConventionRouteBuilder<
 internal sealed record ConventionQueryBinding(
     PropertyInfo Property,
     string QueryName,
-    bool OmitWhenNull);
-
-internal sealed record ConventionMetadataQueryBinding(
-    string MetadataName,
-    string QueryName,
-    Type ValueType,
     bool OmitWhenNull);
 
 internal static class ConventionQueryName

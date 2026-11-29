@@ -7,7 +7,7 @@ public sealed class RouteFormatBuilder<TRoute>
 {
     private readonly Dictionary<string, PathFormatter<TRoute>> _pathParams = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<QueryFormatter<TRoute>> _queryParams = [];
-    private readonly List<MetadataQueryFormatter> _metadataQueryParams = [];
+    private readonly List<MetadataQueryBinding> _metadataQueryParams = [];
     private readonly HashSet<string> _queryNames = new(StringComparer.OrdinalIgnoreCase);
 
     public RouteFormatBuilder<TRoute> PathParam(string name, Func<TRoute, object?> value)
@@ -64,7 +64,7 @@ public sealed class RouteFormatBuilder<TRoute>
                 $"Query binding for query parameter '{key.Name}' is already registered for route type '{typeof(TRoute).FullName}'.");
 
         _metadataQueryParams.Add(
-            new MetadataQueryFormatter(key.Name, key.Name, RouteMetadataKey<TValue>.ValueType, omitWhenNull));
+            new MetadataQueryBinding(key.Name, RouteMetadataKey<TValue>.ValueType, omitWhenNull));
         return this;
     }
 
@@ -78,17 +78,14 @@ public sealed class RouteFormatBuilder<TRoute>
         var query = new List<string>();
         foreach (QueryFormatter<TRoute> queryParam in _queryParams)
         {
-            AppendQueryValues(
+            RouteQueryFormatter.AppendValues(
                 query,
                 queryParam.Name,
                 FormatQueryValues(queryParam, route, codecs),
                 queryParam.OmitWhenNull);
         }
 
-        foreach (MetadataQueryFormatter queryParam in _metadataQueryParams)
-            AppendMetadataQueryValue(query, queryParam, metadata, codecs);
-
-        return query.Count == 0 ? path : $"{path}?{string.Join("&", query)}";
+        return RouteQueryFormatter.Complete(path, query, _metadataQueryParams, metadata, codecs);
     }
 
     private Dictionary<string, string> BuildPathValues(
@@ -152,40 +149,6 @@ public sealed class RouteFormatBuilder<TRoute>
                 codecs,
                 queryParam.CollectionElementType)
             : FormatRuntimeCollection(queryValue, queryParam.Name, codecs);
-    }
-
-    private static void AppendQueryValues(
-        ICollection<string> query,
-        string name,
-        IEnumerable<string?> values,
-        bool omitWhenNull)
-    {
-        foreach (string? value in values)
-        {
-            if (value is null && omitWhenNull)
-                continue;
-
-            query.Add($"{Uri.EscapeDataString(name)}={Uri.EscapeDataString(value ?? string.Empty)}");
-        }
-    }
-
-    private static void AppendMetadataQueryValue(
-        ICollection<string> query,
-        MetadataQueryFormatter queryParam,
-        IReadOnlyDictionary<string, object?>? metadata,
-        RouteValueCodecRegistry codecs)
-    {
-        object? metadataValue = null;
-        metadata?.TryGetValue(queryParam.MetadataName, out metadataValue);
-        string? value = RouteValueFormatting.Format(
-            metadataValue,
-            queryParam.ValueType,
-            queryParam.QueryName,
-            codecs);
-        if (value is null && queryParam.OmitWhenNull)
-            return;
-
-        query.Add($"{Uri.EscapeDataString(queryParam.QueryName)}={Uri.EscapeDataString(value ?? string.Empty)}");
     }
 
     private static IEnumerable<string?> FormatRuntimeCollection(
@@ -259,10 +222,4 @@ public sealed class RouteFormatBuilder<TRoute>
         bool OmitWhenNull,
         Type? DeclaredType,
         Type? CollectionElementType);
-
-    private sealed record MetadataQueryFormatter(
-        string MetadataName,
-        string QueryName,
-        Type ValueType,
-        bool OmitWhenNull);
 }
