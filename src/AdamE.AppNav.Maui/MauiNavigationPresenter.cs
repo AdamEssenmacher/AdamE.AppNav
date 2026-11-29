@@ -1027,6 +1027,8 @@ internal sealed class MauiNavigationPresenter :
             try
             {
                 DiscardSuppressedNativeChanges();
+                // Retry any remaining first-presentation pops before rebuilding detaches their host.
+                await transaction.DismissFirstPresentationModalsAsync();
                 await RebuildStateFromScratchAsync(
                     transaction.RollbackChanges.EffectiveState,
                     operationId,
@@ -4133,6 +4135,26 @@ internal sealed class MauiNavigationPresenter :
                 _presenter.InvokeRootPageChanged(_presenter.CurrentPage);
         }
 
+        public async ValueTask DismissFirstPresentationModalsAsync()
+        {
+            if (_previousCurrentPage is not null || _presenter.CurrentPage is not { } host)
+                return;
+
+            while (host.Navigation.ModalStack is [.., Page modal] && _createdPages.Contains(modal))
+                await PopModalForRollbackAsync(host);
+
+            if (host.Navigation.ModalStack.Any(_createdPages.Contains))
+                throw new InvalidOperationException("Modal rollback is blocked by a page outside the presentation transaction.");
+        }
+
+        private async Task PopModalForRollbackAsync(Page host)
+        {
+            int previousCount = host.Navigation.ModalStack.Count;
+            await _presenter._nativeOperations.PopModalAsync(host, animated: false);
+            if (host.Navigation.ModalStack.Count >= previousCount)
+                throw new InvalidOperationException("Modal rollback did not remove a page.");
+        }
+
         public async ValueTask RollbackAsync()
         {
             // The fold records changes it consumes. Capture any remainder before rollback mutates the native stacks.
@@ -4155,6 +4177,8 @@ internal sealed class MauiNavigationPresenter :
                         "The attached MAUI window changed during a serialized presentation transaction.");
                 }
 
+                // Replacing Window.Page can clear MAUI's logical modal stack before native dismissal finishes.
+                await DismissFirstPresentationModalsAsync();
                 _presenter.CurrentPage = _previousCurrentPage;
                 if (_previousAttachedWindow is not null)
                     _presenter._nativeOperations.SetWindowPage(
@@ -4191,12 +4215,7 @@ internal sealed class MauiNavigationPresenter :
                 if (_previousCurrentPage is not null)
                 {
                     while (_previousCurrentPage.Navigation.ModalStack.Count > 0)
-                    {
-                        int previousCount = _previousCurrentPage.Navigation.ModalStack.Count;
-                        await _presenter._nativeOperations.PopModalAsync(_previousCurrentPage, animated: false);
-                        if (_previousCurrentPage.Navigation.ModalStack.Count >= previousCount)
-                            throw new InvalidOperationException("Modal rollback did not remove a page.");
-                    }
+                        await PopModalForRollbackAsync(_previousCurrentPage);
 
                     foreach (Page modal in _previousModals)
                         if (!_dismissedModals.ContainsKey(modal))
