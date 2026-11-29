@@ -14,13 +14,12 @@ final class NavigationTests: XCTestCase {
         if name.contains("testReplaceHostDuringGamePush") {
             app.launchArguments.append("--probe-replace-host")
         }
-        let restoresTakenBackPush = name.contains("testHomeGameRestoresTakenBackPush")
-        if restoresTakenBackPush || name.contains("testHomeGameZoomTakenBackDuringPush")
-            || name.contains("testHomeGameCancelledBackDuringPush") {
+        if name.contains("testHomeGameRestoresTakenBackPushFromSettledStack") {
+            app.launchArguments += ["--probe-hold-game-settlement", "--probe-restore-from-settled-stack"]
+        } else if name.contains("testHomeGameRestoresTakenBackPush") {
+            app.launchArguments += ["--probe-hold-game-settlement", "--probe-replay-cancelled-back-path-writes"]
+        } else if name.contains("testHomeGameZoomTakenBackDuringPush") || name.contains("testHomeGameCancelledBackDuringPush") {
             app.launchArguments.append("--probe-hold-game-settlement")
-        }
-        if restoresTakenBackPush {
-            app.launchArguments.append("--probe-replay-cancelled-back-path-writes")
         }
         if name.contains("testHomeGameCrossFadeCancelAndReturn") || name.contains("testNativeFadeSheetPreservesHistory") {
             app.launchArguments.append("--probe-animation-style")
@@ -175,6 +174,16 @@ final class NavigationTests: XCTestCase {
     }
 
     func testHomeGameRestoresTakenBackPush() {
+        verifyTakenBackPushRestore()
+    }
+
+    func testHomeGameRestoresTakenBackPushFromSettledStack() {
+        verifyTakenBackPushRestore {
+            self.awaitLabel("probe-settled-stack-restore") { $0 == "Settled stack restored Game" }
+        }
+    }
+
+    private func verifyTakenBackPushRestore(verifyRestore: () -> Void = {}) {
         awaitLabel("probe-status") { $0 == self.home }
         awaitLabel("probe-native") { $0.hasSuffix("home [home,home-detail]") }
         app.buttons["probe-open-game"].press(forDuration: 0.22)
@@ -184,6 +193,7 @@ final class NavigationTests: XCTestCase {
         edgeSwipe(to: 0.18)
         awaitLabel("probe-gesture") { $0.hasPrefix("began=1 cancelled=1 completed=0") }
         awaitLabel("probe-taken-back") { $0 == "taken back=0 restored=1" }
+        verifyRestore()
         awaitLabel("probe-native") { $0.hasSuffix("home [home,home-detail,game]") }
         awaitLabel("probe-status") { $0 == self.game }
         XCTAssertTrue(app.staticTexts["page-game"].exists)

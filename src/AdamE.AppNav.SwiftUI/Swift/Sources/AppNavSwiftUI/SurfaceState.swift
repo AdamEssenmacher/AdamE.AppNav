@@ -201,6 +201,7 @@ struct SurfaceState {
     // That push after SwiftUI wrote it out of the path, until UIKit's stack settles without it or a cancelled
     // gesture writes it back.
     private var takenBack: TakenBack?
+    var takenBackKey: StackKey? { takenBack?.key }
     // Whether the page that push adds has been seen mounted in the window.
     private var pushWitnessed = false
     // Whether the last settled frame still showed the taken-back page on top.
@@ -1213,7 +1214,10 @@ struct SurfaceState {
         }
         guard paths[taken.key] != taken.restored else { return }
         paths[taken.key] = taken.restored
-        if installs { out.install = InstallAnimation.none }
+        if installs {
+            out.install = InstallAnimation.none
+            out.traces.append("restored taken-back push of \(taken.removed.id) from settled UIKit stack")
+        }
     }
 
     /// The stack a reading must show: the staged one, or the shorter one once a Back took the push back.

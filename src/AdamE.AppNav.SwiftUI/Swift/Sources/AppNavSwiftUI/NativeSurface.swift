@@ -91,7 +91,7 @@ struct FrameObserver: UIViewRepresentable {
     var guardsBack: ((NavigationEntry) -> Bool)? = nil
     let isAppNavModalPresented: Bool
     let holdsSettlement: Bool
-    let replaysCancelledBackPathWrites: Bool
+    let cancelledBackPathReplay: CancelledBackPathReplay
 
     func makeUIView(context: Context) -> FrameView {
         let view = FrameView()
@@ -104,7 +104,7 @@ struct FrameObserver: UIViewRepresentable {
         surface.guardsBack = guardsBack
         surface.isAppNavModalPresented = isAppNavModalPresented
         surface.holdsSettlement = holdsSettlement
-        surface.replaysCancelledBackPathWrites = replaysCancelledBackPathWrites
+        surface.cancelledBackPathReplay = cancelledBackPathReplay
         surface.frameView = view
         view.wake()
     }
@@ -131,7 +131,8 @@ final class NativeSurface: ObservableObject {
     var guardsBack: ((NavigationEntry) -> Bool)?
     var isAppNavModalPresented = false
     var holdsSettlement = false
-    var replaysCancelledBackPathWrites = false
+    var cancelledBackPathReplay: CancelledBackPathReplay = .none
+    private var probeRenderedPath: (key: StackKey, entries: [NavigationEntry])?
     private var backGuard: BackGuard?
     /// The window's split controller as last found; see `splitController(in:pages:)`.
     private weak var splitControllerCache: UISplitViewController?
@@ -216,7 +217,12 @@ final class NativeSurface: ObservableObject {
     }
 
     func path(for key: StackKey) -> Binding<[NavigationEntry]> {
-        Binding(get: { self.state.paths[key] ?? [] }, set: { next in
+        Binding(get: {
+            if let probeRenderedPath = self.probeRenderedPath, probeRenderedPath.key == key {
+                return probeRenderedPath.entries
+            }
+            return self.state.paths[key] ?? []
+        }, set: { next in
             self.applyNativeWrite { $0.setPath(next, for: key) }
         })
     }
@@ -366,6 +372,9 @@ final class NativeSurface: ObservableObject {
         let commit = {
             if Rendered(next) != Rendered(self.state) { self.objectWillChange.send() }
             self.state = next
+            if let probeRenderedPath = self.probeRenderedPath, next.takenBackKey != probeRenderedPath.key {
+                self.probeRenderedPath = nil
+            }
         }
         if outcome.install != nil {
             var transaction = Transaction(animation: animation)
@@ -459,16 +468,20 @@ final class NativeSurface: ObservableObject {
     private func track(_ transition: any UIViewControllerTransitionCoordinator) {
         let token = ObjectIdentifier(transition as AnyObject)
         guard transition.isInteractive, state.interaction != token else { return }
-        let probeKey = replaysCancelledBackPathWrites && holdsSettlement ? state.backDuringPush : nil
+        let replay = cancelledBackPathReplay
+        let probeKey = replay != .none && holdsSettlement ? state.backDuringPush : nil
         let registered = transition.animate(alongsideTransition: nil) { [weak self] context in
             guard let self else { return }
-            // Replay the early shortening and the cancellation write in one turn. If SwiftUI
-            // rendered the synthetic shorter path mid-gesture, it would perform a second pop.
             if context.isCancelled, state.interaction == token, let key = probeKey,
                let current = state.paths[key], !current.isEmpty {
+                if replay == .settledStackRestore {
+                    // Keep the rendered binding on Game while the sampler observes the real stack.
+                    // Rendering the injected shorter path would ask SwiftUI to perform a second pop.
+                    probeRenderedPath = (key, current)
+                }
                 let binding = path(for: key)
                 binding.wrappedValue = Array(current.dropLast())
-                binding.wrappedValue = current
+                if replay == .bindingRestore { binding.wrappedValue = current }
             }
             var resumes = false
             apply {
