@@ -169,12 +169,11 @@ public sealed class DefaultBackNavigator(
             : null;
     }
 
+    // Back changes one window's content. It never changes which window is active, so a null
+    // ActiveWindowId (the first window is active) stays null.
     private static NavigationState ReplaceWindow(BackNavigationContext context, WindowNode window)
     {
-        NavigationState state = context.State.ReplaceWindow(window);
-        return context.UsesActiveWindow && !string.IsNullOrWhiteSpace(context.ResolvedWindowId)
-            ? state with { ActiveWindowId = context.ResolvedWindowId }
-            : state;
+        return context.State.ReplaceWindow(window);
     }
 
     private static T[] RemoveLast<T>(IReadOnlyList<T> source)
