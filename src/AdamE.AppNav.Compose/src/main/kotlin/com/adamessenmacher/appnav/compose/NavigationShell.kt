@@ -68,6 +68,7 @@ import androidx.navigationevent.compose.NavigationEventState
 import com.adamessenmacher.oahu.compose.OahuMount
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -75,6 +76,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 private val DefaultAnimations = NavigationAnimations()
+private const val ModalContentWarningDelayMillis = 2_000L
 private val BranchKeysSaver = listSaver<MutableSet<String>, String>(
     save = { it.toList() },
     restore = { it.toMutableSet() },
@@ -175,8 +177,11 @@ public class NavigationModalPresentation internal constructor(
 )
 
 /**
- * Renders the shell with a caller-provided modal window. The [modalHost] must compose its
- * mounted content and route dismissal requests through [NavigationModalPresentation.onDismissRequest].
+ * Renders the shell with a caller-provided modal window. The [modalHost] must compose its mounted
+ * content whenever the shell invokes it, even while [NavigationModalPresentation.canDismiss] is
+ * false. The shell needs that content to settle before it can acknowledge the projection. Use
+ * `canDismiss` only for dismissal controls and route dismissal requests through
+ * [NavigationModalPresentation.onDismissRequest].
  * That callback preserves AppNav's transition gate and managed Back policy. A host that draws in
  * the Activity window instead of its own still gets system Back: the shell routes it to the modal.
  *
@@ -361,9 +366,20 @@ public fun AppNavNavigationShell(
             // The root entry ID identifies the occurrence, which keeps a retired callback inert.
             val occurrence = modal.first().entryId
             val currentOccurrence by rememberUpdatedState(occurrence)
+            var contentComposed by remember(target.revision, occurrence) { mutableStateOf(false) }
+            if (!contentComposed) {
+                LaunchedEffect(target.revision, occurrence) {
+                    delay(ModalContentWarningDelayMillis)
+                    if (!contentComposed) {
+                        Log.w("AppNav", "modalHost has not composed content() for modal '$modalId' " +
+                            "at revision ${target.revision}. Compose content() even when canDismiss is false.")
+                    }
+                }
+            }
             modalHost(NavigationModalPresentation(modalId, modal.size, canNavigate()) {
                 if (mounted && currentOccurrence == occurrence) dismiss()
             }) {
+                SideEffect { contentComposed = true }
                 MountedStack(expectedModal, target.transition, animations, origins, allowModalPreview,
                     { back(modalBack = true) }, unavailableContent) {
                     renderedModal = it
