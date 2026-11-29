@@ -746,10 +746,15 @@ public sealed class MauiPresentationTransactionTests
         await presenter.StartShutdown();
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task FailedFirstPresentationPopsModalBeforeDetachingHostAndReleasingIt(bool failFirstPop)
+    [Fact]
+    public Task FailedFirstPresentationPopsModalBeforeRestoringStartupPageAndReleasingIt() =>
+        AssertFirstPresentationModalCleanupAsync(failFirstPop: false);
+
+    [Fact]
+    public Task FailedFirstPresentationRetriesModalPopBeforeRebuildingAndReleasingIt() =>
+        AssertFirstPresentationModalCleanupAsync(failFirstPop: true);
+
+    private static async Task AssertFirstPresentationModalCleanupAsync(bool failFirstPop)
     {
         var nativeOperations = new FaultingNativeOperations
         {
