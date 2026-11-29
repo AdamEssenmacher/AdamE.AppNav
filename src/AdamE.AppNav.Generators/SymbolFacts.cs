@@ -131,6 +131,19 @@ internal static class SymbolFacts
             : "@" + name;
     }
 
+    public static string NamespaceSyntax(string namespaceName)
+    {
+        // Escape only the source spelling. Metadata names use the original segments.
+        string[] parts = namespaceName.Split('.');
+        for (var index = 0; index < parts.Length; index++)
+        {
+            if (SyntaxFacts.GetKeywordKind(parts[index]) != SyntaxKind.None)
+                parts[index] = "@" + parts[index];
+        }
+
+        return string.Join(".", parts);
+    }
+
     public static bool IsAssignableTo(ITypeSymbol source, ITypeSymbol target)
     {
         if (SymbolEqualityComparer.Default.Equals(source, target))

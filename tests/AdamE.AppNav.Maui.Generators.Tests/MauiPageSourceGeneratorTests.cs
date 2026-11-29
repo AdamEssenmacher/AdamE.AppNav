@@ -315,6 +315,37 @@ public sealed class MauiPageSourceGeneratorTests
     }
 
     [Theory]
+    [InlineData("checkout.internal", "Ordinary.App", "checkout.internal", "checkout.@internal")]
+    [InlineData(null, "event.app", "event.app", "@event.app")]
+    [InlineData("checkout.record", "Ordinary.App", "checkout.record", "checkout.record")]
+    public void GeneratorsEscapeReservedNamespaceSegments(
+        string? rootNamespace, string assemblyName, string metadataNamespace, string sourceNamespace)
+    {
+        string source = PageSource("""
+            [MauiRoutePage(typeof(TestRoute))]
+            public sealed class TestPage : ContentPage
+            {
+                public TestPage(TestRoute route) { }
+            }
+            """);
+
+        CSharpCompilation compilation = CreateCompilation(assemblyName, source);
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            [new AppNavSourceGenerator().AsSourceGenerator(), new MauiPageSourceGenerator().AsSourceGenerator()],
+            optionsProvider: new RootNamespaceOptionsProvider(rootNamespace));
+
+        driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out Compilation output, out var diagnostics);
+
+        Assert.Empty(diagnostics);
+        var generated = driver.GetRunResult().Results.SelectMany(result => result.GeneratedSources).ToArray();
+        Assert.Equal(["AppNavRoutes.g.cs", "AppNavMauiPages.g.cs"], generated.Select(item => item.HintName));
+        Assert.All(generated, item => Assert.Contains($"namespace {sourceNamespace};", item.SourceText.ToString()));
+        AssertCompileClean(output);
+        Assert.NotNull(output.Assembly.GetTypeByMetadataName(
+            metadataNamespace + ".AppNavGenerated+GeneratedMauiPageModule"));
+    }
+
+    [Theory]
     [InlineData("public", "protected internal")]
     [InlineData("protected internal", "public")]
     public void ProtectedInternalMappingsCompileInTheDeclaringAssembly(string containerAccess, string typeAccess)
@@ -957,6 +988,24 @@ public sealed class MauiPageSourceGeneratorTests
             generatedSources.Add(generatedSource.HintName, generatedSource.SourceText.ToString());
 
         return (CSharpCompilation)outputCompilation;
+    }
+
+    private sealed class RootNamespaceOptionsProvider(string? rootNamespace) : AnalyzerConfigOptionsProvider
+    {
+        public override AnalyzerConfigOptions GlobalOptions { get; } = new RootNamespaceOptions(rootNamespace);
+
+        public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => GlobalOptions;
+
+        public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => GlobalOptions;
+    }
+
+    private sealed class RootNamespaceOptions(string? rootNamespace) : AnalyzerConfigOptions
+    {
+        public override bool TryGetValue(string key, out string value)
+        {
+            value = rootNamespace ?? string.Empty;
+            return key == "build_property.RootNamespace" && rootNamespace is not null;
+        }
     }
 
     private static MetadataReference EmitReference(string assemblyName, string source)
