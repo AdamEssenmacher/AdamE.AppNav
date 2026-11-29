@@ -26,6 +26,8 @@ prototype/UITests/record.sh "$DEVICE" /tmp/home-game.mp4 \
 
 `testHomeGameRestoresTakenBackPush` releases an interactive Back short. When UIKit reports cancellation, the probe replays the shorter path and its reversal through the shell's binding in one turn so SwiftUI cannot render the synthetic shorter path. The test checks that the shell reports one restore and AppNav commits only the Game push at history count 2. A subsequent native Back must reach Home Detail with exactly one reconciliation.
 
+The settled-stack fallback restores the push when UIKit keeps Game on top and SwiftUI never writes the longer path back. That fallback has Swift reducer coverage and still needs a simulator test ([#190](https://github.com/AdamEssenmacher/AdamE.AppNav/issues/190)).
+
 ## Native cross-fade
 
 On iOS 27 the probe presents a single-entry sheet using `.native(.crossFade)` on the presented container. Its background fades in at a fixed position; dismissal returns to the original Home stack. iOS 18 uses the automatic presentation. [iOS 27.2 sheet recording](results/fade-sheet-ios27.mp4).
