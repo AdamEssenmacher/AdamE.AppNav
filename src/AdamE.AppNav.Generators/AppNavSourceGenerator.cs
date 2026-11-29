@@ -372,7 +372,7 @@ internal static class SymbolFacts
         return type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
     }
 
-    public static string FormatterTypeName(ITypeSymbol type)
+    public static string TypeNameWithNullability(ITypeSymbol type)
     {
         return type.ToDisplayString(FullyQualifiedNullableTypeFormat);
     }
@@ -2051,7 +2051,22 @@ internal static class AppNavSourceEmitter
             }
         }
 
-        string arguments = string.Join(", ", route.ConstructorArguments.Select(EmitConstructorArgument));
+        // Give each expression the selected parameter type before overload resolution.
+        var argumentNames = new string[route.ConstructorArguments.Count];
+        for (var i = 0; i < route.ConstructorArguments.Count; i++)
+        {
+            ConstructorArgument argument = route.ConstructorArguments[i];
+            // A dynamic argument would defer constructor overload resolution to runtime.
+            string parameterType = SymbolFacts.TypeNameWithNullability(argument.Parameter.Type);
+            if (argument.Parameter.Type.TypeKind == TypeKind.Dynamic)
+                parameterType = argument.Parameter.NullableAnnotation == NullableAnnotation.Annotated ? "object?" : "object";
+            string name = "appNavArgument" + i;
+            builder.AppendLine("                    " + parameterType + " " + name + " = " +
+                               EmitConstructorArgument(argument, i) + ";");
+            argumentNames[i] = name;
+        }
+
+        string arguments = string.Join(", ", argumentNames);
         builder.AppendLine("                    return new " + routeTypeName + "(" + arguments + ");");
         builder.AppendLine("                },");
         builder.AppendLine("                static format =>");
@@ -2061,7 +2076,7 @@ internal static class AppNavSourceEmitter
         {
             IPropertySymbol property = route.PathProperties[parameter.Name];
             builder.AppendLine("                    format.PathParam<" +
-                               SymbolFacts.FormatterTypeName(property.Type) + ">(" +
+                               SymbolFacts.TypeNameWithNullability(property.Type) + ">(" +
                                SymbolDisplay.FormatLiteral(parameter.Name, quote: true) +
                                ", static route => route." + SymbolFacts.Identifier(property.Name) + ");");
         }
@@ -2069,7 +2084,7 @@ internal static class AppNavSourceEmitter
         foreach (QueryBinding queryBinding in route.QueryBindings)
         {
             builder.AppendLine("                    format.QueryParam<" +
-                               SymbolFacts.FormatterTypeName(queryBinding.Property.Type) + ">(" +
+                               SymbolFacts.TypeNameWithNullability(queryBinding.Property.Type) + ">(" +
                                SymbolDisplay.FormatLiteral(queryBinding.QueryName, quote: true) +
                                ", static route => route." + SymbolFacts.Identifier(queryBinding.Property.Name) +
                                ", omitWhenNull: " + BoolLiteral(queryBinding.OmitWhenNull) + ");");
