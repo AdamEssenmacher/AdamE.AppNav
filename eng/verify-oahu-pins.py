@@ -10,6 +10,7 @@ IOS_RENDERER = SWIFTUI / "AdamE.AppNav.SwiftUI.csproj"
 ANDROID_RENDERER = Path("src/AdamE.AppNav.Compose/AdamE.AppNav.Compose.csproj")
 IOS_HOST = Path("prototype/Host/Host.csproj")
 WORKFLOW = Path(".github/workflows/release-confidence.yml")
+RUNTIME_JOB = "swiftui-ios16-build"
 HOSTING = Path("src/AdamE.AppNav.Oahu.Hosting/AdamE.AppNav.Oahu.Hosting.csproj")
 HOSTING_CHECKS = Path("tests/Hosting.Checks/Hosting.Checks.csproj")
 MANIFESTS = (
@@ -54,28 +55,54 @@ def verify_host(host_project, version):
     require_value(host_project, "OahuVersion", host_version, version)
 
 
-def read_runtime_checkout_sha():
+def resolve_checkout_ref(workflow, job, ref):
+    # A ref is either a literal SHA or one workflow-level env variable holding a literal SHA.
+    expected = (
+        f"{WORKFLOW}: expected one OAHU checkout ref in {job} that is a literal 40-character SHA "
+        "or a workflow-level env variable holding one"
+    )
+    if len(ref) != 1:
+        raise ValueError(expected)
+    value = ref[0].strip()
+    variable = re.fullmatch(r"\$\{\{\s*env\.(\w+)\s*\}\}", value)
+    if variable:
+        name = variable[1]
+        env = re.search(r"(?m)^env:[ \t]*\n((?: {2}[^\n]*\n|[ \t]*\n)*)", workflow)
+        values = re.findall(rf"(?m)^ {{2}}{name}:[ \t]*(.*)$", env[1]) if env else []
+        if len(values) != 1:
+            raise ValueError(f"{expected}; {name} is not defined once in the workflow-level env block")
+        # A job, step, or GITHUB_ENV definition would shadow the value read here.
+        if len(re.findall(rf"(?m)^\s*{name}\s*:", workflow)) != 1 or re.search(rf"\b{name}=", workflow):
+            raise ValueError(f"{expected}; {name} must only be defined in the workflow-level env block")
+        value = values[0].strip()
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", value):
+        raise ValueError(f"{expected}, found {value!r}")
+    return value.lower()
+
+
+def read_checkout_shas():
     workflow = (ROOT / WORKFLOW).read_text(encoding="utf-8")
     # Read the block-style job and checkout inputs used by Release Confidence.
     jobs = re.split(r"(?m)^  ([\w-]+):[^\n]*\n", workflow)
-    runtime_jobs = [body for name, body in zip(jobs[1::2], jobs[2::2]) if name == "swiftui-ios16-build"]
-    if len(runtime_jobs) != 1:
-        raise ValueError(f"{WORKFLOW}: expected one swiftui-ios16-build job")
+    if jobs[1::2].count(RUNTIME_JOB) != 1:
+        raise ValueError(f"{WORKFLOW}: expected one {RUNTIME_JOB} job")
 
-    runtime_inputs = []
-    for step in re.split(r"(?m)^      - ", runtime_jobs[0])[1:]:
-        if not re.search(r"(?m)^(?: {8})?uses: actions/checkout@\S+", step):
-            continue
-        inputs = re.search(r"(?m)^ {8}with:[ \t]*\n((?: {10}[^\n]*\n?)*)", step)
-        if inputs and re.search(r"(?m)^ {10}repository: AdamEssenmacher/AdamE\.Oahu[ \t]*$", inputs[1]):
-            runtime_inputs.append(inputs[1])
-    if len(runtime_inputs) != 1:
-        raise ValueError(f"{WORKFLOW}: expected one AdamEssenmacher/AdamE.Oahu checkout in swiftui-ios16-build")
-
-    refs = re.findall(r"(?m)^ {10}ref:[ \t]*(.*)$", runtime_inputs[0])
-    if len(refs) != 1 or not re.fullmatch(r"[0-9a-fA-F]{40}", refs[0].strip()):
-        raise ValueError(f"{WORKFLOW}: expected one literal 40-character OAHU checkout SHA in swiftui-ios16-build")
-    return refs[0].strip().lower()
+    shas = {}
+    # Report the runtime job first; the other checkouts are compared with it.
+    for job, body in sorted(zip(jobs[1::2], jobs[2::2]), key=lambda item: item[0] != RUNTIME_JOB):
+        oahu_inputs = []
+        for step in re.split(r"(?m)^      - ", body)[1:]:
+            if not re.search(r"(?m)^(?: {8})?uses: actions/checkout@\S+", step):
+                continue
+            inputs = re.search(r"(?m)^ {8}with:[ \t]*\n((?: {10}[^\n]*\n?)*)", step)
+            if inputs and re.search(r"(?m)^ {10}repository: AdamEssenmacher/AdamE\.Oahu[ \t]*$", inputs[1]):
+                oahu_inputs.append(inputs[1])
+        if len(oahu_inputs) > 1 or (job == RUNTIME_JOB and not oahu_inputs):
+            raise ValueError(f"{WORKFLOW}: expected one AdamEssenmacher/AdamE.Oahu checkout in {job}")
+        if oahu_inputs:
+            refs = re.findall(r"(?m)^ {10}ref:[ \t]*(.*)$", oahu_inputs[0])
+            shas[job] = resolve_checkout_ref(workflow, job, refs)
+    return shas
 
 
 def verify_ios(version):
@@ -92,13 +119,15 @@ def verify_ios(version):
     revision = re.search(r"\.g([0-9a-fA-F]{8})$", version)
     if not revision:
         raise ValueError(f"{IOS_RENDERER}: expected Oahu.iOS version {version!r} to end in .g<8 hex digits>")
-    checkout_sha = read_runtime_checkout_sha()
-    if not checkout_sha.startswith(revision[1].lower()):
-        raise ValueError(
-            f"{WORKFLOW}: swiftui-ios16-build OAHU checkout {checkout_sha!r} "
-            f"must start with {revision[1]!r} from Oahu.iOS {version!r}"
-        )
-    return checkout_sha
+    checkout_shas = read_checkout_shas()
+    for job, checkout_sha in checkout_shas.items():
+        if not checkout_sha.startswith(revision[1].lower()):
+            raise ValueError(
+                f"{WORKFLOW}: {job} OAHU checkout {checkout_sha!r} "
+                f"must start with {revision[1]!r} from Oahu.iOS {version!r}"
+            )
+        require_value(WORKFLOW, f"{job} OAHU checkout", checkout_sha, checkout_shas[RUNTIME_JOB])
+    return checkout_shas[RUNTIME_JOB]
 
 
 def verify_android(version):

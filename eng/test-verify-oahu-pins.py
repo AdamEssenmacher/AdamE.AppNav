@@ -32,6 +32,12 @@ HOSTING_PINS = (
     (Path("tests/Hosting.Checks/Hosting.Checks.csproj"), "Oahu.Testing"),
 )
 PINNED_INPUTS = (*IOS_INPUTS, *ANDROID_INPUTS, *(path for path, _ in HOSTING_PINS))
+RUNTIME_JOB = "swiftui-ios16-build"
+ENV_REF = "${{ env.OAHU_SOURCE_REF }}"
+REF_ERROR = (
+    f"{WORKFLOW}: expected one OAHU checkout ref in {RUNTIME_JOB} that is a literal 40-character SHA "
+    "or a workflow-level env variable holding one"
+)
 BUMPED_REVISION = "1234abcd"
 BUMPED_VERSION = f"99.0.0-preview.test.g{BUMPED_REVISION}"
 
@@ -61,17 +67,45 @@ class VerifyOahuPinsTests(unittest.TestCase):
         return version
 
     def replace_ios_checkout_revision(self, root, replace_revision):
+        # The revision lives in the workflow-level env variable or in literal checkout refs.
         workflow = root / WORKFLOW
-        source = workflow.read_text(encoding="utf-8")
-        before_job, job = source.split("  swiftui-ios16-build:\n", 1)
         updated, count = re.subn(
-            r"(repository: AdamEssenmacher/AdamE\.Oahu\n +ref: )([0-9a-fA-F]{8})",
+            r"(?m)^(  OAHU_SOURCE_REF: | +repository: AdamEssenmacher/AdamE\.Oahu\n +ref: )([0-9a-fA-F]{8})",
             lambda match: match[1] + replace_revision(match[2]),
-            job,
-            count=1,
+            workflow.read_text(encoding="utf-8"),
         )
-        self.assertEqual(count, 1)
-        workflow.write_text(before_job + "  swiftui-ios16-build:\n" + updated, encoding="utf-8")
+        self.assertGreaterEqual(count, 1)
+        workflow.write_text(updated, encoding="utf-8")
+
+    def read_pinned_sha(self):
+        source = (ROOT / WORKFLOW).read_text(encoding="utf-8")
+        shas = set(re.findall(r"(?m)^(?:  OAHU_SOURCE_REF| +ref): ([0-9a-fA-F]{40})$", source))
+        self.assertEqual(len(shas), 1)
+        return shas.pop()
+
+    def write_checkout_refs(self, root, env_value, refs=None, default_ref="${{ env.OAHU_SOURCE_REF }}"):
+        """Rewrite the env variable (None removes it) and each job's OAHU checkout ref."""
+        workflow = root / WORKFLOW
+        source = re.sub(r"(?m)^  OAHU_SOURCE_REF:.*\n", "", workflow.read_text(encoding="utf-8"))
+        if env_value is not None:
+            source, count = re.subn(r"(?m)^env:\n", f"env:\n  OAHU_SOURCE_REF: {env_value}\n", source)
+            self.assertEqual(count, 1)
+        parts = re.split(r"(?m)^(  [\w-]+:[^\n]*\n)", source)
+        seen = set()
+        for index in range(1, len(parts), 2):
+            job = parts[index].strip().split(":")[0]
+            ref = (refs or {}).get(job, default_ref)
+            parts[index + 1], count = re.subn(
+                r"(repository: AdamEssenmacher/AdamE\.Oahu\n +ref: ).*",
+                lambda match: match[1] + ref,
+                parts[index + 1],
+            )
+            if count:
+                seen.add(job)
+        self.assertIn(RUNTIME_JOB, seen)
+        self.assertGreaterEqual(seen, set(refs or {}))
+        workflow.write_text("".join(parts), encoding="utf-8")
+        return seen
 
     def run_verifier(self, root):
         return subprocess.run([sys.executable, str(root / VERIFIER)], capture_output=True, text=True)
@@ -126,6 +160,77 @@ class VerifyOahuPinsTests(unittest.TestCase):
         result = self.run_verifier(root)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn(f"{WORKFLOW}: swiftui-ios16-build OAHU checkout", result.stderr)
+
+    def test_env_checkout_ref_holding_the_sha_passes(self):
+        root = self.copy_fixture()
+        self.write_checkout_refs(root, self.read_pinned_sha())
+        result = self.run_verifier(root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_literal_checkout_sha_passes(self):
+        root = self.copy_fixture()
+        self.write_checkout_refs(root, None, default_ref=self.read_pinned_sha())
+        result = self.run_verifier(root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_env_checkout_ref_must_be_defined(self):
+        root = self.copy_fixture()
+        self.write_checkout_refs(root, None)
+        result = self.run_verifier(root)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"{REF_ERROR}; OAHU_SOURCE_REF is not defined once", result.stderr)
+
+    def test_env_checkout_ref_must_hold_a_sha(self):
+        for value in ("main", self.read_pinned_sha()[:8], "${{ inputs.oahu_ref }}"):
+            with self.subTest(value=value):
+                root = self.copy_fixture()
+                self.write_checkout_refs(root, value)
+                result = self.run_verifier(root)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"{REF_ERROR}, found {value!r}", result.stderr)
+
+    def test_checkout_ref_must_be_a_sha_or_workflow_env_variable(self):
+        for ref in ("main", "${{ github.sha }}", "${{ vars.OAHU_SOURCE_REF }}", "${{ env.OAHU_SOURCE_REF || 'main' }}"):
+            with self.subTest(ref=ref):
+                root = self.copy_fixture()
+                self.write_checkout_refs(root, self.read_pinned_sha(), {RUNTIME_JOB: ref})
+                result = self.run_verifier(root)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"{REF_ERROR}, found {ref!r}", result.stderr)
+
+    def test_env_checkout_ref_must_not_be_shadowed(self):
+        sha = self.read_pinned_sha()
+        shadows = (
+            ("    env:\n      DEVELOPER_DIR:", "    env:\n      OAHU_SOURCE_REF: main\n      DEVELOPER_DIR:"),
+            ("        run: bash eng/check-swiftui-ios16.sh", '        run: echo "OAHU_SOURCE_REF=main" >> "$GITHUB_ENV"'),
+        )
+        for old, new in shadows:
+            with self.subTest(shadow=new):
+                root = self.copy_fixture()
+                self.write_checkout_refs(root, sha)
+                workflow = root / WORKFLOW
+                before_job, job = workflow.read_text(encoding="utf-8").split(f"  {RUNTIME_JOB}:\n", 1)
+                self.assertIn(old, job)
+                workflow.write_text(before_job + f"  {RUNTIME_JOB}:\n" + job.replace(old, new, 1), encoding="utf-8")
+                result = self.run_verifier(root)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(
+                    f"{REF_ERROR}; OAHU_SOURCE_REF must only be defined in the workflow-level env block",
+                    result.stderr,
+                )
+
+    def test_every_oahu_checkout_must_use_the_runtime_sha(self):
+        sha = self.read_pinned_sha()
+        jobs = self.write_checkout_refs(self.copy_fixture(), sha) - {RUNTIME_JOB}
+        self.assertTrue(jobs)
+        for job in sorted(jobs):
+            for ref in ("main", sha[:-1] + ("0" if sha[-1] != "0" else "1")):
+                with self.subTest(job=job, ref=ref):
+                    root = self.copy_fixture()
+                    self.write_checkout_refs(root, sha, {job: ref})
+                    result = self.run_verifier(root)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(f"{job}", result.stderr)
 
     def test_gradle_aar_version_must_match_the_renderers(self):
         root = self.copy_fixture()
