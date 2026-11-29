@@ -187,9 +187,13 @@ protected override Window CreateWindow(IActivationState? activationState)
 }
 ```
 
-`Start` schedules and observes startup internally. `StartAsync` exists for tests
-and explicit coordination. Keep the window ID consistent with the model and any
-targeted requests.
+`Start` schedules and observes startup internally. If startup fails and the
+window still shows its original page, AppNav displays a generic error page.
+Set `AppNavStartupOptions.OnStartupFailed` in `AddAppNavStartup` to supply your
+own failure UI or reporting. The callback receives the window, window ID, and
+exception on the UI thread and takes responsibility for handling the failure.
+`StartAsync` returns its result to the caller for explicit coordination.
+Keep the window ID consistent with the model and any targeted requests.
 
 ## Sample file map
 

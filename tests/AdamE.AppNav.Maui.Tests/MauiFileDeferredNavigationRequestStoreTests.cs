@@ -910,6 +910,60 @@ public sealed class MauiFileDeferredNavigationRequestStoreTests
     }
 
     [Fact]
+    public async Task Load_PrunesExpiredEquivalentBeforeDeduplicatingFreshRequests()
+    {
+        var routes = RouteTable.Create(builder => builder.MapRoute<TestRoute>("/stores/{id}"));
+        var serializer = new DeferredNavigationRequestSerializer(
+            routes,
+            new DeferredNavigationRequestPersistenceOptions { BaseUri = BaseUri });
+        var directory = CreateStoreDirectory();
+        Directory.CreateDirectory(directory);
+        var timeProvider = new ManualTimeProvider(
+            new DateTimeOffset(2026, 8, 30, 12, 0, 0, TimeSpan.Zero));
+        var options = new MauiFileDeferredNavigationRequestStoreOptions
+        {
+            Path = Path.Combine(directory, "deferred-requests.json"),
+            BaseUri = BaseUri,
+            MaximumRequestAge = TimeSpan.FromHours(1),
+            MaximumPendingRequests = 2
+        };
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        RouterNavigationRequest fresh = RouterNavigationRequest.FromRoute(
+            new TestRoute("northwind"), NavigationRequestSource.AppLink) with { Timestamp = now.AddMinutes(-10) };
+        RouterNavigationRequest other = RouterNavigationRequest.FromRoute(
+            new TestRoute("contoso"), NavigationRequestSource.AppLink) with { Timestamp = now.AddMinutes(-20) };
+
+        try
+        {
+            DeferredNavigationRequestStoreSnapshot snapshot = serializer.CreateSnapshot(
+                [fresh with { Timestamp = now.AddHours(-2) }, other, fresh, fresh with { Timestamp = now }]);
+            await File.WriteAllBytesAsync(
+                options.Path,
+                JsonSerializer.SerializeToUtf8Bytes(
+                    snapshot,
+                    AppNavJsonSerializerContext.Default.DeferredNavigationRequestStoreSnapshot));
+
+            var store = new MauiFileDeferredNavigationRequestStore(routes, options, timeProvider: timeProvider);
+            await using (IDeferredNavigationRequestLease lease = await store.AcquireReplayLeaseAsync())
+            {
+                Assert.Equal(
+                    [(other.Route, other.Timestamp), (fresh.Route, fresh.Timestamp)],
+                    lease.Requests.Select(static request => (request.Route, request.Timestamp)).ToArray());
+            }
+
+            var reopened = new MauiFileDeferredNavigationRequestStore(routes, options, timeProvider: timeProvider);
+            await using IDeferredNavigationRequestLease reopenedLease = await reopened.AcquireReplayLeaseAsync();
+            Assert.Equal(
+                [(other.Route, other.Timestamp), (fresh.Route, fresh.Timestamp)],
+                reopenedLease.Requests.Select(static request => (request.Route, request.Timestamp)).ToArray());
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Load_MixedExpiredAndFutureRequests_PrunesExactCountAndDurablyRewrites()
     {
         var routes = RouteTable.Create(builder => builder.MapRoute<TestRoute>("/stores/{id}"));

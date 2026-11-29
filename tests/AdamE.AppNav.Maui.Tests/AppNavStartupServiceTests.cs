@@ -125,6 +125,114 @@ public sealed class AppNavStartupServiceTests
         });
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public Task Start_ReportsFailureOnMainThread(bool waitForCreated, bool failDuringScheduling)
+    {
+        return MainThread.InvokeOnMainThreadAsync(async () =>
+        {
+            var diagnostics = new NavigationDiagnostics();
+            var events = new ConcurrentQueue<NavigationDiagnosticEvent>();
+            diagnostics.EventWritten += (_, diagnosticEvent) => events.Enqueue(diagnosticEvent);
+            var navigator = new RecordingRouterNavigator();
+            using var services = new ServiceCollection().BuildServiceProvider();
+            using var dispatcher = new MauiExternalNavigationDispatcher(services, diagnostics);
+            var exception = new InvalidOperationException("Startup failed.");
+            var attachment = new RecordingWindowAttachment
+            {
+                WaitsForRecreation = waitForCreated,
+                ObserveException = failDuringScheduling ? exception : null
+            };
+            var window = new Window(new ContentPage());
+            window.Created += (_, _) => attachment.WaitsForRecreation = false;
+            var fallback = new TaskCompletionSource<AppRoute?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var failure = new TaskCompletionSource<(Window Window, string WindowId, Exception Exception, bool OnMainThread, int AttachCalls)>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            int callbackCount = 0;
+            var startup = new AppNavStartupService(
+                navigator,
+                attachment,
+                dispatcher,
+                new AppNavStartupOptions
+                {
+                    AppLinkGracePeriod = TimeSpan.Zero,
+                    FallbackRouteFactory = (_, _) => new ValueTask<AppRoute?>(fallback.Task),
+                    OnStartupFailed = (failedWindow, windowId, error) =>
+                    {
+                        callbackCount++;
+                        failure.TrySetResult((failedWindow, windowId, error, MainThread.IsMainThread, attachment.AttachCalls));
+                    }
+                },
+                services,
+                diagnostics);
+
+            startup.Start(window, "main");
+            if (!failDuringScheduling)
+                fallback.SetException(exception);
+
+            if (waitForCreated)
+            {
+                Assert.DoesNotContain(events, e => e.Kind == NavigationDiagnosticEventKind.StartupStarted);
+                ((IWindow)window).Created();
+            }
+
+            var notification = await failure.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Same(window, notification.Window);
+            Assert.Equal("main", notification.WindowId);
+            Assert.Same(exception, notification.Exception);
+            Assert.True(notification.OnMainThread);
+            Assert.Equal(failDuringScheduling ? 0 : 1, notification.AttachCalls);
+            Assert.Equal(1, callbackCount);
+            Assert.Single(events, e => e.Kind == NavigationDiagnosticEventKind.StartupFailed);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task Start_WithoutFailureHandler_ShowsErrorOnlyWhenOriginalPageRemains(bool recoveredPage)
+    {
+        return MainThread.InvokeOnMainThreadAsync(() =>
+        {
+            var placeholder = new ContentPage();
+            var window = new Window(placeholder);
+            var attachedPage = new ContentPage();
+            var attachment = new RecordingWindowAttachment(() =>
+            {
+                if (recoveredPage)
+                    window.Page = attachedPage;
+            });
+            var navigator = new RecordingRouterNavigator();
+            using var services = new ServiceCollection().BuildServiceProvider();
+            using var dispatcher = new MauiExternalNavigationDispatcher(services, NavigationDiagnostics.None);
+            var startup = new AppNavStartupService(
+                navigator,
+                attachment,
+                dispatcher,
+                new AppNavStartupOptions
+                {
+                    AppLinkGracePeriod = TimeSpan.Zero,
+                    FallbackRouteFactory = static (_, _) => throw new InvalidOperationException("Fallback factory failed.")
+                },
+                services);
+
+            startup.Start(window, "main");
+
+            if (recoveredPage)
+            {
+                Assert.Same(attachedPage, window.Page);
+            }
+            else
+            {
+                Assert.NotSame(placeholder, window.Page);
+                var errorPage = Assert.IsType<ContentPage>(window.Page);
+                Assert.Equal("The app couldn't start.", Assert.IsType<Label>(errorPage.Content).Text);
+            }
+        });
+    }
+
     [Fact]
     public async Task StartAsync_FallbackNavigation_UsesInjectedRouterNavigator()
     {
@@ -1208,7 +1316,10 @@ public sealed class AppNavStartupServiceTests
 
         public bool IsAwaitingReplacement(string windowId) => AwaitsReplacement;
 
-        public bool ObserveWindowAndCheckForRecreation(Window window) => WaitsForRecreation;
+        public Exception? ObserveException { get; init; }
+
+        public bool ObserveWindowAndCheckForRecreation(Window window) =>
+            ObserveException is { } exception ? throw exception : WaitsForRecreation;
 
         public int AttachCalls { get; private set; }
 

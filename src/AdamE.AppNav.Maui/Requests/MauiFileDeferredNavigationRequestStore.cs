@@ -57,8 +57,7 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await EnsureLoadedAsync(cancellationToken).ConfigureAwait(false);
-            await PruneExpiredAsync(cancellationToken).ConfigureAwait(false);
+            await EnsureFreshPendingRequestsAsync(cancellationToken).ConfigureAwait(false);
             return _requests.Count > 0;
         }
         finally
@@ -76,8 +75,7 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await EnsureLoadedAsync(cancellationToken).ConfigureAwait(false);
-            await PruneExpiredAsync(cancellationToken).ConfigureAwait(false);
+            await EnsureFreshPendingRequestsAsync(cancellationToken).ConfigureAwait(false);
             RouterNavigationRequest canonicalRequest = Canonicalize(request);
             if (_deduped.Contains(canonicalRequest))
             {
@@ -118,8 +116,7 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
             await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                await EnsureLoadedAsync(cancellationToken).ConfigureAwait(false);
-                await PruneExpiredAsync(cancellationToken).ConfigureAwait(false);
+                await EnsureFreshPendingRequestsAsync(cancellationToken).ConfigureAwait(false);
                 StoredRequest[] snapshot = _requests.ToArray();
                 var lease = new ReplayLease(this, snapshot);
                 _activeReplayRequestIds.UnionWith(snapshot.Select(static entry => entry.Id));
@@ -162,6 +159,13 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
         }
     }
 
+    // Call under _gate before inspecting pending requests for presence, deduplication, or replay.
+    private async Task EnsureFreshPendingRequestsAsync(CancellationToken cancellationToken)
+    {
+        await EnsureLoadedAsync(cancellationToken).ConfigureAwait(false);
+        await PruneExpiredAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     private async Task EnsureLoadedAsync(CancellationToken cancellationToken)
     {
         if (_loaded)
@@ -200,20 +204,14 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
             return;
         }
 
-        var dedupedRequests = new HashSet<RouterNavigationRequest>(MauiNavigationRequestEquivalenceComparer.Instance);
-        var pendingRequests = new List<StoredRequest>(restoredRequests.Count);
-        foreach (var request in restoredRequests)
-        {
-            if (dedupedRequests.Add(request))
-            {
-                pendingRequests.Add(new StoredRequest(Guid.NewGuid(), request));
-            }
-        }
-
         // Rewrite every successfully restored schema-3 document through the current serializer.
         // This removes unknown legacy fields (including raw transport/provenance values) instead
         // of leaving them on disk merely because the known request data was otherwise valid.
-        PersistResult persisted = await PersistAsync(pendingRequests, cancellationToken).ConfigureAwait(false);
+        StoredRequest[] pendingRequests = restoredRequests
+            .Select(static request => new StoredRequest(Guid.NewGuid(), request))
+            .ToArray();
+        PersistResult persisted = await PersistAsync(pendingRequests, cancellationToken, deduplicate: true)
+            .ConfigureAwait(false);
         ReplaceInMemory(persisted.Requests);
 
         _loaded = true;
@@ -319,10 +317,11 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
 
     private async Task<PersistResult> PersistAsync(
         IReadOnlyList<StoredRequest> requests,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool deduplicate = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        PersistSelection selection = SelectForPersistence(requests, _timeProvider.GetUtcNow());
+        PersistSelection selection = SelectForPersistence(requests, _timeProvider.GetUtcNow(), deduplicate);
         StoredRequest[] retained = selection.Requests;
         var fileOverflowCount = 0;
         byte[]? serialized = null;
@@ -431,7 +430,8 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await EnsureLoadedAsync(cancellationToken).ConfigureAwait(false);
+            // Only an acquired replay lease can acknowledge, and acquisition loads the store.
+            System.Diagnostics.Debug.Assert(_loaded);
             int index = _requests.FindIndex(entry => entry.Id == id);
             if (index < 0)
             {
@@ -478,7 +478,8 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
 
     private PersistSelection SelectForPersistence(
         IReadOnlyList<StoredRequest> requests,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        bool deduplicate = false)
     {
         DateTimeOffset oldestAllowed = _maximumRequestAge >= now - DateTimeOffset.MinValue
             ? DateTimeOffset.MinValue
@@ -487,6 +488,13 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
             .Where(stored => stored.Request.Timestamp >= oldestAllowed)
             .ToArray();
         int expiredCount = requests.Count - fresh.Length;
+        if (deduplicate)
+        {
+            // Keep the first fresh occurrence in queue order before applying the count limit.
+            var seen = new HashSet<RouterNavigationRequest>(MauiNavigationRequestEquivalenceComparer.Instance);
+            fresh = fresh.Where(stored => seen.Add(stored.Request)).ToArray();
+        }
+
         int overflowCount = Math.Max(0, fresh.Length - _maximumPendingRequests);
         StoredRequest[] retained = overflowCount == 0
             ? fresh

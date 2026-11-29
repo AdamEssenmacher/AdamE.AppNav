@@ -131,6 +131,14 @@ internal sealed class MauiNavigationPresenter :
         set => _nativeTreeEpoch.PendingHostBackRoute = value;
     }
 
+    private HashSet<Page> _pendingModalDismissals => _nativeTreeEpoch.PendingModalDismissals;
+
+    private bool _modalDismissalReconciliationPending
+    {
+        get => _nativeTreeEpoch.ModalDismissalReconciliationPending;
+        set => _nativeTreeEpoch.ModalDismissalReconciliationPending = value;
+    }
+
     public event EventHandler<NavigationReconciliationRequestedEventArgs>? ReconciliationRequested;
 
     public event EventHandler<Page?>? RootPageChanged;
@@ -400,6 +408,8 @@ internal sealed class MauiNavigationPresenter :
         _branchHostSelectionDrainQueued = false;
         _hostBackReconciliationPending = false;
         _pendingHostBackRoute = null;
+        _pendingModalDismissals.Clear();
+        _modalDismissalReconciliationPending = false;
         _branchHostPages.Clear();
         _branchHostFactories.Clear();
         _trackedBranchHosts.Clear();
@@ -654,6 +664,7 @@ internal sealed class MauiNavigationPresenter :
         window.Stopped += HandleWindowStopped;
         window.Resumed += HandleWindowResumed;
         window.Destroying += HandleWindowDestroying;
+        window.ModalPopped += HandleWindowModalPopped;
     }
 
     private void UnsubscribeWindowLifecycle(Window window)
@@ -663,6 +674,7 @@ internal sealed class MauiNavigationPresenter :
         window.Stopped -= HandleWindowStopped;
         window.Resumed -= HandleWindowResumed;
         window.Destroying -= HandleWindowDestroying;
+        window.ModalPopped -= HandleWindowModalPopped;
     }
 
     private void HandleWindowActivated(object? sender, EventArgs e)
@@ -691,6 +703,12 @@ internal sealed class MauiNavigationPresenter :
             SuspendWindow(window);
     }
 
+    private void HandleWindowModalPopped(object? sender, ModalPoppedEventArgs e)
+    {
+        if (ReferenceEquals(sender, _attachedWindow) && _pendingModalDismissals.Contains(e.Modal))
+            ScheduleModalDismissalReconciliation(e.Modal);
+    }
+
     private void SuspendWindow(Window window)
     {
         var closure = _nativeTreeEpoch.Close();
@@ -712,6 +730,8 @@ internal sealed class MauiNavigationPresenter :
         _pendingBranchHostSelections.Clear();
         _hostBackReconciliationPending = false;
         _pendingHostBackRoute = null;
+        _pendingModalDismissals.Clear();
+        _modalDismissalReconciliationPending = false;
         var cleanup = new List<Task> { _windowCleanup, ObserveWindowCleanupAsync(_pageFactory.AbandonOutstandingPagesAsync) };
         foreach (var host in hosts)
             cleanup.Add(ObserveWindowCleanupAsync(host.DisposeAsync));
@@ -816,9 +836,11 @@ internal sealed class MauiNavigationPresenter :
                 plan,
                 context,
                 operationCandidate);
+        NavigationState targetState = plan.TargetState;
+        bool modalDismissalChangedState = false;
         try
         {
-            WindowNode? window = plan.TargetState.ActiveWindow;
+            WindowNode? window = targetState.ActiveWindow;
             if (window is null || (window.Root is null && window.Modals.Count == 0))
             {
                 await SetCurrentPageAsync(null);
@@ -836,24 +858,38 @@ internal sealed class MauiNavigationPresenter :
                         placement: MauiBranchHostPlacement.WindowRoot);
 
                 await SetCurrentPageAsync(nextRoot);
-                await ApplyModalsAsync(nextRoot, window.Modals, context.OperationId, nativeCancellation);
+                // A modal the user dismissed while the root was being built must not be presented again.
+                SuppressedModalDismissalFold dismissalFold = await FoldSuppressedModalDismissalsAsync(
+                    targetState,
+                    transaction,
+                    context.OperationId,
+                    restoreNativeModals: false,
+                    nativeCancellation);
+                targetState = dismissalFold.EffectiveState;
+                modalDismissalChangedState = dismissalFold.LogicalStateChanged;
+                await ApplyModalsAsync(
+                    nextRoot,
+                    targetState.ActiveWindow?.Modals ?? [],
+                    context.OperationId,
+                    nativeCancellation);
             }
 
             CheckNativeTree();
-            SuppressedNavigationPopFold popFold = await FoldSuppressedNavigationPopsAsync(
-                plan.TargetState,
+            SuppressedNativeChangeFold nativeFold = await FoldSuppressedNativeChangesAsync(
+                targetState,
                 transaction,
+                context.OperationId,
+                restoreNativeModals: true,
                 nativeCancellation);
             CheckNativeTree();
-            VerifyPresentation(popFold.EffectiveState, context.OperationId);
-            _lastState = popFold.EffectiveState;
+            VerifyPresentation(nativeFold.EffectiveState, context.OperationId);
+            _lastState = nativeFold.EffectiveState;
             _activeTransaction = null;
             await transaction.CommitAsync();
             _lastNavigationPresentationContext = context;
             if (plan.Kind != NavigationPlanKind.Reconcile)
                 _routerState = plan.TargetState;
-            if (popFold.LogicalStateChanged)
-                MarkHostBackReconciliationPending(popFold.Route);
+            MarkSuppressedNativeChangesPending(nativeFold, modalDismissalChangedState);
         }
         catch (Exception presentationException)
         {
@@ -871,7 +907,7 @@ internal sealed class MauiNavigationPresenter :
             }
             finally
             {
-                DiscardSuppressedNavigationPops();
+                DiscardSuppressedNativeChanges();
             }
 
             if (!interruptedByWindowDestruction)
@@ -1014,6 +1050,8 @@ internal sealed class MauiNavigationPresenter :
         try
         {
             await transaction.RollbackAsync();
+            if (transaction.HadModalDismissalsAtStart)
+                _modalDismissalReconciliationPending = true;
             _diagnostics.Write(
                 NavigationDiagnosticEventKind.PresentationRollbackCompleted,
                 operationId,
@@ -1033,8 +1071,10 @@ internal sealed class MauiNavigationPresenter :
 
             try
             {
-                await RebuildStateFromScratchAsync(transaction.PreviousState, operationId, _nativeTreeEpoch.CancellationToken);
+                await RebuildStateFromScratchAsync(transaction.PreviousNativeState, operationId, _nativeTreeEpoch.CancellationToken);
                 await transaction.ReleaseAllNonLivePagesAsync();
+                if (transaction.HadModalDismissalsAtStart)
+                    _modalDismissalReconciliationPending = true;
             }
             catch (Exception) when (!_nativeTreeEpoch.IsOpen)
             {
@@ -1137,20 +1177,21 @@ internal sealed class MauiNavigationPresenter :
             cancellationToken.ThrowIfCancellationRequested();
             await _nativeOperations.PushAsync(navigationPage, page, options.Animated);
             cancellationToken.ThrowIfCancellationRequested();
-            SuppressedNavigationPopFold popFold = await FoldSuppressedNavigationPopsAsync(
+            SuppressedNativeChangeFold nativeFold = await FoldSuppressedNativeChangesAsync(
                 _lastState,
                 transaction,
+                operationId,
+                restoreNativeModals: false,
                 cancellationToken);
-            if (popFold.HadExternalPop)
-                VerifyPresentation(popFold.EffectiveState, operationId);
+            if (nativeFold.HadExternalChange)
+                VerifyPresentation(nativeFold.EffectiveState, operationId);
             else
                 VerifyPresentationPush(navigationPage, previousStack, page);
             UpdateKnownNavigationPages(navigationPage);
-            _lastState = popFold.EffectiveState;
+            _lastState = nativeFold.EffectiveState;
             _activeTransaction = null;
             await transaction.CommitAsync();
-            if (popFold.LogicalStateChanged)
-                MarkHostBackReconciliationPending(popFold.Route);
+            MarkSuppressedNativeChangesPending(nativeFold, modalDismissalChangedState: false);
         }
         catch (Exception presentationException)
         {
@@ -1161,7 +1202,7 @@ internal sealed class MauiNavigationPresenter :
             }
             finally
             {
-                DiscardSuppressedNavigationPops();
+                DiscardSuppressedNativeChanges();
             }
             throw;
         }
@@ -1207,20 +1248,21 @@ internal sealed class MauiNavigationPresenter :
         {
             Page? removed = await _nativeOperations.PopAsync(navigationPage, animated);
             cancellationToken.ThrowIfCancellationRequested();
-            SuppressedNavigationPopFold popFold = await FoldSuppressedNavigationPopsAsync(
+            SuppressedNativeChangeFold nativeFold = await FoldSuppressedNativeChangesAsync(
                 _lastState,
                 transaction,
+                operationId,
+                restoreNativeModals: false,
                 cancellationToken);
-            if (popFold.HadExternalPop)
-                VerifyPresentation(popFold.EffectiveState, operationId);
+            if (nativeFold.HadExternalChange)
+                VerifyPresentation(nativeFold.EffectiveState, operationId);
             else
                 VerifyPresentationPop(navigationPage, previousStack, expectedPage, removed);
             UpdateKnownNavigationPages(navigationPage);
-            _lastState = popFold.EffectiveState;
+            _lastState = nativeFold.EffectiveState;
             _activeTransaction = null;
             await transaction.CommitAsync();
-            if (popFold.LogicalStateChanged)
-                MarkHostBackReconciliationPending(popFold.Route);
+            MarkSuppressedNativeChangesPending(nativeFold, modalDismissalChangedState: false);
             return true;
         }
         catch (Exception presentationException)
@@ -1232,7 +1274,7 @@ internal sealed class MauiNavigationPresenter :
             }
             finally
             {
-                DiscardSuppressedNavigationPops();
+                DiscardSuppressedNativeChanges();
             }
             throw;
         }
@@ -1953,9 +1995,22 @@ internal sealed class MauiNavigationPresenter :
         }
 
         var previous = CurrentPage;
+        Page[] presentedModals = previous is null
+            ? []
+            : _trackedModalPages.Where(IsModalPresented).ToArray();
         CurrentPage = page;
 
         SetAttachedWindowPage(page);
+        // A modal the root change itself took off screen was removed by the presenter, not dismissed by the user.
+        foreach (Page modalPage in presentedModals)
+        {
+            if (IsModalPresented(modalPage))
+                continue;
+
+            _pendingModalDismissals.Remove(modalPage);
+            _activeTransaction?.Retire(modalPage);
+        }
+
         _activeTransaction?.RecordRootChange();
         if (_activeTransaction is null)
             InvokeRootPageChanged(page);
@@ -2194,6 +2249,7 @@ internal sealed class MauiNavigationPresenter :
     private void UntrackModalPage(Page modalPage)
     {
         modalPage.Disappearing -= OnModalPageDisappearing;
+        _pendingModalDismissals.Remove(modalPage);
 
         if (_trackedModalPages.Remove(modalPage))
         {
@@ -2661,18 +2717,32 @@ internal sealed class MauiNavigationPresenter :
         _pendingHostBackRoute = route;
     }
 
-    private void DiscardSuppressedNavigationPops()
+    private void MarkSuppressedNativeChangesPending(
+        SuppressedNativeChangeFold nativeFold,
+        bool modalDismissalChangedState)
+    {
+        if (nativeFold.HostBackStateChanged)
+            MarkHostBackReconciliationPending(nativeFold.Route);
+        if (nativeFold.ModalDismissalStateChanged || modalDismissalChangedState)
+            _modalDismissalReconciliationPending = true;
+    }
+
+    private void DiscardSuppressedNativeChanges()
     {
         _suppressedNavigationPops.Clear();
+        _pendingModalDismissals.Clear();
     }
 
     private void ScheduleSuppressedNativeChangeDrain()
     {
         if (!_suppressedNavigationPopDrainQueued &&
-            (_suppressedNavigationPops.Count != 0 || _hostBackReconciliationPending))
+            (_suppressedNavigationPops.Count != 0 ||
+             _hostBackReconciliationPending ||
+             _modalDismissalReconciliationPending ||
+             HasDismissedModalCandidate()))
         {
             _suppressedNavigationPopDrainQueued = true;
-            if (!QueueNativeCleanupForEpoch(_nativeTreeEpoch, DrainSuppressedNavigationPopsAsync))
+            if (!QueueNativeCleanupForEpoch(_nativeTreeEpoch, DrainSuppressedNativeChangesAsync))
                 _suppressedNavigationPopDrainQueued = false;
         }
 
@@ -2684,28 +2754,35 @@ internal sealed class MauiNavigationPresenter :
         }
     }
 
-    private async Task DrainSuppressedNavigationPopsAsync()
+    private async Task DrainSuppressedNativeChangesAsync()
     {
         bool publishHostBack = _hostBackReconciliationPending;
+        bool publishModalDismissal = _modalDismissalReconciliationPending;
         AppRoute? route = _pendingHostBackRoute;
         _hostBackReconciliationPending = false;
+        _modalDismissalReconciliationPending = false;
         _pendingHostBackRoute = null;
 
         bool previousSuppressReconciliation = _suppressReconciliation;
         _suppressReconciliation = true;
         try
         {
-            SuppressedNavigationPopFold popFold = await FoldSuppressedNavigationPopsAsync(
+            SuppressedNativeChangeFold nativeFold = await FoldSuppressedNativeChangesAsync(
                 _lastState,
                 transaction: null,
+                LifecycleOperationId(),
+                restoreNativeModals: false,
                 CancellationToken.None);
-            if (popFold.LogicalStateChanged)
+            if (nativeFold.HostBackStateChanged)
             {
-                VerifyPresentation(popFold.EffectiveState, LifecycleOperationId());
-                _lastState = popFold.EffectiveState;
+                VerifyPresentation(nativeFold.EffectiveState, LifecycleOperationId());
                 publishHostBack = true;
-                route = popFold.Route;
+                route = nativeFold.Route;
             }
+
+            if (nativeFold.HostBackStateChanged || nativeFold.ModalDismissalStateChanged)
+                _lastState = nativeFold.EffectiveState;
+            publishModalDismissal |= nativeFold.ModalDismissalStateChanged;
         }
         finally
         {
@@ -2713,16 +2790,175 @@ internal sealed class MauiNavigationPresenter :
             _suppressedNavigationPopDrainQueued = false;
         }
 
-        if (publishHostBack && !_shutdown.HasStarted)
+        // One reconciliation carries every folded change. A modal dismissal names the source when there was one.
+        if (!_shutdown.HasStarted && (publishModalDismissal || publishHostBack))
         {
             RequestReconciliation(
                 _lastState,
-                NavigationReconciliationSource.HostBack,
-                "Native stack pop changed.",
+                publishModalDismissal
+                    ? NavigationReconciliationSource.ModalDismissed
+                    : NavigationReconciliationSource.HostBack,
+                publishModalDismissal ? "Native modal dismissal changed." : "Native stack pop changed.",
                 route);
         }
 
         ScheduleSuppressedNativeChangeDrain();
+    }
+
+    private async Task<SuppressedNativeChangeFold> FoldSuppressedNativeChangesAsync(
+        NavigationState initialState,
+        MauiPresentationTransaction? transaction,
+        string operationId,
+        bool restoreNativeModals,
+        CancellationToken cancellationToken)
+    {
+        NavigationState effectiveState = initialState;
+        var hadExternalChange = false;
+        var modalDismissalStateChanged = false;
+        var hostBackStateChanged = false;
+        AppRoute? route = null;
+
+        // Folding can await native work, and the user can dismiss or pop again while it does.
+        do
+        {
+            SuppressedModalDismissalFold dismissalFold = await FoldSuppressedModalDismissalsAsync(
+                effectiveState,
+                transaction,
+                operationId,
+                restoreNativeModals,
+                cancellationToken);
+            effectiveState = dismissalFold.EffectiveState;
+            hadExternalChange |= dismissalFold.HadDismissal;
+            modalDismissalStateChanged |= dismissalFold.LogicalStateChanged;
+
+            SuppressedNavigationPopFold popFold = await FoldSuppressedNavigationPopsAsync(
+                effectiveState,
+                transaction,
+                cancellationToken);
+            effectiveState = popFold.EffectiveState;
+            hadExternalChange |= popFold.HadExternalPop;
+            if (popFold.LogicalStateChanged)
+            {
+                hostBackStateChanged = true;
+                route = popFold.Route;
+            }
+        }
+        while (_suppressedNavigationPops.Count != 0 || HasDismissedModalCandidate());
+
+        return new SuppressedNativeChangeFold(
+            effectiveState,
+            hadExternalChange,
+            hostBackStateChanged,
+            modalDismissalStateChanged,
+            route);
+    }
+
+    private async Task<SuppressedModalDismissalFold> FoldSuppressedModalDismissalsAsync(
+        NavigationState initialState,
+        MauiPresentationTransaction? transaction,
+        string operationId,
+        bool restoreNativeModals,
+        CancellationToken cancellationToken)
+    {
+        NavigationState effectiveState = initialState;
+        var hadDismissal = false;
+        var logicalStateChanged = false;
+
+        while (TakeDismissedModalPages(transaction) is { Count: > 0 } dismissedPages)
+        {
+            hadDismissal = true;
+            var dismissedModalIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (Page dismissedPage in dismissedPages)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (GetModalId(dismissedPage) is { } modalId)
+                    dismissedModalIds.Add(modalId);
+
+                // The transaction releases the page once the presentation it is folded into commits.
+                if (transaction is not null)
+                    transaction.Retire(dismissedPage);
+                else
+                    await ReleaseAndDiagnoseAsync(dismissedPage);
+            }
+
+            if (TryRemoveModals(effectiveState, dismissedModalIds, out NavigationState remainingState))
+            {
+                effectiveState = remainingState;
+                logicalStateChanged = true;
+            }
+
+            // A window left with neither a root nor a modal presents nothing, as the empty-window branch of a plan does.
+            if (logicalStateChanged &&
+                effectiveState.ActiveWindow is null or { Root: null, Modals.Count: 0 })
+            {
+                await SetCurrentPageAsync(null);
+            }
+            else if (restoreNativeModals)
+            {
+                await RestoreNativeModalsAsync(effectiveState, operationId, cancellationToken);
+            }
+        }
+
+        return new SuppressedModalDismissalFold(effectiveState, hadDismissal, logicalStateChanged);
+    }
+
+    private static bool TryRemoveModals(
+        NavigationState state,
+        IReadOnlySet<string> modalIds,
+        out NavigationState remainingState)
+    {
+        remainingState = state;
+        if (modalIds.Count == 0 || state.ActiveWindow is not { } window)
+            return false;
+
+        ModalNode[] remainingModals = window.Modals
+            .Where(modal => !modalIds.Contains(modal.Id))
+            .ToArray();
+        if (remainingModals.Length == window.Modals.Count)
+            return false;
+
+        remainingState = state.ReplaceWindow(window with { Modals = remainingModals });
+        return true;
+    }
+
+    // Disappearing also fires when another modal covers the page, and it can fire before the page leaves the native
+    // modal stack. A candidate counts as dismissed only once it is gone and the presenter did not remove it itself.
+    private List<Page> TakeDismissedModalPages(MauiPresentationTransaction? transaction)
+    {
+        var dismissedPages = new List<Page>();
+        foreach (Page page in _pendingModalDismissals.ToArray())
+        {
+            if (IsModalPresented(page))
+                continue;
+
+            _pendingModalDismissals.Remove(page);
+            if (_trackedModalPages.Contains(page) && transaction?.IsRetired(page) != true)
+                dismissedPages.Add(page);
+        }
+
+        return dismissedPages;
+    }
+
+    private bool HasDismissedModalCandidate()
+    {
+        return _pendingModalDismissals.Any(page => !IsModalPresented(page));
+    }
+
+    // A dismissal that lands while modals are being applied can leave the native stack short of the folded target.
+    private async Task RestoreNativeModalsAsync(
+        NavigationState state,
+        string operationId,
+        CancellationToken cancellationToken)
+    {
+        if (CurrentPage is not { } root)
+            return;
+
+        IReadOnlyList<ModalNode> modals = state.ActiveWindow?.Modals ?? [];
+        IReadOnlyList<Page> modalStack = root.Navigation.ModalStack;
+        if (modalStack.Count == modals.Count && CommonModalPrefix(modalStack, modals) == modals.Count)
+            return;
+
+        await ApplyModalsAsync(root, modals, operationId, cancellationToken);
     }
 
     private async Task DrainSuppressedBranchHostSelectionsAsync()
@@ -2758,43 +2994,25 @@ internal sealed class MauiNavigationPresenter :
             ScheduleModalDismissalReconciliation(page);
     }
 
+    // Every Disappearing is recorded, including one that lands during a presentation: that presentation folds it in
+    // before it applies or verifies modals, and the drain folds in anything left once the presenter is idle.
     internal void ScheduleModalDismissalReconciliation(Page page)
     {
-        if (_suppressReconciliation || _shutdown.HasStarted)
+        if (_shutdown.HasStarted || !_trackedModalPages.Contains(page))
             return;
 
         MauiNativeTreeEpoch epoch = EpochFor(page);
-        _mainThreadDispatcher.BeginInvoke(() => QueueNativeCleanupForEpoch(
-            epoch,
-            () => ReconcileModalDismissalIfRemovedAsync(page)));
-    }
-
-    private async Task ReconcileModalDismissalIfRemovedAsync(Page page)
-    {
-        if (_suppressReconciliation || _shutdown.HasStarted || IsModalPresented(page))
-        {
+        if (!ReferenceEquals(epoch, _nativeTreeEpoch))
             return;
-        }
 
-        var modalId = GetModalId(page);
-        var window = _lastState.ActiveWindow;
-        if (string.IsNullOrWhiteSpace(modalId) || window is null)
+        _pendingModalDismissals.Add(page);
+        // The page can still be on the native modal stack when Disappearing fires, so look again on the next turn.
+        // If it is still presented, ModalPopped can wake the drain when the pop completes.
+        _mainThreadDispatcher.BeginInvoke(() =>
         {
-            return;
-        }
-
-        var remainingModals = window.Modals
-            .Where(modal => !StringComparer.Ordinal.Equals(modal.Id, modalId))
-            .ToArray();
-
-        if (remainingModals.Length == window.Modals.Count)
-        {
-            return;
-        }
-
-        await ReleaseAndDiagnoseAsync(page);
-        var updatedState = _lastState.ReplaceWindow(window with { Modals = remainingModals });
-        RequestReconciliation(updatedState, NavigationReconciliationSource.ModalDismissed, "Native modal dismissal changed.");
+            if (ReferenceEquals(epoch, _nativeTreeEpoch) && epoch.IsOpen && !_shutdown.HasStarted)
+                ScheduleSuppressedNativeChangeDrain();
+        });
     }
 
     private bool QueueNativeCleanup(Func<Task> cleanup)
@@ -3728,6 +3946,7 @@ internal sealed class MauiNavigationPresenter :
         private readonly Window? _previousAttachedWindow;
         private readonly Page? _previousWindowPage;
         private readonly Page[] _previousModals;
+        private readonly Page[] _modalsDismissedAtStart;
         private readonly Dictionary<NavigationPage, Page[]> _navigationStacks =
             new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<Page, PageSnapshot> _pageSnapshots =
@@ -3749,6 +3968,16 @@ internal sealed class MauiNavigationPresenter :
             _previousAttachedWindow = presenter._attachedWindow;
             _previousWindowPage = _previousAttachedWindow?.Page;
             _previousModals = _previousCurrentPage?.Navigation.ModalStack.ToArray() ?? [];
+            _modalsDismissedAtStart = presenter._pendingModalDismissals
+                .Where(page => presenter._trackedModalPages.Contains(page) && !presenter.IsModalPresented(page))
+                .ToArray();
+            var dismissedModalIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (Page page in _modalsDismissedAtStart)
+                if (GetModalId(page) is { } modalId)
+                    dismissedModalIds.Add(modalId);
+            PreviousNativeState = TryRemoveModals(PreviousState, dismissedModalIds, out NavigationState nativeState)
+                ? nativeState
+                : PreviousState;
             _previousEntries = CreateRouteEntryMap(PreviousState);
 
             var visited = new HashSet<Page>(ReferenceEqualityComparer.Instance);
@@ -3759,6 +3988,12 @@ internal sealed class MauiNavigationPresenter :
         }
 
         public NavigationState PreviousState { get; }
+
+        // PreviousState without the modals the user had already dismissed natively when the transaction began. It is
+        // what is on screen at the start, so rollback and recovery restore it rather than presenting those modals again.
+        public NavigationState PreviousNativeState { get; }
+
+        public bool HadModalDismissalsAtStart => _modalsDismissedAtStart.Length != 0;
 
         public void TrackCreated(Page page) => _createdPages.Add(page);
 
@@ -3937,12 +4172,12 @@ internal sealed class MauiNavigationPresenter :
             if (branchHostRollbackFailure is not null)
                 throw branchHostRollbackFailure;
 
-            _presenter._lastState = PreviousState;
+            _presenter._lastState = PreviousNativeState;
             _presenter.RebuildTrackingFromCurrentPage();
-            _presenter.VerifyPresentation(PreviousState, _presenter.LifecycleOperationId());
+            _presenter.VerifyPresentation(PreviousNativeState, _presenter.LifecycleOperationId());
 
             HashSet<Page> livePages = _presenter.CollectLivePages(_presenter.CurrentPage);
-            foreach (Page page in _createdPages)
+            foreach (Page page in _createdPages.Concat(_modalsDismissedAtStart))
                 if (_presenter._nativeTreeEpoch.IsOpen && !livePages.Contains(page))
                     await _presenter.ReleaseAndDiagnoseAsync(page);
         }
@@ -3959,6 +4194,7 @@ internal sealed class MauiNavigationPresenter :
             var candidates = new HashSet<Page>(_pageSnapshots.Keys, ReferenceEqualityComparer.Instance);
             candidates.UnionWith(_retiredPages);
             candidates.UnionWith(_createdPages);
+            candidates.UnionWith(_modalsDismissedAtStart);
             foreach (Page page in candidates)
                 if (_presenter._nativeTreeEpoch.IsOpen && !livePages.Contains(page))
                     await _presenter.ReleaseAndDiagnoseAsync(page);
@@ -4052,6 +4288,18 @@ internal sealed class MauiNavigationPresenter :
         NavigationState EffectiveState,
         bool HadExternalPop,
         bool LogicalStateChanged,
+        AppRoute? Route);
+
+    private sealed record SuppressedModalDismissalFold(
+        NavigationState EffectiveState,
+        bool HadDismissal,
+        bool LogicalStateChanged);
+
+    private sealed record SuppressedNativeChangeFold(
+        NavigationState EffectiveState,
+        bool HadExternalChange,
+        bool HostBackStateChanged,
+        bool ModalDismissalStateChanged,
         AppRoute? Route);
 
     private sealed class ReleasedPageMarker

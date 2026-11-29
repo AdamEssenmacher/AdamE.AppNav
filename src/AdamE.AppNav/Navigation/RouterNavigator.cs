@@ -386,25 +386,8 @@ internal sealed class RouterNavigator : IRouterNavigator
 
             AppRoute finalRoute = ResolvePresentedRoute(plan.TargetState, effectiveRequest.WindowId, route);
             RouterNavigationRequest finalizedRequest = effectiveRequest;
-            var presentationStartedAt = Stopwatch.GetTimestamp();
-            _diagnostics.WritePresentationStarted(operationId, plan.Kind);
-            try
-            {
-                _entryLeases?.BeginPresentation();
-                RecordPresentationSettlement(CurrentState, plan.Kind, operationId);
-                await _presenter.ApplyAsync(
-                    plan,
-                    new NavigationPresentationContext(finalizedRequest, finalRoute, CurrentState, operationId),
-                    cancellationToken).ConfigureAwait(false);
-                _diagnostics.WritePresentationCompleted(operationId, plan.Kind, presentationStartedAt);
-            }
-            catch (Exception ex)
-            {
-                if (!RouterNavigationDiagnostics.IsOperationCancellation(ex, cancellationToken))
-                    _diagnostics.WritePresentationFailure(operationId, plan.Kind, ex, presentationStartedAt);
-                _entryLeases?.Abandon(CurrentState);
-                throw;
-            }
+            await ApplyPlanWithDiagnosticsAsync(plan, finalizedRequest, finalRoute, operationId, cancellationToken)
+                .ConfigureAwait(false);
 
             CurrentState = plan.TargetState;
             _entryLeases?.Commit(CurrentState);
@@ -544,25 +527,8 @@ internal sealed class RouterNavigator : IRouterNavigator
             RouterNavigationRequest request =
                 RouterNavigationRequest.FromRoute(route, ResolveBackRequestSource(backRequest.Source), resolvedWindowId);
 
-            _diagnostics.WritePresentationStarted(operationId, plan.Kind);
-            var presentationStartedAt = Stopwatch.GetTimestamp();
-            try
-            {
-                _entryLeases?.BeginPresentation();
-                RecordPresentationSettlement(CurrentState, plan.Kind, operationId);
-                await _presenter.ApplyAsync(
-                    plan,
-                    new NavigationPresentationContext(request, route, CurrentState, operationId),
-                    cancellationToken).ConfigureAwait(false);
-                _diagnostics.WritePresentationCompleted(operationId, plan.Kind, presentationStartedAt);
-            }
-            catch (Exception ex)
-            {
-                if (!RouterNavigationDiagnostics.IsOperationCancellation(ex, cancellationToken))
-                    _diagnostics.WritePresentationFailure(operationId, plan.Kind, ex, presentationStartedAt);
-                _entryLeases?.Abandon(CurrentState);
-                throw;
-            }
+            await ApplyPlanWithDiagnosticsAsync(plan, request, route, operationId, cancellationToken)
+                .ConfigureAwait(false);
 
             CurrentState = plan.TargetState;
             _entryLeases?.Commit(CurrentState);
@@ -641,25 +607,8 @@ internal sealed class RouterNavigator : IRouterNavigator
 
             AppRoute finalRoute = ResolvePresentedRoute(plan.TargetState, request.WindowId, route);
             RouterNavigationRequest finalizedRequest = request;
-            var presentationStartedAt = Stopwatch.GetTimestamp();
-            _diagnostics.WritePresentationStarted(operationId, plan.Kind);
-            try
-            {
-                _entryLeases?.BeginPresentation();
-                RecordPresentationSettlement(CurrentState, plan.Kind, operationId);
-                await _presenter.ApplyAsync(
-                    plan,
-                    new NavigationPresentationContext(finalizedRequest, finalRoute, CurrentState, operationId),
-                    cancellationToken).ConfigureAwait(false);
-                _diagnostics.WritePresentationCompleted(operationId, plan.Kind, presentationStartedAt);
-            }
-            catch (Exception ex)
-            {
-                if (!RouterNavigationDiagnostics.IsOperationCancellation(ex, cancellationToken))
-                    _diagnostics.WritePresentationFailure(operationId, plan.Kind, ex, presentationStartedAt);
-                _entryLeases?.Abandon(CurrentState);
-                throw;
-            }
+            await ApplyPlanWithDiagnosticsAsync(plan, finalizedRequest, finalRoute, operationId, cancellationToken)
+                .ConfigureAwait(false);
 
             CurrentState = plan.TargetState;
             _entryLeases?.Commit(CurrentState);
@@ -686,6 +635,34 @@ internal sealed class RouterNavigator : IRouterNavigator
             activity.SetStatus(ActivityStatusCode.Error);
             _diagnostics.WriteFailure(NavigationDiagnosticEventKind.ReconciliationFailed, operationId,
                 reconciliation.Source.ToString(), ex, startedAt);
+            throw;
+        }
+    }
+
+    private async ValueTask ApplyPlanWithDiagnosticsAsync(
+        NavigationPlan plan,
+        RouterNavigationRequest request,
+        AppRoute route,
+        string operationId,
+        CancellationToken cancellationToken)
+    {
+        _diagnostics.WritePresentationStarted(operationId, plan.Kind);
+        var startedAt = Stopwatch.GetTimestamp();
+        try
+        {
+            _entryLeases?.BeginPresentation();
+            RecordPresentationSettlement(CurrentState, plan.Kind, operationId);
+            await _presenter.ApplyAsync(
+                plan,
+                new NavigationPresentationContext(request, route, CurrentState, operationId),
+                cancellationToken).ConfigureAwait(false);
+            _diagnostics.WritePresentationCompleted(operationId, plan.Kind, startedAt);
+        }
+        catch (Exception ex)
+        {
+            if (!RouterNavigationDiagnostics.IsOperationCancellation(ex, cancellationToken))
+                _diagnostics.WritePresentationFailure(operationId, plan.Kind, ex, startedAt);
+            _entryLeases?.Abandon(CurrentState);
             throw;
         }
     }
