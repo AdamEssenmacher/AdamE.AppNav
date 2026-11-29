@@ -35,6 +35,7 @@ public sealed class NavigationShellViewModel(
     private volatile bool disposed;
     private Task? teardown;
     private Action? detach;
+    private Action<long, string>? rejectPresentation;
 
     /// <summary>Whether the native shell presents a split at the window root. Set it before attaching; the presenter
     /// refuses splits for a shell that does not.</summary>
@@ -86,6 +87,8 @@ public sealed class NavigationShellViewModel(
         {
             shell.Epoch = epoch = assignedEpoch;
             shell.detach = () => presenter.Detach(assignedEpoch);
+            shell.rejectPresentation = (revision, reason) =>
+                presenter.ReportPresentationFailure(assignedEpoch, revision, reason);
         });
         return shell;
     }
@@ -146,6 +149,22 @@ public sealed class NavigationShellViewModel(
                 operation = observe(observation);
             }).ConfigureAwait(false);
             await operation.ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            ReportFailure(error);
+        }
+    }
+
+    public async Task ReportPresentationFailure(NativePresentationFailure failure)
+    {
+        try
+        {
+            await dispatch(() =>
+            {
+                if (!disposed)
+                    rejectPresentation?.Invoke(failure.Revision, failure.Reason);
+            }).ConfigureAwait(false);
         }
         catch (Exception error)
         {

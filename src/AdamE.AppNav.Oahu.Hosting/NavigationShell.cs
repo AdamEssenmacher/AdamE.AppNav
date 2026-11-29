@@ -23,9 +23,15 @@ public sealed record NativeObservation(
     long Revision, string Branch, OahuList<string> Entries, string ModalId, OahuList<string> ModalEntries,
     OahuList<string> SecondaryEntries, string CompactColumn);
 
+/// <summary>A native renderer's reason for abandoning a staged revision.</summary>
+public sealed record NativePresentationFailure(long Revision, string Reason);
+
 [OahuContract]
 public interface INavigationShellViewModel
 {
     IOahuState<ShellTarget> Target { get; }
     Task Report(NativeObservation observation);
+
+    /// <summary>Reports that the native renderer has stopped trying to settle the revision.</summary>
+    Task ReportPresentationFailure(NativePresentationFailure failure);
 }

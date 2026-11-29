@@ -98,6 +98,24 @@ internal static class SplitChecks
                 () => $"The multi-pop did not reconcile: {router.Status}");
             await WaitUntilAsync(() => mounts["home-more"].IsDisposed && mounts["game-a"].IsDisposed,
                 () => "The multi-pop left popped screens attached");
+
+            const string reason = "Native Back displaced the staged selection.";
+            var abandoned = router.SelectGameAsync("game-a", "", default);
+            var pending = await StagedAsync(shell, gameAgain.Revision);
+            using (loop.NativeCall())
+                _ = ((INavigationShellViewModel)shell).ReportPresentationFailure(new(pending.Revision, reason));
+            var rollback = await StagedAsync(shell, pending.Revision).WaitAsync(TimeSpan.FromSeconds(2));
+            Check(rollback.Transition.Operation == "rollback" && rollback.Split.SecondaryEntries.Count == 0,
+                "The shell did not forward the failure and restore the committed split");
+            Report(loop, shell, rollback, ["home"], [], "primary");
+            try
+            {
+                await abandoned.WaitAsync(TimeSpan.FromSeconds(5));
+                throw new Exception("An abandoned selection unexpectedly committed");
+            }
+            catch (InvalidOperationException error) when (error.Message.Contains(reason, StringComparison.Ordinal)) { }
+            await WaitUntilAsync(() => mounts["game-a"].IsDisposed, () => "Rollback left the staged game mounted");
+            Check(router.HistoryCount == 7, "Rollback changed navigation history");
             Check(reported.Count == 0, $"Unexpected failures: {string.Join("; ", reported)}");
         }
         finally

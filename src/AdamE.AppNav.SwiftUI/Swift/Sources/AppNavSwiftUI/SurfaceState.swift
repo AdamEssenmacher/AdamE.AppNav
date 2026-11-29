@@ -80,6 +80,7 @@ enum InstallAnimation: Equatable {
 struct SurfaceOutcome {
     var install: InstallAnimation?
     var readings: [NavigationReading] = []
+    var failure: (revision: Int64, reason: String)?
     var traces: [String] = []
     /// Pop a collapsed split's navigation stack to the topmost page of its primary column now, as a native Back would.
     /// SurfaceState asks on quiet frames until UIKit shows the primary column; see `NativePop`.
@@ -769,7 +770,7 @@ struct SurfaceState {
     // shell stops waiting for the revision instead of fighting the user.
     private mutating func noteUnacceptedWrite(_ what: String, _ out: inout SurfaceOutcome) {
         if undoCount >= undoLimit {
-            if applying { abandon("native \(what) kept overriding it", &out) }
+            if applying { abandon("native \(what) kept overriding it", reportFailure: true, &out) }
             return
         }
         if undo == nil {
@@ -780,8 +781,10 @@ struct SurfaceState {
         }
     }
 
-    private mutating func abandon(_ reason: String, _ out: inout SurfaceOutcome) {
-        out.traces.append("abandoning rev=\(target?.revision ?? 0): \(reason). Releasing native Back and dismissal.")
+    private mutating func abandon(_ reason: String, reportFailure: Bool, _ out: inout SurfaceOutcome) {
+        guard let target else { return }
+        if reportFailure { out.failure = (target.revision, reason) }
+        out.traces.append("abandoning rev=\(target.revision): \(reason). Releasing native Back and dismissal.")
         phase = .abandoned
         undo = nil
         candidate = nil
@@ -839,7 +842,11 @@ struct SurfaceState {
             if qualified || !quiet || sample.holdsSettlement {
                 phase = .applying(quietSince: nil)
             } else if let quietSince {
-                if sample.time - quietSince >= stallLimit { abandon("the native stack never showed it", &out) }
+                if sample.time - quietSince >= stallLimit {
+                    // A missing stack can still appear after a cover is removed. Fail early only when native
+                    // input displaced the revision and the shell could not restore or settle it.
+                    abandon("the native stack never showed it", reportFailure: undoCount > 0 || takenBack != nil, &out)
+                }
             } else {
                 phase = .applying(quietSince: sample.time)
             }

@@ -9,6 +9,7 @@ public interface IShellViewModel
     IOahuState<ShellTarget> Target { get; }
     IOahuState<string> Status { get; }
     void Report(NativeObservation observation);
+    void ReportPresentationFailure(NativePresentationFailure failure);
     void RecordTrace(string message);
     void RunCommand(string command);
 }
@@ -39,6 +40,8 @@ public sealed class ShellViewModel(
             Forward(observation);
     }
     public void Forward(NativeObservation observation) => _ = navigation.Report(observation);
+    public void ReportPresentationFailure(NativePresentationFailure failure) =>
+        _ = navigation.ReportPresentationFailure(failure);
     public void SetStatus(string message) => status.Set(message);
     public void RecordTrace(string message) => trace(message);
     public void RunCommand(string name) => command(name);
