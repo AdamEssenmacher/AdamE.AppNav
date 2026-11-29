@@ -208,8 +208,14 @@ public interface IOahuNavigationSurface
 
     /// <summary>Synchronize occurrence resources with an accepted target after projection, reconciliation, or rollback.</summary>
     /// <param name="target">The accepted target.</param>
-    /// <param name="applyIfCurrent">Call within the UI turn with the synchronous state update. It returns false when a newer observation or attachment has superseded the target. Do not put mount teardown in this callback.</param>
+    /// <param name="applyIfCurrent">Call within the UI turn with the synchronous state update. It returns false when a
+    /// newer observation or attachment has superseded the target. The update runs under the presenter lock. Keep it
+    /// limited to publishing state. Report observations, start navigation, and run other callbacks after it returns.
+    /// The update must not block on work that can enter the presenter, even on another thread. Use
+    /// <see cref="SettleAsync"/> for mount teardown.</param>
     /// <param name="token">Cancels work for a timed-out or detached presentation.</param>
+    /// <exception cref="InvalidOperationException">The update calls back into the same presenter, directly or
+    /// through work that inherits the update's execution context while it is still running.</exception>
     Task AcceptAsync(OahuNavigationTarget target, Func<Action, bool> applyIfCurrent, CancellationToken token);
 
     /// <summary>Release outgoing resources after the router settles, or after restoring the committed surface.</summary>
