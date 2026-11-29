@@ -14,6 +14,8 @@ namespace AdamE.AppNav.Maui.Generators;
 [Generator(LanguageNames.CSharp)]
 public sealed class MauiPageSourceGenerator : IIncrementalGenerator
 {
+    internal const string HintName = "AppNavMauiPages.g.cs";
+
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
         IncrementalValueProvider<(Compilation Compilation, AnalyzerConfigOptionsProvider Options)> input =
@@ -53,7 +55,7 @@ public sealed class MauiPageSourceGenerator : IIncrementalGenerator
 
         string rootNamespace = NamespaceFacts.GetRootNamespace(compilation, options);
         context.AddSource(
-            "AppNavMauiPages.g.cs",
+            HintName,
             SourceText.From(MauiPageSourceEmitter.Emit(rootNamespace, pages), Encoding.UTF8));
     }
 
@@ -679,7 +681,7 @@ internal static class MauiPageSourceEmitter
         IMethodSymbol constructor = page.Constructor!;
         // Give overload resolution the selected parameter types for calls that rely on SetsRequiredMembers.
         bool bindSelectedOverload = page.PageType.InstanceConstructors.Length > 1 &&
-            SymbolFacts.SetsRequiredMembers(constructor) && SymbolFacts.HasRequiredMembers(page.PageType);
+            SymbolFacts.SetsRequiredMembers(constructor);
         string arguments = string.Join(", ", constructor.Parameters.Select(parameter =>
         {
             string expression = EmitConstructorArgument(page, parameter);
