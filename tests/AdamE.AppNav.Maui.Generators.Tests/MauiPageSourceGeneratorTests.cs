@@ -1,9 +1,12 @@
 using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
+using System.Reflection;
 using AdamE.AppNav;
 using AdamE.AppNav.Generators;
 using AdamE.AppNav.Maui;
 using AdamE.AppNav.Maui.Generators;
 using AdamE.AppNav.Routing;
+using AdamE.AppNav.State;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -121,17 +124,19 @@ public sealed class MauiPageSourceGeneratorTests
         AssertCompileClean(result.Compilation);
     }
 
-    [Fact]
-    public void PageFactoryBindsMarkedConstructorOverMoreSpecificRouteOverload()
+    [Theory]
+    [InlineData("")]
+    [InlineData(", dynamic? dependency = null")]
+    public void PageFactoryBindsMarkedConstructorOverMoreSpecificRouteOverload(string optionalParameter)
     {
-        const string declaration = """
+        string declaration = $$"""
             [MauiRoutePage(typeof(TestRoute))]
             public sealed class TestPage : ContentPage
             {
                 [ActivatorUtilitiesConstructor]
-                public TestPage(AppRoute route) { }
+                public TestPage(AppRoute route{{optionalParameter}}) { }
 
-                public TestPage(TestRoute route) { }
+                public TestPage(TestRoute route{{optionalParameter}}) { }
             }
             """;
 
@@ -144,7 +149,7 @@ public sealed class MauiPageSourceGeneratorTests
             static creation => creation.Type.ToString() == "global::Commerce.Sample.TestPage");
         SemanticModel semanticModel = result.Compilation.GetSemanticModel(creation.SyntaxTree);
         var constructor = Assert.IsAssignableFrom<IMethodSymbol>(semanticModel.GetSymbolInfo(creation).Symbol);
-        Assert.Equal(typeof(AppRoute).FullName, Assert.Single(constructor.Parameters).Type.ToDisplayString());
+        Assert.Equal(typeof(AppRoute).FullName, constructor.Parameters[0].Type.ToDisplayString());
     }
 
     private static string PageSource(string declaration) => """
@@ -193,10 +198,81 @@ public sealed class MauiPageSourceGeneratorTests
         AssertCompileClean(result.Compilation);
     }
 
+    [Theory]
+    [InlineData("public", "protected internal")]
+    [InlineData("protected internal", "public")]
+    public void ProtectedInternalMappingsCompileInTheDeclaringAssembly(string containerAccess, string typeAccess)
+    {
+        string source = $$"""
+            using AdamE.AppNav;
+            using AdamE.AppNav.Maui;
+            using AdamE.AppNav.Routing;
+            using Microsoft.Maui.Controls;
+
+            namespace Commerce.Sample;
+
+            public class Store
+            {
+                {{containerAccess}} class Details
+                {
+                    [AppNavRoute("/store")]
+                    {{typeAccess}} sealed record Route : AppRoute;
+
+                    {{typeAccess}} sealed class Model { }
+
+                    [MauiRoutePage(typeof(Route), PageModelType = typeof(Model))]
+                    {{typeAccess}} sealed class Page : ContentPage { }
+                }
+            }
+            """;
+
+        GeneratorResult result = RunGenerators(source, includeRouteGenerator: true);
+
+        Assert.Empty(Errors(result));
+        Assert.Contains("global::Commerce.Sample.Store.Details.Route", result.GeneratedSources["AppNavRoutes.g.cs"]);
+        Assert.Contains("MapPage<global::Commerce.Sample.Store.Details.Route>", result.GeneratedSources["AppNavMauiPages.g.cs"]);
+        AssertCompileClean(result.Compilation);
+    }
+
+    [Theory]
+    [InlineData("public", "private protected")]
+    [InlineData("file", "public")]
+    public void InaccessibleContainerIsRejectedByBothGenerators(string outerAccess, string innerAccess)
+    {
+        string source = $$"""
+            using AdamE.AppNav;
+            using AdamE.AppNav.Maui;
+            using AdamE.AppNav.Routing;
+            using Microsoft.Maui.Controls;
+
+            {{outerAccess}} class Store
+            {
+                {{innerAccess}} class Details
+                {
+                    [AppNavRoute("/store")]
+                    public sealed record Route : AppRoute;
+
+                    [MauiRoutePage(typeof(Route))]
+                    public sealed class Page : ContentPage
+                    {
+                        public Page(Route route) { }
+                    }
+                }
+            }
+            """;
+
+        GeneratorResult result = RunGenerators(source, includeRouteGenerator: true);
+
+        Assert.Contains(Errors(result), diagnostic => diagnostic.Id == "APPNAV012");
+        Assert.Contains(Errors(result), diagnostic => diagnostic.Id == "APPNAV020");
+        AssertCompileClean(result.Compilation);
+    }
+
     [Fact]
     public void GeneratedModuleUsesRouteServicesAndPreservesDefaults()
     {
         const string source = """
+            using System;
             using System.Threading;
             using AdamE.AppNav;
             using AdamE.AppNav.Maui;
@@ -231,7 +307,8 @@ public sealed class MauiPageSourceGeneratorTests
                     SignedValue minimum = SignedValue.Minimum,
                     SignedValue positive = SignedValue.Positive,
                     BigValue value = BigValue.Max,
-                    double scale = double.NaN) { }
+                    double scale = double.NaN,
+                    Span<byte> buffer = default) { }
             }
             """;
 
@@ -240,13 +317,89 @@ public sealed class MauiPageSourceGeneratorTests
 
         Assert.Empty(Errors(result));
         Assert.Contains("GetRequiredService<global::AdamE.AppNav.Navigation.IRouterNavigator>(services)", generated);
-        Assert.Contains("\"Details\", default(global::System.Threading.CancellationToken)", generated);
+        Assert.Contains("\"Details\"", generated);
+        Assert.Contains("default(global::System.Threading.CancellationToken)", generated);
+        Assert.Contains("default(global::System.Span<byte>)", generated);
         Assert.Contains("(global::Commerce.Sample.SignedValue)(-1)", generated);
         Assert.Contains("(global::Commerce.Sample.SignedValue)(-9223372036854775808)", generated);
         Assert.Contains("(global::Commerce.Sample.SignedValue)(1)", generated);
         Assert.Contains("(global::Commerce.Sample.BigValue)18446744073709551615UL", generated);
         Assert.Contains("global::System.Double.NaN", generated);
         AssertCompileClean(result.Compilation);
+    }
+
+    [Fact]
+    public void GeneratedModuleResolvesOptionalServicesBeforeUsingDefaults()
+    {
+        const string source = """
+            using AdamE.AppNav;
+            using AdamE.AppNav.Maui;
+            using AdamE.AppNav.Routing;
+            using Microsoft.Maui.Controls;
+
+            namespace Commerce.Sample;
+
+            [AppNavRoute("/probe")]
+            public sealed record ProbeRoute : AppRoute;
+
+            public interface IProbeService;
+            public sealed class ProbeService : IProbeService;
+
+            [MauiRoutePage(typeof(ProbeRoute))]
+            public sealed class ProbePage(
+                ProbeRoute route,
+                [System.Runtime.InteropServices.Optional, System.Runtime.CompilerServices.DateTimeConstant(123456789)]
+                System.DateTime since,
+                IProbeService? service = null,
+                int count = 7)
+                : ContentPage
+            {
+                public IProbeService? Service { get; } = service;
+                public int Count { get; } = count;
+                public System.DateTime Since { get; } = since;
+                public ProbeRoute Route { get; } = route;
+            }
+            """;
+
+        GeneratorResult result = RunGenerators(source);
+        using var stream = new MemoryStream();
+        EmitResult emit = result.Compilation.Emit(stream);
+        Assert.True(emit.Success, string.Join(Environment.NewLine, emit.Diagnostics));
+
+        Assembly assembly = Assembly.Load(stream.ToArray());
+        Type generatedType = assembly.GetType("Commerce.Sample.AppNavGenerated", throwOnError: true)!;
+        var module = (IMauiRoutePageModule)generatedType.GetProperty("MauiPageModule")!.GetValue(null)!;
+        var registry = new MauiRoutePageRegistry().AddModule(module);
+
+        var route = (AppRoute)Activator.CreateInstance(assembly.GetType("Commerce.Sample.ProbeRoute")!)!;
+        var entry = new RouteEntry("probe", route);
+        MethodInfo tryCreatePage = typeof(MauiRoutePageRegistry)
+            .GetMethod("TryCreatePage", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var service = Activator.CreateInstance(assembly.GetType("Commerce.Sample.ProbeService")!)!;
+        using ServiceProvider registered = new ServiceCollection()
+            .AddSingleton(assembly.GetType("Commerce.Sample.IProbeService")!, service)
+            .AddSingleton(typeof(int), 0)
+            .BuildServiceProvider();
+        using ServiceProvider missing = new ServiceCollection().BuildServiceProvider();
+
+        Page CreatePage(IServiceProvider provider)
+        {
+            object?[] arguments = [provider, entry, null];
+            Assert.Equal(true, tryCreatePage.Invoke(registry, arguments));
+            return Assert.IsAssignableFrom<Page>(arguments[2]);
+        }
+
+        Page injectedPage = CreatePage(registered);
+        Page defaultPage = CreatePage(missing);
+        Type pageType = injectedPage.GetType();
+        Assert.Same(route, pageType.GetProperty("Route")!.GetValue(injectedPage));
+        Assert.Same(service, pageType.GetProperty("Service")!.GetValue(injectedPage));
+        Assert.Equal(0, pageType.GetProperty("Count")!.GetValue(injectedPage));
+        Assert.Null(pageType.GetProperty("Service")!.GetValue(defaultPage));
+        Assert.Equal(7, pageType.GetProperty("Count")!.GetValue(defaultPage));
+        var since = Assert.IsType<DateTime>(pageType.GetProperty("Since")!.GetValue(defaultPage));
+        Assert.Equal(123456789L, since.Ticks);
+        Assert.Equal(DateTimeKind.Unspecified, since.Kind);
     }
 
     [Fact]
@@ -275,8 +428,8 @@ public sealed class MauiPageSourceGeneratorTests
         string generated = Assert.Single(result.GeneratedSources).Value;
 
         Assert.Empty(Errors(result));
-        Assert.Contains("new global::Commerce.Sample.StorePage(route, null)", generated);
-        Assert.DoesNotContain("StorePage(route, route)", generated);
+        Assert.Contains("new global::Commerce.Sample.StorePage(route, services.GetService(typeof(object))", generated);
+        AssertCompileClean(result.Compilation);
     }
 
     [Fact]
@@ -565,6 +718,40 @@ public sealed class MauiPageSourceGeneratorTests
     }
 
     [Fact]
+    public void ProtectedInternalReferencedRouteIsInaccessibleOutsideItsDerivedType()
+    {
+        MetadataReference routeReference = EmitReference(
+            "Commerce.Contracts",
+            """
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            public class Store
+            {
+                [AppNavRoute("/store")]
+                protected internal sealed record Route : AppRoute;
+            }
+            """);
+
+        const string source = """
+            using AdamE.AppNav.Maui;
+            using Microsoft.Maui.Controls;
+
+            public class StoreView : Store
+            {
+                [MauiRoutePage(typeof(Route), FromServices = true)]
+                public sealed class Page : ContentPage { }
+            }
+            """;
+
+        GeneratorResult result = RunGenerators(source, [routeReference]);
+
+        Assert.Contains(Errors(result), diagnostic => diagnostic.Id == "APPNAV020");
+        Assert.Empty(result.GeneratedSources);
+        AssertCompileClean(result.Compilation);
+    }
+
+    [Fact]
     public void PageModelUsesServiceResolvedPageAndSupportsXamlPartialBase()
     {
         const string source = """
@@ -689,6 +876,7 @@ public sealed class MauiPageSourceGeneratorTests
     {
         MetadataReference[] explicitReferences =
         [
+            MetadataReference.CreateFromFile(typeof(DynamicAttribute).Assembly.Location),
             MetadataReference.CreateFromFile(typeof(AppRoute).Assembly.Location),
             MetadataReference.CreateFromFile(typeof(RouteTable).Assembly.Location),
             MetadataReference.CreateFromFile(typeof(MauiRoutePageAttribute).Assembly.Location),

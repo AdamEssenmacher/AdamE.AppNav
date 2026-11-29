@@ -23,6 +23,7 @@ class Probe:
         if serial:
             self.adb += ["-s", serial]
         self.pid = ""
+        self.expected_faults = []
 
     def run(self, *args, timeout=30):
         return subprocess.run(
@@ -32,6 +33,7 @@ class Probe:
     def reset(self, activity=ACTIVITY, split=False):
         # Start each scenario from a new managed router and restrict logs to that process.
         self.run("shell", "am", "force-stop", PACKAGE)
+        self.expected_faults.clear()
         self.activity = activity
         self.run("shell", "am", "start", "-W", "-a", "android.intent.action.MAIN",
                  "-c", "android.intent.category.LAUNCHER", "-n", activity, "--ez", "split", str(split).lower())
@@ -221,6 +223,47 @@ def verify_managed_back(probe):
     print("PASS managed Back suppresses predictive animation and duplicate requests, then reopens after denial")
 
 
+def verify_managed_root_back(probe):
+    probe.reset()
+    probe.wait_for_texts("Page: home-detail")
+    probe.tap("Catalog")
+    probe.wait_for_texts("Page: catalog")
+    probe.wait_for_log(r"catalog\[catalog\][^\n]*history=2\b")
+    probe.tap("Managed Back: off")
+    probe.wait_for_texts("Managed Back: on")
+
+    # Enabling managed Back arms a veto. The first request must reach it even at a tab root.
+    probe.back()
+    denied = probe.wait_for_log(r"policy back requested id=(\d+) history=2\b")
+    probe.wait_for_log(r"policy back Canceled history=2\b")
+    probe.wait_for_log(rf"policy back finished id={denied[1]}\b")
+    probe.wait_for_texts("Page: catalog")
+
+    start = len(probe.logs())
+    probe.back()
+    probe.wait_for_texts("Page: home-detail")
+    selected = probe.wait_for_log(r"policy back requested id=(\d+) history=2\b", after=start)
+    probe.wait_for_log(r"policy back Completed history=3\b", after=start)
+    probe.wait_for_log(rf"policy back finished id={selected[1]}\b", after=start)
+
+    start = len(probe.logs())
+    probe.back()
+    probe.wait_for_texts("Page: home")
+    popped = probe.wait_for_log(r"policy back requested id=(\d+) history=3\b", after=start)
+    probe.wait_for_log(r"policy back Completed history=4\b", after=start)
+    probe.wait_for_log(rf"policy back finished id={popped[1]}\b", after=start)
+
+    start = len(probe.logs())
+    probe.predictive_back(0.70)
+    probe.wait_for_log(r"policy back Unhandled history=4\b", after=start)
+    deadline = time.monotonic() + 5
+    while PACKAGE in probe.focused() and time.monotonic() < deadline:
+        time.sleep(0.25)
+    assert PACKAGE not in probe.focused(), probe.focused()
+    assert len(re.findall(r"policy back requested", probe.logs()[start:])) == 1
+    print("PASS managed Back vetoes then selects Home at a tab root and falls through at the terminal root")
+
+
 def verify_managed_back_recovery(probe):
     probe.reset()
     probe.wait_for_texts("Page: home-detail")
@@ -234,10 +277,16 @@ def verify_managed_back_recovery(probe):
     for request_back in (probe.back, lambda: probe.tap("Request managed Back")):
         before_throw = len(probe.logs())
         probe.tap("Throw on next Back")
+        probe.wait_for_log(r"policy back failure armed", after=before_throw)
         request_back()
-        probe.wait_for_log(r"policy back failed: Probe Back callback failed", after=before_throw)
+        request = probe.wait_for_log(r"policy back requested id=(\d+) history=2\b", after=before_throw)
+        failure = rf"policy back failed: Managed Back request {request[1]} failed"
+        probe.wait_for_log(failure, after=before_throw)
+        fault = "System.InvalidOperationException: Probe Back policy failed"
+        probe.wait_for_log(re.escape(f"FAULT {fault}"), after=before_throw)
+        probe.expected_faults.append(fault)
         probe.wait_for_texts("Page: detail")
-        assert "policy back requested" not in probe.logs(), probe.logs()
+        assert len(re.findall(failure, probe.logs()[before_throw:])) == 1, probe.logs()
 
         before_drop = len(probe.logs())
         probe.tap("Drop Back completion")
@@ -626,6 +675,7 @@ SCENARIOS = {
     "recreate-link": verify_recreation,
     "modal": verify_modal_stack,
     "policy-back": verify_managed_back,
+    "policy-root": verify_managed_root_back,
     "policy-recovery": verify_managed_back_recovery,
     "policy-recreate": verify_managed_back_recreation,
     "game-back": verify_game_predictive_back,
@@ -652,7 +702,8 @@ def main():
         else:
             scenarios[name](probe)
         log = probe.logs()
-        assert "FAULT" not in log, log
+        faults = re.findall(r"FAULT ([^\r\n]*)", log)
+        assert faults == probe.expected_faults, log
 
 
 if __name__ == "__main__":

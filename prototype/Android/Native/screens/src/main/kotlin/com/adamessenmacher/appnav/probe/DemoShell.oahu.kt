@@ -2,11 +2,11 @@
 // change the C# contract and rebuild (docs/codegen.md). The screen is yours to write, in this package:
 // @Composable fun DemoShellScreen(model: DemoShellModel).
 //
-// Contract hash 1435371312411982185, over its signature:
+// Contract hash -6060409262848391160, over its signature:
 //   oahu/1 contract DemoShell
 //   stream 0 state Target: ShellTarget
 //   stream 1 state Status: string
-//   stream 2 state CompletedBack: long
+//   stream 2 state CompletedBack: BackCompletion
 //   stream 3 state RejectedBack: long
 //   member 0 method RequestBack: long
 //   member 1 method Report: NativeObservation
@@ -17,6 +17,8 @@
 //   type ScreenEntry = record {EntryId: string, Mount: long}
 //   type PresentationTransition = record {Operation: string, SourceEntryId: string, DestinationEntryId: string, SourceKey: string, SourceScreen: string, DestinationScreen: string}
 //   type SplitColumns = record {SplitId: string, SecondaryId: string, SecondaryEntries: list<ScreenEntry>, CompactColumn: string}
+//   type BackCompletion = record {RequestId: long, Disposition: BackDisposition}
+//   type BackDisposition = enum {Handled, Unhandled, Failed}
 //   type NativeObservation = record {Revision: long, Branch: string, Entries: list<string>, ModalId: string, ModalEntries: list<string>, SecondaryEntries: list<string>, CompactColumn: string}
 
 package com.adamessenmacher.appnav.probe
@@ -24,6 +26,7 @@ package com.adamessenmacher.appnav.probe
 import com.adamessenmacher.oahu.abi.Port
 import com.adamessenmacher.oahu.runtime.OahuConnection
 import com.adamessenmacher.oahu.runtime.OahuContractException
+import com.adamessenmacher.oahu.runtime.OahuFormatException
 import com.adamessenmacher.oahu.runtime.OahuPreviewDsl
 import com.adamessenmacher.oahu.runtime.OahuPreviewPort
 import com.adamessenmacher.oahu.runtime.OahuReader
@@ -70,6 +73,16 @@ public data class SplitColumns(
     public val compactColumn: String,
 )
 
+/** `PresenterProbe.Android.BackCompletion`. */
+public data class BackCompletion(public val requestId: Long, public val disposition: BackDisposition)
+
+/** `PresenterProbe.Android.BackDisposition`. Crosses as its position in this declaration. */
+public enum class BackDisposition {
+    Handled,
+    Unhandled,
+    Failed,
+}
+
 /** `AdamE.AppNav.Oahu.Hosting.NativeObservation`. */
 public data class NativeObservation(
     public val revision: Long,
@@ -86,7 +99,7 @@ internal object DemoShellContract {
     const val NAME: String = "DemoShell"
 
     /** FNV-1a 64 of DemoShell's signature (above). The .NET host refuses the screen when its own hash differs. */
-    const val HASH: Long = 1435371312411982185L
+    const val HASH: Long = -6060409262848391160L
 
     const val STREAM_TARGET: Int = 0
     const val STREAM_STATUS: Int = 1
@@ -179,6 +192,31 @@ internal object DemoShellCodec {
         w.writeString(value.compactColumn)
     }
 
+    fun readBackCompletion(r: OahuReader): BackCompletion =
+        BackCompletion(requestId = r.readLong(), disposition = DemoShellCodec.readBackDisposition(r))
+
+    fun writeBackCompletion(w: OahuWriter, value: BackCompletion) {
+        w.writeLong(value.requestId)
+        DemoShellCodec.writeBackDisposition(w, value.disposition)
+    }
+
+    fun readBackDisposition(r: OahuReader): BackDisposition = when (val index = r.readCount()) {
+        0 -> BackDisposition.Handled
+        1 -> BackDisposition.Unhandled
+        2 -> BackDisposition.Failed
+        else -> throw OahuFormatException("BackDisposition has no member $index.")
+    }
+
+    fun writeBackDisposition(w: OahuWriter, value: BackDisposition) {
+        w.writeCount(
+            when (value) {
+                BackDisposition.Handled -> 0
+                BackDisposition.Unhandled -> 1
+                BackDisposition.Failed -> 2
+            },
+        )
+    }
+
     fun readNativeObservation(r: OahuReader): NativeObservation =
         NativeObservation(
             revision = r.readLong(),
@@ -210,7 +248,7 @@ public class DemoShellModel private constructor(
     private val connection: OahuConnection,
     public val target: StateFlow<ShellTarget>,
     public val status: StateFlow<String>,
-    public val completedBack: StateFlow<Long>,
+    public val completedBack: StateFlow<BackCompletion>,
     public val rejectedBack: StateFlow<Long>,
 ) {
     /** Sends the RequestBack intent. Observe state and events for its effects. */
@@ -292,8 +330,8 @@ public class DemoShellModel private constructor(
         }
 
         /** Publishes a new `CompletedBack`: the screen gets it, and so does a model connected later. */
-        public fun setCompletedBack(value: Long) {
-            port.publish(DemoShellContract.STREAM_COMPLETED_BACK) { it.writeLong(value) }
+        public fun setCompletedBack(value: BackCompletion) {
+            port.publish(DemoShellContract.STREAM_COMPLETED_BACK) { DemoShellCodec.writeBackCompletion(it, value) }
         }
 
         /** Publishes a new `RejectedBack`: the screen gets it, and so does a model connected later. */
@@ -317,7 +355,7 @@ public class DemoShellModel private constructor(
                 val status = connection.subscribeState(DemoShellContract.STREAM_STATUS, OahuReader::readString)
                 val completedBack = connection.subscribeState(
                     DemoShellContract.STREAM_COMPLETED_BACK,
-                    OahuReader::readLong,
+                    DemoShellCodec::readBackCompletion,
                 )
                 val rejectedBack = connection.subscribeState(
                     DemoShellContract.STREAM_REJECTED_BACK,
@@ -337,14 +375,14 @@ public class DemoShellModel private constructor(
         public fun preview(
             target: ShellTarget,
             status: String,
-            completedBack: Long,
+            completedBack: BackCompletion,
             rejectedBack: Long,
             configure: Preview.() -> Unit = {},
         ): DemoShellModel {
             val port = OahuPreviewPort(DemoShellContract.NAME, DemoShellContract.HASH)
             port.setState(DemoShellContract.STREAM_TARGET) { DemoShellCodec.writeShellTarget(it, target) }
             port.setState(DemoShellContract.STREAM_STATUS) { it.writeString(status) }
-            port.setState(DemoShellContract.STREAM_COMPLETED_BACK) { it.writeLong(completedBack) }
+            port.setState(DemoShellContract.STREAM_COMPLETED_BACK) { DemoShellCodec.writeBackCompletion(it, completedBack) }
             port.setState(DemoShellContract.STREAM_REJECTED_BACK) { it.writeLong(rejectedBack) }
             val preview = Preview(port)
             preview.configure()

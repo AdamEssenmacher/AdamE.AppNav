@@ -417,6 +417,28 @@ public sealed class AppNavSourceGeneratorTests
     }
 
     [Fact]
+    public void GeneratedRepeatedQueryWithNullableListElementsCompilesWithoutWarnings()
+    {
+        const string source = """
+            #nullable enable
+            using System.Collections.Generic;
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            namespace Commerce.Sample;
+
+            [AppNavRoute("/search")]
+            [AppNavQuery(nameof(Tags), Name = "tag")]
+            public sealed record SearchRoute(List<string?>? Tags = null) : AppRoute;
+            """;
+
+        GeneratorResult result = RunGenerator(source);
+        Assert.Empty(result.GeneratorDiagnostics.Where(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+        Assert.Empty(result.Compilation.GetDiagnostics()
+            .Where(static diagnostic => diagnostic.Severity is DiagnosticSeverity.Warning or DiagnosticSeverity.Error));
+    }
+
+    [Fact]
     public void GeneratedRouteTableSupportsAllRepeatedQueryCollectionShapes()
     {
         const string source = """
@@ -1457,6 +1479,50 @@ public sealed class AppNavSourceGeneratorTests
         ImmutableArray<Diagnostic> diagnostics = RunFluentAnalyzer(source);
 
         Assert.Contains(diagnostics, static diagnostic => diagnostic.Id == "APPNAV011");
+    }
+
+    [Theory]
+    [InlineData("public sealed record TestRoute : AppRoute { public int Id { get; init; } }",
+        "\"/{id}\"", "APPNAV006")]
+    [InlineData("public sealed record TestRoute(int Id) : AppRoute { public TestRoute(long id) : this((int)id) { } }",
+        "\"/{id}\"", "APPNAV007")]
+    [InlineData("public sealed record TestRoute(int Id) : AppRoute;", "\"/{id?}\"", "APPNAV014")]
+    [InlineData("public sealed record TestRoute(string Id) : AppRoute;", "\"/{*id}\"", "APPNAV014")]
+    [InlineData("public sealed record TestRoute(int Id) : AppRoute;", "\"/{id?}\", null", "APPNAV014")]
+    [InlineData("public sealed record TestRoute(int Id) : AppRoute;", "configure: default, template: \"/{id?}\"", "APPNAV014")]
+    [InlineData("public sealed record TestRoute(int Id) : AppRoute;", "configure: null, template: \"/{missing}\"", "APPNAV002")]
+    [InlineData("public sealed record TestRoute(int? Id) : AppRoute;", "\"/{id?}\"", null)]
+    [InlineData("public sealed record TestRoute(int Id = 0) : AppRoute;", "\"/{id?}\"", null)]
+    [InlineData("public sealed record TestRoute([param: MaybeNull] string Id) : AppRoute;", "\"/{id?}\"", null)]
+    [InlineData("public sealed record TestRoute([param: NotNull] string? Id) : AppRoute;", "\"/{id?}\"", "APPNAV014")]
+    public void FluentAnalyzerValidatesRoutesWithoutConfigureCallbacks(
+        string declaration,
+        string arguments,
+        string? expectedDiagnosticId)
+    {
+        string source = $$"""
+            #nullable enable
+            using System.Diagnostics.CodeAnalysis;
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            namespace Commerce.Sample;
+
+            {{declaration}}
+
+            public static class Routes
+            {
+                public static RouteTable Create() =>
+                    RouteTable.Create(routes => routes.MapRoute<TestRoute>({{arguments}}));
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = RunFluentAnalyzer(source);
+
+        if (expectedDiagnosticId is null)
+            Assert.Empty(diagnostics);
+        else
+            Assert.Equal(expectedDiagnosticId, Assert.Single(diagnostics).Id);
     }
 
     [Fact]

@@ -236,6 +236,9 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
 
         if (root.ValueKind != JsonValueKind.Object ||
             !root.TryGetProperty("schemaVersion", out JsonElement schemaElement) ||
+            // TryGetInt32 throws rather than returning false for non-number kinds, which would
+            // bypass quarantine; reject every non-numeric header as malformed data instead.
+            schemaElement.ValueKind != JsonValueKind.Number ||
             !schemaElement.TryGetInt32(out int schemaVersion))
         {
             throw new JsonException("Deferred navigation request data has no valid schema version.");

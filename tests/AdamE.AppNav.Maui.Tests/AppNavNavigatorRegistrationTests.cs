@@ -428,6 +428,36 @@ public sealed class AppNavNavigatorRegistrationTests
     }
 
     [Fact]
+    public async Task ReentrantDisposeAsyncLeavesRegisteredRuntimeAndPresenterUsable()
+    {
+        var services = new ServiceCollection();
+        var policy = new ReentrantDisposalPolicy();
+        services.AddSingleton<INavigationRequestPolicy>(policy);
+        services.AddAppNav<PagePlanner>(
+            Routes(),
+            pages => pages.MapPage<TestRoute>((_, _) => new TestPage()));
+
+        using ServiceProvider provider = services.BuildServiceProvider();
+        IRouterNavigator navigator = provider.GetRequiredService<IRouterNavigator>();
+        IAppNavRuntime runtime = provider.GetRequiredService<IAppNavRuntime>();
+
+        policy.NavigatorToDispose = navigator;
+        InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => navigator.NavigateAsync(new TestRoute("reentrant")).AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Contains(nameof(IRouterNavigator.DisposeAsync), exception.Message, StringComparison.Ordinal);
+        Assert.False(runtime.IsDisposed);
+
+        policy.NavigatorToDispose = null;
+        NavigationResult result = await navigator.NavigateAsync(new TestRoute("later"))
+            .AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(result.Presented);
+        Assert.Equal(new TestRoute("later"), result.Route);
+
+        await navigator.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(runtime.IsDisposed);
+    }
+
+    [Fact]
     public async Task ServiceProviderDisposalShutsDownFactoryCreatedNavigator()
     {
         var services = new ServiceCollection();
@@ -803,6 +833,21 @@ public sealed class AppNavNavigatorRegistrationTests
         {
             DisposeCount++;
             return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class ReentrantDisposalPolicy : INavigationRequestPolicy
+    {
+        public IRouterNavigator? NavigatorToDispose { get; set; }
+
+        public async ValueTask<RouterNavigationRequest> ApplyAsync(
+            NavigationRequestPolicyContext context,
+            CancellationToken cancellationToken = default)
+        {
+            if (NavigatorToDispose is { } navigator)
+                await navigator.DisposeAsync();
+
+            return context.Request;
         }
     }
 
