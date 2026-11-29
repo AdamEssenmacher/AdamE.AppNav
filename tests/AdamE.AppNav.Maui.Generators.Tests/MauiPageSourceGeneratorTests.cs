@@ -48,6 +48,76 @@ public sealed class MauiPageSourceGeneratorTests
         AssertCompileClean(result.Compilation);
     }
 
+    [Theory]
+    [InlineData("public", "protected internal")]
+    [InlineData("protected internal", "public")]
+    public void ProtectedInternalMappingsCompileInTheDeclaringAssembly(string containerAccess, string typeAccess)
+    {
+        string source = $$"""
+            using AdamE.AppNav;
+            using AdamE.AppNav.Maui;
+            using AdamE.AppNav.Routing;
+            using Microsoft.Maui.Controls;
+
+            namespace Commerce.Sample;
+
+            public class Store
+            {
+                {{containerAccess}} class Details
+                {
+                    [AppNavRoute("/store")]
+                    {{typeAccess}} sealed record Route : AppRoute;
+
+                    {{typeAccess}} sealed class Model { }
+
+                    [MauiRoutePage(typeof(Route), PageModelType = typeof(Model))]
+                    {{typeAccess}} sealed class Page : ContentPage { }
+                }
+            }
+            """;
+
+        GeneratorResult result = RunGenerators(source, includeRouteGenerator: true);
+
+        Assert.Empty(Errors(result));
+        Assert.Contains("global::Commerce.Sample.Store.Details.Route", result.GeneratedSources["AppNavRoutes.g.cs"]);
+        Assert.Contains("MapPage<global::Commerce.Sample.Store.Details.Route>", result.GeneratedSources["AppNavMauiPages.g.cs"]);
+        AssertCompileClean(result.Compilation);
+    }
+
+    [Theory]
+    [InlineData("public", "private protected")]
+    [InlineData("file", "public")]
+    public void InaccessibleContainerIsRejectedByBothGenerators(string outerAccess, string innerAccess)
+    {
+        string source = $$"""
+            using AdamE.AppNav;
+            using AdamE.AppNav.Maui;
+            using AdamE.AppNav.Routing;
+            using Microsoft.Maui.Controls;
+
+            {{outerAccess}} class Store
+            {
+                {{innerAccess}} class Details
+                {
+                    [AppNavRoute("/store")]
+                    public sealed record Route : AppRoute;
+
+                    [MauiRoutePage(typeof(Route))]
+                    public sealed class Page : ContentPage
+                    {
+                        public Page(Route route) { }
+                    }
+                }
+            }
+            """;
+
+        GeneratorResult result = RunGenerators(source, includeRouteGenerator: true);
+
+        Assert.Contains(Errors(result), diagnostic => diagnostic.Id == "APPNAV012");
+        Assert.Contains(Errors(result), diagnostic => diagnostic.Id == "APPNAV020");
+        AssertCompileClean(result.Compilation);
+    }
+
     [Fact]
     public void GeneratedModuleUsesRouteServicesAndPreservesDefaults()
     {
@@ -485,6 +555,40 @@ public sealed class MauiPageSourceGeneratorTests
 
         Assert.Empty(Errors(result));
         Assert.Contains("pages.MapPage<global::Commerce.Contracts.StoreRoute>", Assert.Single(result.GeneratedSources).Value);
+        AssertCompileClean(result.Compilation);
+    }
+
+    [Fact]
+    public void ProtectedInternalReferencedRouteIsInaccessibleOutsideItsDerivedType()
+    {
+        MetadataReference routeReference = EmitReference(
+            "Commerce.Contracts",
+            """
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            public class Store
+            {
+                [AppNavRoute("/store")]
+                protected internal sealed record Route : AppRoute;
+            }
+            """);
+
+        const string source = """
+            using AdamE.AppNav.Maui;
+            using Microsoft.Maui.Controls;
+
+            public class StoreView : Store
+            {
+                [MauiRoutePage(typeof(Route), FromServices = true)]
+                public sealed class Page : ContentPage { }
+            }
+            """;
+
+        GeneratorResult result = RunGenerators(source, [routeReference]);
+
+        Assert.Contains(Errors(result), diagnostic => diagnostic.Id == "APPNAV020");
+        Assert.Empty(result.GeneratedSources);
         AssertCompileClean(result.Compilation);
     }
 

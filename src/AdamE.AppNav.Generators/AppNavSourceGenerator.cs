@@ -48,7 +48,7 @@ public sealed class AppNavSourceGenerator : IIncrementalGenerator
             sawAppNavDeclaration = true;
             if (type.IsAbstract ||
                 SymbolFacts.ContainsTypeParameters(type) ||
-                !SymbolFacts.IsAccessibleFromGeneratedCode(type) ||
+                !SymbolFacts.IsAccessibleFromGeneratedCode(type, compilation) ||
                 !SymbolFacts.InheritsFrom(type, symbols.AppRoute))
             {
                 context.ReportDiagnostic(Diagnostic.Create(
@@ -283,115 +283,6 @@ internal static class SymbolWalker
         foreach (INamedTypeSymbol nested in type.GetTypeMembers())
             foreach (INamedTypeSymbol nestedOrSelf in GetAllTypes(nested))
                 yield return nestedOrSelf;
-    }
-}
-
-internal static class SymbolFacts
-{
-    private static readonly SymbolDisplayFormat FullyQualifiedNullableTypeFormat =
-        SymbolDisplayFormat.FullyQualifiedFormat.WithMiscellaneousOptions(
-            SymbolDisplayFormat.FullyQualifiedFormat.MiscellaneousOptions |
-            SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
-
-    public static bool InheritsFrom(ITypeSymbol? type, INamedTypeSymbol baseType)
-    {
-        for (ITypeSymbol? current = type; current is not null; current = current.BaseType)
-        {
-            if (SymbolEqualityComparer.Default.Equals(current, baseType))
-                return true;
-        }
-
-        return false;
-    }
-
-    public static AttributeData? GetAttribute(ISymbol symbol, string metadataName)
-    {
-        return symbol.GetAttributes()
-            .FirstOrDefault(attribute => IsAttribute(attribute, metadataName));
-    }
-
-    public static IEnumerable<AttributeData> GetAttributes(ISymbol symbol, string metadataName)
-    {
-        return symbol.GetAttributes()
-            .Where(attribute => IsAttribute(attribute, metadataName));
-    }
-
-    private static bool IsAttribute(AttributeData attribute, string metadataName)
-    {
-        INamedTypeSymbol? attributeClass = attribute.AttributeClass;
-        if (attributeClass is null)
-            return false;
-
-        return attributeClass.ToDisplayString() == metadataName ||
-               attributeClass.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) == "global::" + metadataName;
-    }
-
-    public static Location? GetLocation(ISymbol symbol, AttributeData? attribute = null)
-    {
-        SyntaxReference? syntaxReference = attribute?.ApplicationSyntaxReference;
-        return syntaxReference?.GetSyntax().GetLocation() ?? symbol.Locations.FirstOrDefault();
-    }
-
-    public static bool IsDeclaredInSource(ISymbol symbol)
-    {
-        return symbol.Locations.Any(static location => location.IsInSource);
-    }
-
-    public static bool ContainsTypeParameters(INamedTypeSymbol type)
-    {
-        for (INamedTypeSymbol? current = type; current is not null; current = current.ContainingType)
-        {
-            if (current.TypeParameters.Length > 0)
-                return true;
-        }
-
-        return false;
-    }
-
-    public static bool IsAccessibleFromGeneratedCode(INamedTypeSymbol type)
-    {
-        for (INamedTypeSymbol? current = type; current is not null; current = current.ContainingType)
-        {
-            if (!IsAccessibleFromGeneratedCode(current.DeclaredAccessibility))
-                return false;
-        }
-
-        return true;
-    }
-
-    private static bool IsAccessibleFromGeneratedCode(Accessibility accessibility)
-    {
-        return accessibility is Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal;
-    }
-
-    public static string TypeName(ITypeSymbol type)
-    {
-        return type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-    }
-
-    public static string FormatterTypeName(ITypeSymbol type)
-    {
-        return type.ToDisplayString(FullyQualifiedNullableTypeFormat);
-    }
-
-    public static string Identifier(string name)
-    {
-        return SyntaxFacts.IsValidIdentifier(name) &&
-               SyntaxFacts.GetKeywordKind(name) == SyntaxKind.None &&
-               SyntaxFacts.GetContextualKeywordKind(name) == SyntaxKind.None
-            ? name
-            : "@" + name;
-    }
-
-    public static bool IsAssignableTo(ITypeSymbol source, ITypeSymbol target)
-    {
-        for (ITypeSymbol? current = source; current is not null; current = current.BaseType)
-        {
-            if (SymbolEqualityComparer.Default.Equals(current, target))
-                return true;
-        }
-
-        return source.AllInterfaces.Any(candidate => SymbolEqualityComparer.Default.Equals(candidate, target));
     }
 }
 
