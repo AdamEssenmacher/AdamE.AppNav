@@ -51,7 +51,8 @@ internal static class ConstantEmitter
                 if (float.IsNegativeInfinity(single))
                     return "global::System.Single.NegativeInfinity";
 
-                return single.ToString("R", CultureInfo.InvariantCulture) + "f";
+                // Use explicit round-trip precision for older compiler hosts.
+                return single.ToString("G9", CultureInfo.InvariantCulture) + "f";
             case double dbl:
                 if (double.IsNaN(dbl))
                     return "global::System.Double.NaN";
@@ -60,7 +61,8 @@ internal static class ConstantEmitter
                 if (double.IsNegativeInfinity(dbl))
                     return "global::System.Double.NegativeInfinity";
 
-                return dbl.ToString("R", CultureInfo.InvariantCulture) + "d";
+                // "R" can lose precision on .NET Framework.
+                return dbl.ToString("G17", CultureInfo.InvariantCulture) + "d";
             case decimal dec:
                 return dec.ToString(CultureInfo.InvariantCulture) + "m";
             case DateTime dateTime:
