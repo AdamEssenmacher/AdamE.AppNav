@@ -187,9 +187,12 @@ Not every navigation entry point is an interactive call:
   Caller-requested cancellation still throws `OperationCanceledException`.
 - Deferred replay returns `DeferredNavigationReplayResult` with attempted,
   replayed, and failed counts. It acknowledges a leased request only after
-  navigation succeeds; a failed request remains unacknowledged for a later
-  replay, while processing continues so it does not starve later requests.
-  Caller-requested cancellation still propagates.
+  navigation succeeds. After an ordinary request failure, replay keeps that
+  request queued and continues with later requests. Caller-requested
+  cancellation still propagates. Navigator shutdown also ends the pass with
+  `OperationCanceledException` or `ObjectDisposedException`. Replay leaves
+  unacknowledged requests queued and emits no `DeferredRequestReplayFailed`
+  event for the shutdown.
 - The fire-and-forget `IAppNavStartupService.Start` overload observes and
   diagnoses its own failure. Use `StartAsync` when application startup must
   make a decision from the outcome.

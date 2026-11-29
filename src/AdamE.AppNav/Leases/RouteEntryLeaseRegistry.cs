@@ -16,6 +16,7 @@ namespace AdamE.AppNav.Leases;
 public sealed class RouteEntryLeaseRegistry
 {
     private readonly IRouteEntryLeaseHost _host;
+    private readonly object _disposalExceptionMarker = new();
     private readonly Dictionary<string, RouteEntryLease> _current = new(StringComparer.Ordinal);
     // Leases not yet released: shutdown retires them, including those a fault keeps from releasing.
     private readonly HashSet<RouteEntryLease> _live = new(ReferenceEqualityComparer.Instance);
@@ -116,7 +117,7 @@ public sealed class RouteEntryLeaseRegistry
                     "router as RouterNavigatorFactoryOptions.EntryLeases.");
             }
 
-            ObjectDisposedException.ThrowIf(_sealed, this);
+            ThrowIfSealedLocked();
             if (_current.TryGetValue(entryId, out RouteEntryLease? existing))
             {
                 opened = false;
@@ -475,9 +476,22 @@ public sealed class RouteEntryLeaseRegistry
         Retire([lease], RouteEntryLeaseRetirement.Abandoned);
     }
 
+    internal bool IsDisposalException(ObjectDisposedException exception) =>
+        exception.Data.Contains(_disposalExceptionMarker);
+
+    private void ThrowIfSealedLocked()
+    {
+        if (!_sealed)
+            return;
+
+        var exception = new ObjectDisposedException(typeof(RouteEntryLeaseRegistry).FullName);
+        exception.Data[_disposalExceptionMarker] = true;
+        throw exception;
+    }
+
     private RouteEntryLease OpenLocked(string? entryId, RouteEntryLease? parent, bool sent)
     {
-        ObjectDisposedException.ThrowIf(_sealed, this);
+        ThrowIfSealedLocked();
         if (parent is not null && !ReferenceEquals(parent.Registry, this))
             throw new ArgumentException("The parent lease belongs to another registry.", nameof(parent));
 

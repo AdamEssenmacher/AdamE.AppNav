@@ -17,6 +17,7 @@ namespace AdamE.AppNav.Navigation;
 internal sealed class RouterNavigator : IRouterNavigator
 {
     private static readonly AsyncLocal<RouterOperationContext?> CurrentOperationContext = new();
+    private static readonly object ShutdownExceptionMarker = new();
 
     private readonly IAppNavigationPlanner _planner;
     private readonly INavigationPresenter _presenter;
@@ -109,9 +110,23 @@ internal sealed class RouterNavigator : IRouterNavigator
                 "send a lease only through the router configured with the registry that opened it.");
         }
 
-        return await RunAdmittedAsync(
-            operationCancellation => NavigateCoreAsync(request, operationCancellation),
-            cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await RunAdmittedAsync(
+                operationCancellation => NavigateCoreAsync(request, operationCancellation),
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (
+            (ex is OperationCanceledException && _shutdownCancellation.IsCancellationRequested &&
+             !cancellationToken.IsCancellationRequested) ||
+            (ex is ObjectDisposedException disposed && _shutdown.HasStarted &&
+             _entryLeases?.IsDisposalException(disposed) == true))
+        {
+            // The registry is sealed before the shutdown token is signaled. Preserve the original exception
+            // while allowing replay to recognize a shutdown failure through a forwarding adapter.
+            ex.Data[ShutdownExceptionMarker] = true;
+            throw;
+        }
     }
 
     public async ValueTask<BackNavigationResult> BackAsync(
@@ -792,10 +807,18 @@ internal sealed class RouterNavigator : IRouterNavigator
         return PresentedRouteResolver.FindPresentedRoute(window) ?? fallbackRoute;
     }
 
+    internal static bool IsShutdownException(Exception exception) =>
+        exception is OperationCanceledException or ObjectDisposedException &&
+        exception.Data.Contains(ShutdownExceptionMarker);
+
     private void BeginOperation()
     {
         if (!_shutdown.TryBeginOperation())
-            throw new ObjectDisposedException(nameof(RouterNavigator));
+        {
+            var exception = new ObjectDisposedException(nameof(RouterNavigator));
+            exception.Data[ShutdownExceptionMarker] = true;
+            throw exception;
+        }
     }
 
     private RouterOperationContext EnterOperationContext()
