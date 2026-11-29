@@ -263,7 +263,7 @@ internal sealed class MauiExternalNavigationDispatcher : IMauiExternalNavigation
             if (_disposed)
                 return false;
 
-            expired = IsExpired(request, now);
+            expired = _options.IsExpired(request, now);
             if (expired)
             {
                 pendingCount = _pending.Count;
@@ -412,7 +412,7 @@ internal sealed class MauiExternalNavigationDispatcher : IMauiExternalNavigation
             {
                 LinkedListNode<PendingRequest>? next = node.Next;
                 PendingRequest item = node.Value;
-                if (IsExpired(item.Request, now))
+                if (_options.IsExpired(item.Request, now))
                 {
                     _pending.Remove(node);
                     _deduped.Remove(item.Request);
@@ -518,7 +518,7 @@ internal sealed class MauiExternalNavigationDispatcher : IMauiExternalNavigation
             if (ReferenceEquals(_inFlight, item))
                 _inFlight = null;
 
-            bool expired = IsExpired(item.Request, now);
+            bool expired = _options.IsExpired(item.Request, now);
             retry = !_disposed &&
                     !expired &&
                     disposition == MauiExternalNavigationFailureDisposition.Retry &&
@@ -585,11 +585,6 @@ internal sealed class MauiExternalNavigationDispatcher : IMauiExternalNavigation
             await retryDelay.ConfigureAwait(false);
     }
 
-    private bool IsExpired(RouterNavigationRequest request, DateTimeOffset now)
-    {
-        return request.Timestamp <= now && now - request.Timestamp >= _options.MaximumRequestAge;
-    }
-
     private void PruneExpiredPending(DateTimeOffset now)
     {
         List<PendingRequest>? expired = null;
@@ -600,7 +595,7 @@ internal sealed class MauiExternalNavigationDispatcher : IMauiExternalNavigation
             while (node is not null)
             {
                 LinkedListNode<PendingRequest>? next = node.Next;
-                if (IsExpired(node.Value.Request, now))
+                if (_options.IsExpired(node.Value.Request, now))
                 {
                     PendingRequest item = node.Value;
                     _pending.Remove(node);

@@ -668,29 +668,52 @@ public sealed class MauiExternalNavigationDispatcherTests
         Assert.Equal("PendingLimit", overflow.Data[NavigationDiagnosticDataKeys.ExternalNavigationReason]);
     }
 
-    [Fact]
-    public void ExpiredRequest_IsRejectedBeforeQueueing()
+    [Theory]
+    [InlineData(-1, true)]
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    public void TryDispatch_ExpiresRequestAtMaximumAge(int ageOffsetTicks, bool accepted)
     {
+        var now = new DateTimeOffset(2026, 8, 30, 12, 0, 0, TimeSpan.Zero);
         var diagnostics = new NavigationDiagnostics();
         var events = new ConcurrentQueue<NavigationDiagnosticEvent>();
         diagnostics.EventWritten += (_, diagnosticEvent) => events.Enqueue(diagnosticEvent);
-        var options = new MauiExternalNavigationOptions { MaximumRequestAge = TimeSpan.FromMinutes(1) };
+        int filterCalls = 0;
+        var options = new MauiExternalNavigationOptions
+        {
+            MaximumRequestAge = TimeSpan.FromMinutes(1),
+            ShouldDispatch = _ =>
+            {
+                filterCalls++;
+                return true;
+            }
+        };
         using ServiceProvider provider = CreateDispatcherProvider(
             new RecordingRouterNavigator(),
             diagnostics,
-            options);
+            options,
+            new FixedTimeProvider(now));
         var dispatcher = provider.GetRequiredService<MauiExternalNavigationDispatcher>();
-        RouterNavigationRequest expired = RouterNavigationRequest.FromRoute(
-            new TestRoute("expired"),
+        RouterNavigationRequest request = RouterNavigationRequest.FromRoute(
+            new TestRoute("age-cutoff"),
             NavigationRequestSource.AppLink) with
         {
-            Timestamp = DateTimeOffset.UtcNow.AddMinutes(-2)
+            Timestamp = now - (options.MaximumRequestAge + TimeSpan.FromTicks(ageOffsetTicks))
         };
 
-        Assert.False(dispatcher.TryDispatch(expired));
-        Assert.False(dispatcher.HasPendingRequests);
-        Assert.Contains(events, diagnosticEvent =>
-            diagnosticEvent.Kind == NavigationDiagnosticEventKind.ExternalNavigationExpired);
+        Assert.Equal(accepted, dispatcher.TryDispatch(request));
+        Assert.Equal(accepted, dispatcher.HasPendingRequests);
+        Assert.Equal(accepted ? 1 : 0, filterCalls);
+        if (accepted)
+        {
+            Assert.DoesNotContain(events, diagnostic => diagnostic.Kind == NavigationDiagnosticEventKind.ExternalNavigationExpired);
+        }
+        else
+        {
+            NavigationDiagnosticEvent expired = Assert.Single(events, diagnostic =>
+                diagnostic.Kind == NavigationDiagnosticEventKind.ExternalNavigationExpired);
+            Assert.Equal("Expired", expired.Data[NavigationDiagnosticDataKeys.ExternalNavigationReason]);
+        }
     }
 
     [Fact]
@@ -920,17 +943,25 @@ public sealed class MauiExternalNavigationDispatcherTests
     private static ServiceProvider CreateDispatcherProvider(
         RecordingRouterNavigator navigator,
         NavigationDiagnostics? diagnostics = null,
-        MauiExternalNavigationOptions? options = null)
+        MauiExternalNavigationOptions? options = null,
+        TimeProvider? timeProvider = null)
     {
         var services = new ServiceCollection();
         services.AddSingleton(diagnostics ?? new NavigationDiagnostics());
         if (options is not null)
             services.AddSingleton(options);
+        if (timeProvider is not null)
+            services.AddSingleton(timeProvider);
         services.AddSingleton<IRouterNavigator>(navigator);
         services.AddSingleton<MauiExternalNavigationDispatcher>();
         services.AddSingleton<IMauiExternalNavigationDispatcher>(provider =>
             provider.GetRequiredService<MauiExternalNavigationDispatcher>());
         return services.BuildServiceProvider();
+    }
+
+    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
     }
 
     private static MauiExternalNavigationOptions TrustedOptions()
