@@ -93,8 +93,8 @@ public sealed class SwiftUINavigationHost : IDisposable
         }
     }
 
-    // UIKit removes the presenter's view for .fullScreen. Confirm that a presentation in the
-    // hosting controller's containment chain accounts for the missing window before waiting.
+    // Confirm that a presentation in the hosting controller's containment chain accounts
+    // for the missing window before waiting for the host to reattach.
     private static UIView? CoveredView(UIViewController? controller)
     {
         if (controller?.ViewIfLoaded is not { Window: null } view) return null;
@@ -102,7 +102,8 @@ public sealed class SwiftUINavigationHost : IDisposable
         {
             if (ancestor.PresentedViewController is not { } cover ||
                 cover.PresentingViewController != ancestor ||
-                cover.PresentationController?.PresentationStyle != UIModalPresentationStyle.FullScreen)
+                cover.PresentationController?.PresentationStyle is not
+                    (UIModalPresentationStyle.FullScreen or UIModalPresentationStyle.CurrentContext))
                 continue;
             for (var presented = cover; presented is not null; presented = presented.PresentedViewController)
                 if (presented.ViewIfLoaded?.Window is not null)
