@@ -77,6 +77,7 @@ struct SplitGame: View {
                 .accessibilityIdentifier("probe-split-back")
             Button("New split id") { context.command("regroup-split") }
                 .accessibilityIdentifier("probe-regroup-split")
+            DestinationStateCounter()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(title == "game-a" ? Color.orange.opacity(0.2) : Color.teal.opacity(0.2))
