@@ -766,6 +766,34 @@ public sealed class MauiExternalNavigationDispatcherTests
     }
 
     [Fact]
+    public void PendingRequest_ReportsExpiredReasonAtMaximumAge()
+    {
+        var now = new DateTimeOffset(2026, 8, 30, 12, 0, 0, TimeSpan.Zero);
+        var timeProvider = new FixedTimeProvider(now);
+        var diagnostics = new NavigationDiagnostics();
+        var events = new ConcurrentQueue<NavigationDiagnosticEvent>();
+        diagnostics.EventWritten += (_, diagnosticEvent) => events.Enqueue(diagnosticEvent);
+        var options = new MauiExternalNavigationOptions { MaximumRequestAge = TimeSpan.FromMinutes(1) };
+        using ServiceProvider provider = CreateDispatcherProvider(
+            new RecordingRouterNavigator(), diagnostics, options, timeProvider);
+        var dispatcher = provider.GetRequiredService<MauiExternalNavigationDispatcher>();
+        RouterNavigationRequest request = RouterNavigationRequest.FromRoute(
+            new TestRoute("pending-expiry"),
+            NavigationRequestSource.AppLink) with { Timestamp = now };
+
+        Assert.True(dispatcher.TryDispatch(request));
+        Assert.True(dispatcher.HasPendingRequests);
+        Assert.DoesNotContain(events, diagnostic => diagnostic.Kind == NavigationDiagnosticEventKind.ExternalNavigationExpired);
+
+        timeProvider.UtcNow = now + options.MaximumRequestAge;
+
+        Assert.False(dispatcher.HasPendingRequests);
+        NavigationDiagnosticEvent expired = Assert.Single(events, diagnostic =>
+            diagnostic.Kind == NavigationDiagnosticEventKind.ExternalNavigationExpired);
+        Assert.Equal("Expired", expired.Data[NavigationDiagnosticDataKeys.ExternalNavigationReason]);
+    }
+
+    [Fact]
     public async Task StaticSubmitBeforeHostCreation_IsDeliveredAfterRegistration()
     {
         var request = RouterNavigationRequest.FromRoute(new TestRoute("bootstrap"), NavigationRequestSource.AppLink);
@@ -1059,7 +1087,9 @@ public sealed class MauiExternalNavigationDispatcherTests
 
     private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
     {
-        public override DateTimeOffset GetUtcNow() => now;
+        public DateTimeOffset UtcNow { get; set; } = now;
+
+        public override DateTimeOffset GetUtcNow() => UtcNow;
     }
 
     private static MauiExternalNavigationOptions TrustedOptions()
