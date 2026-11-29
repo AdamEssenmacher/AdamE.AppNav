@@ -151,6 +151,10 @@ public class MainActivity : ComponentActivity
             case "deny-next-back":
                 current.Policy.DenyNext();
                 break;
+            case "throw-next-back":
+                current.Policy.ThrowNext();
+                Trace("policy back failure armed");
+                break;
             case "step-policy-back":
                 current.StepPolicyBack();
                 break;
@@ -268,13 +272,12 @@ public class MainActivity : ComponentActivity
                 return;
             }
 
-            bool unhandled = false;
+            var disposition = BackDisposition.Failed;
             try
             {
                 Trace($"policy back requested id={request} history={Router.HistoryCount}");
                 var result = await Router.Navigator.BackAsync(new BackNavigationRequest("main", BackNavigationSource.Host));
                 Trace($"policy back {result.Status} history={Router.HistoryCount}");
-                unhandled = result.Status == BackNavigationStatus.Unhandled;
                 if (result.NavigationResult is { Presented: true })
                 {
                     OnCommit();
@@ -282,6 +285,8 @@ public class MainActivity : ComponentActivity
                     if (stepPolicyBack)
                         await policySteps.WaitAsync();
                 }
+                disposition = result.Status == BackNavigationStatus.Unhandled
+                    ? BackDisposition.Unhandled : BackDisposition.Handled;
             }
             finally
             {
@@ -289,7 +294,7 @@ public class MainActivity : ComponentActivity
                 {
                     try
                     {
-                        complete(new BackCompletion(request, unhandled));
+                        complete(new BackCompletion(request, disposition));
                         Trace($"policy back finished id={request}");
                     }
                     finally
@@ -320,7 +325,9 @@ public class MainActivity : ComponentActivity
     private sealed class DenyNextBackPolicy(Func<CancellationToken, Task> wait) : IBackNavigationPolicy
     {
         private int denyNext;
+        private int throwNext;
 
+        public void ThrowNext() => Interlocked.Exchange(ref throwNext, 1);
         public void DenyNext() => Interlocked.Exchange(ref denyNext, 1);
 
         public async ValueTask<BackNavigationPolicyDecision> EvaluateAsync(
@@ -328,6 +335,8 @@ public class MainActivity : ComponentActivity
         {
             Trace("policy back evaluating");
             await wait(cancellationToken);
+            if (Interlocked.Exchange(ref throwNext, 0) == 1)
+                throw new InvalidOperationException("Probe Back policy failed");
             return Interlocked.Exchange(ref denyNext, 0) == 1
                 ? BackNavigationPolicyDecision.Cancel
                 : BackNavigationPolicyDecision.Continue;
@@ -339,7 +348,7 @@ public class MainActivity : ComponentActivity
     {
         public IOahuState<ShellTarget> Target => shell.Target;
         public IOahuState<string> Status => session.Status;
-        private readonly StateSource<BackCompletion> completedBack = new(new BackCompletion(0, false));
+        private readonly StateSource<BackCompletion> completedBack = new(new BackCompletion(0, BackDisposition.Handled));
         private readonly StateSource<long> rejectedBack = new(0);
 
         public IOahuState<BackCompletion> CompletedBack => completedBack;

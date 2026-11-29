@@ -2,7 +2,7 @@
 // change the C# contract and rebuild (docs/codegen.md). The screen is yours to write, in this package:
 // @Composable fun DemoShellScreen(model: DemoShellModel).
 //
-// Contract hash -2266756650800335004, over its signature:
+// Contract hash -6060409262848391160, over its signature:
 //   oahu/1 contract DemoShell
 //   stream 0 state Target: ShellTarget
 //   stream 1 state Status: string
@@ -17,7 +17,8 @@
 //   type ScreenEntry = record {EntryId: string, Mount: long}
 //   type PresentationTransition = record {Operation: string, SourceEntryId: string, DestinationEntryId: string, SourceKey: string, SourceScreen: string, DestinationScreen: string}
 //   type SplitColumns = record {SplitId: string, SecondaryId: string, SecondaryEntries: list<ScreenEntry>, CompactColumn: string}
-//   type BackCompletion = record {RequestId: long, Unhandled: bool}
+//   type BackCompletion = record {RequestId: long, Disposition: BackDisposition}
+//   type BackDisposition = enum {Handled, Unhandled, Failed}
 //   type NativeObservation = record {Revision: long, Branch: string, Entries: list<string>, ModalId: string, ModalEntries: list<string>, SecondaryEntries: list<string>, CompactColumn: string}
 
 package com.adamessenmacher.appnav.probe
@@ -25,6 +26,7 @@ package com.adamessenmacher.appnav.probe
 import com.adamessenmacher.oahu.abi.Port
 import com.adamessenmacher.oahu.runtime.OahuConnection
 import com.adamessenmacher.oahu.runtime.OahuContractException
+import com.adamessenmacher.oahu.runtime.OahuFormatException
 import com.adamessenmacher.oahu.runtime.OahuPreviewDsl
 import com.adamessenmacher.oahu.runtime.OahuPreviewPort
 import com.adamessenmacher.oahu.runtime.OahuReader
@@ -72,7 +74,14 @@ public data class SplitColumns(
 )
 
 /** `PresenterProbe.Android.BackCompletion`. */
-public data class BackCompletion(public val requestId: Long, public val unhandled: Boolean)
+public data class BackCompletion(public val requestId: Long, public val disposition: BackDisposition)
+
+/** `PresenterProbe.Android.BackDisposition`. Crosses as its position in this declaration. */
+public enum class BackDisposition {
+    Handled,
+    Unhandled,
+    Failed,
+}
 
 /** `AdamE.AppNav.Oahu.Hosting.NativeObservation`. */
 public data class NativeObservation(
@@ -90,7 +99,7 @@ internal object DemoShellContract {
     const val NAME: String = "DemoShell"
 
     /** FNV-1a 64 of DemoShell's signature (above). The .NET host refuses the screen when its own hash differs. */
-    const val HASH: Long = -2266756650800335004L
+    const val HASH: Long = -6060409262848391160L
 
     const val STREAM_TARGET: Int = 0
     const val STREAM_STATUS: Int = 1
@@ -184,11 +193,28 @@ internal object DemoShellCodec {
     }
 
     fun readBackCompletion(r: OahuReader): BackCompletion =
-        BackCompletion(requestId = r.readLong(), unhandled = r.readBool())
+        BackCompletion(requestId = r.readLong(), disposition = DemoShellCodec.readBackDisposition(r))
 
     fun writeBackCompletion(w: OahuWriter, value: BackCompletion) {
         w.writeLong(value.requestId)
-        w.writeBool(value.unhandled)
+        DemoShellCodec.writeBackDisposition(w, value.disposition)
+    }
+
+    fun readBackDisposition(r: OahuReader): BackDisposition = when (val index = r.readCount()) {
+        0 -> BackDisposition.Handled
+        1 -> BackDisposition.Unhandled
+        2 -> BackDisposition.Failed
+        else -> throw OahuFormatException("BackDisposition has no member $index.")
+    }
+
+    fun writeBackDisposition(w: OahuWriter, value: BackDisposition) {
+        w.writeCount(
+            when (value) {
+                BackDisposition.Handled -> 0
+                BackDisposition.Unhandled -> 1
+                BackDisposition.Failed -> 2
+            },
+        )
     }
 
     fun readNativeObservation(r: OahuReader): NativeObservation =
