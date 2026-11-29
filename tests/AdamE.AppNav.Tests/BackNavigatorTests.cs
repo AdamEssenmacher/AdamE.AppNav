@@ -207,6 +207,23 @@ public sealed class BackNavigatorTests
     }
 
     [Fact]
+    public void BackWithoutWindowIdPreservesImplicitActiveWindow()
+    {
+        var state = new NavigationState(new[]
+        {
+            new WindowNode("main", Stack("main-stack", new TestRoute("main"), new TestRoute("main-detail"))),
+            new WindowNode("secondary", Stack("secondary-stack", new TestRoute("secondary")))
+        });
+
+        var plan = new DefaultBackNavigator().CreateBackPlan(state);
+
+        Assert.Null(plan!.TargetState.ActiveWindowId);
+        var mainStack = Assert.IsType<StackNode>(plan.TargetState.FindWindow("main")!.Root);
+        Assert.Single(mainStack.Entries);
+        Assert.Equal("main", ((TestRoute)mainStack.Top!.Route).Value);
+    }
+
+    [Fact]
     public void BackWithExplicitSecondaryWindowPreservesImplicitActiveWindow()
     {
         var state = new NavigationState(new[]
