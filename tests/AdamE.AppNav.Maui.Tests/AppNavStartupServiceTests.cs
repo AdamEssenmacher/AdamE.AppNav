@@ -65,6 +65,67 @@ public sealed class AppNavStartupServiceTests
     }
 
     [Fact]
+    public Task Start_FromBackgroundThread_WaitsForDestroyedWindowToBeCreatedAgain()
+    {
+        return MainThread.InvokeOnMainThreadAsync(async () =>
+        {
+            var diagnostics = new NavigationDiagnostics();
+            var events = new ConcurrentQueue<NavigationDiagnosticEvent>();
+            var startupCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            diagnostics.EventWritten += (_, diagnosticEvent) =>
+            {
+                events.Enqueue(diagnosticEvent);
+                if (diagnosticEvent.Kind == NavigationDiagnosticEventKind.StartupCompleted)
+                {
+                    startupCompleted.TrySetResult();
+                }
+            };
+
+            var navigator = new RecordingRouterNavigator();
+            using var services = new ServiceCollection()
+                .AddSingleton<IRouterNavigator>(navigator)
+                .AddSingleton(diagnostics)
+                .BuildServiceProvider();
+            using var dispatcher = new MauiExternalNavigationDispatcher(services, diagnostics);
+            var window = new Window(new ContentPage());
+            var lifetime = (IWindow)window;
+            var windowAttachment = new RecordingWindowAttachment();
+            window.Destroying += (_, _) => windowAttachment.WaitsForRecreation = true;
+            window.Created += (_, _) => windowAttachment.WaitsForRecreation = false;
+            var startup = new AppNavStartupService(
+                navigator,
+                windowAttachment,
+                dispatcher,
+                new AppNavStartupOptions { AppLinkGracePeriod = TimeSpan.Zero },
+                services,
+                diagnostics);
+
+            lifetime.Created();
+            lifetime.Destroying();
+
+            await Task.Run(async () =>
+            {
+                Assert.False(MainThread.IsMainThread);
+                startup.Start(window, "main");
+
+                // This callback is queued after startup's main-thread dispatch.
+                await MainThread.InvokeOnMainThreadAsync(() =>
+                {
+                    Assert.Equal(0, windowAttachment.AttachCalls);
+                    Assert.DoesNotContain(events, e => e.Kind == NavigationDiagnosticEventKind.StartupStarted);
+                });
+            });
+
+            lifetime.Created();
+            await startupCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.Equal(1, windowAttachment.AttachCalls);
+            Assert.True(Assert.Single(windowAttachment.AttachMainThreadChecks));
+            Assert.DoesNotContain(events, e => e.Kind == NavigationDiagnosticEventKind.StartupFailed);
+        });
+    }
+
+    [Fact]
     public async Task StartAsync_FallbackNavigation_UsesInjectedRouterNavigator()
     {
         var navigator = new RecordingRouterNavigator();

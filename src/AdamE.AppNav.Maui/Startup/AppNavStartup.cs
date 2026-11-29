@@ -127,22 +127,28 @@ internal sealed class AppNavStartupService : IAppNavStartupService
         ArgumentNullException.ThrowIfNull(window);
         ArgumentException.ThrowIfNullOrWhiteSpace(windowId);
 
-        // CreateWindow runs before MAUI installs the new native handler. A reused window may
-        // still reference the previous handler, so wait for its next Created event as well.
-        if (MainThread.IsMainThread &&
-            (_windowAttachment.ObserveWindowAndCheckForRecreation(window) ||
-             (window.Handler is null && _windowAttachment.IsAwaitingReplacement(windowId))))
+        _ = ObserveScheduledStartAsync(windowId, () => MainThread.InvokeOnMainThreadAsync(ScheduleStartAsync));
+
+        Task ScheduleStartAsync()
         {
-            window.Created += OnCreated;
-            return;
+            // CreateWindow runs before MAUI installs the new native handler. A reused window may
+            // still reference the previous handler, so wait for its next Created event as well.
+            if (_windowAttachment.ObserveWindowAndCheckForRecreation(window) ||
+                (window.Handler is null && _windowAttachment.IsAwaitingReplacement(windowId)))
+            {
+                window.Created += OnCreated;
+                return Task.CompletedTask;
+            }
+
+            return RunStartupAsync();
         }
 
-        _ = ObserveScheduledStartAsync(window, windowId);
+        Task RunStartupAsync() => StartAsync(window, windowId).AsTask();
 
         void OnCreated(object? sender, EventArgs args)
         {
             window.Created -= OnCreated;
-            _ = ObserveScheduledStartAsync(window, windowId);
+            _ = ObserveScheduledStartAsync(windowId, RunStartupAsync);
         }
     }
 
@@ -300,11 +306,11 @@ internal sealed class AppNavStartupService : IAppNavStartupService
         }
     }
 
-    private async Task ObserveScheduledStartAsync(Window window, string windowId)
+    private async Task ObserveScheduledStartAsync(string windowId, Func<Task> startAsync)
     {
         try
         {
-            _ = await StartAsync(window, windowId).ConfigureAwait(false);
+            await startAsync().ConfigureAwait(false);
         }
         catch (Exception ex)
         {
