@@ -4034,7 +4034,7 @@ internal sealed class MauiNavigationPresenter :
                 foreach (Page page in pop.KnownPages)
                 {
                     if (pop.RemainingPages.Contains(page, ReferenceEqualityComparer.Instance) ||
-                        snapshot.Pages.Contains(page, ReferenceEqualityComparer.Instance))
+                        _pageSnapshots.ContainsKey(page))
                     {
                         continue;
                     }
