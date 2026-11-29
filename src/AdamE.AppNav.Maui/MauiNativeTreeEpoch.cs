@@ -26,6 +26,8 @@ internal sealed class MauiNativeTreeEpoch
 
     public HashSet<Page> TrackedModalPages { get; } = new(ReferenceEqualityComparer.Instance);
 
+    public HashSet<Page> PendingModalDismissals { get; } = new(ReferenceEqualityComparer.Instance);
+
     public Dictionary<IMauiBranchHost, string> PendingBranchHostSelections { get; } =
         new(ReferenceEqualityComparer.Instance);
 
@@ -34,6 +36,8 @@ internal sealed class MauiNativeTreeEpoch
     public bool BranchHostSelectionDrainQueued { get; set; }
 
     public bool HostBackReconciliationPending { get; set; }
+
+    public bool ModalDismissalReconciliationPending { get; set; }
 
     public AppRoute? PendingHostBackRoute { get; set; }
 
