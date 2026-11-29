@@ -71,7 +71,11 @@ internal sealed class MauiExternalNavigationDispatcher : IMauiExternalNavigation
         {
             if (!_options.TryAccept(request, now, out rejectionReason))
             {
-                WriteRejected(request, rejectionReason);
+                if (rejectionReason == MauiExternalNavigationRejectionReason.Expired)
+                    WriteExpired(request, PendingCount());
+                else
+                    WriteRejected(request, rejectionReason);
+
                 return MauiExternalNavigationBridgeDispatchResult.Ignored;
             }
         }
@@ -707,9 +711,7 @@ internal sealed class MauiExternalNavigationDispatcher : IMauiExternalNavigation
     {
         var data = RequestData(request, PendingCount());
         data[NavigationDiagnosticDataKeys.ExternalNavigationReason] = reason.ToString();
-        var kind = reason == MauiExternalNavigationRejectionReason.Expired
-            ? NavigationDiagnosticEventKind.ExternalNavigationExpired
-            : NavigationDiagnosticEventKind.ExternalNavigationRejected;
+        const NavigationDiagnosticEventKind kind = NavigationDiagnosticEventKind.ExternalNavigationRejected;
         string operationId = OperationId();
         const string message = "An external navigation request was rejected.";
 
@@ -757,7 +759,7 @@ internal sealed class MauiExternalNavigationDispatcher : IMauiExternalNavigation
     private void WriteExpired(RouterNavigationRequest request, int pendingCount)
     {
         var data = RequestData(request, pendingCount);
-        data[NavigationDiagnosticDataKeys.ExternalNavigationReason] = "MaximumRequestAge";
+        data[NavigationDiagnosticDataKeys.ExternalNavigationReason] = nameof(MauiExternalNavigationRejectionReason.Expired);
         _diagnostics.Write(
             NavigationDiagnosticEventKind.ExternalNavigationExpired,
             OperationId(),
