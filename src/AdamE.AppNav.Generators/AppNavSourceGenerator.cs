@@ -8,6 +8,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Operations;
 using Microsoft.CodeAnalysis.Text;
 
 namespace AdamE.AppNav.Generators;
@@ -188,37 +189,33 @@ public sealed class AppNavFluentRegistrationAnalyzer : DiagnosticAnalyzer
     {
         context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
         context.EnableConcurrentExecution();
-        context.RegisterSyntaxNodeAction(AnalyzeInvocation, SyntaxKind.InvocationExpression);
+        context.RegisterOperationAction(AnalyzeInvocation, OperationKind.Invocation);
     }
 
-    private static void AnalyzeInvocation(SyntaxNodeAnalysisContext context)
+    private static void AnalyzeInvocation(OperationAnalysisContext context)
     {
-        if (context.Node is not InvocationExpressionSyntax invocation)
-            return;
-
-        if (context.SemanticModel.GetSymbolInfo(invocation, context.CancellationToken).Symbol is not IMethodSymbol method)
-            return;
-
+        var invocation = (IInvocationOperation)context.Operation;
+        IMethodSymbol method = invocation.TargetMethod;
         if (method.Name != "MapRoute" ||
             method.TypeArguments.Length != 1 ||
             method.ContainingType?.ToDisplayString() != "AdamE.AppNav.Routing.RouteTableBuilder")
             return;
 
-        if (invocation.ArgumentList.Arguments.Count == 0)
+        IArgumentOperation? templateArgument = invocation.Arguments
+            .FirstOrDefault(static argument => argument.Parameter?.Name == "template");
+        if (templateArgument?.Value.ConstantValue is not { HasValue: true, Value: string template })
             return;
 
-        Optional<object?> constant = context.SemanticModel.GetConstantValue(
-            invocation.ArgumentList.Arguments[0].Expression,
-            context.CancellationToken);
-        if (!constant.HasValue || constant.Value is not string template)
-            return;
+        IArgumentOperation? configureArgument = invocation.Arguments
+            .FirstOrDefault(static argument => argument.Parameter?.Name == "configure");
+        bool hasNoConfigureCallback = configureArgument is null ||
+            configureArgument.Value.ConstantValue is { HasValue: true, Value: null };
 
-        var symbols = AppNavSymbols.Create(context.Compilation);
         RouteModelFactory.ValidateFluentRoute(
             method.TypeArguments[0] as INamedTypeSymbol,
             template,
-            invocation.GetLocation(),
-            symbols,
+            hasNoConfigureCallback,
+            invocation.Syntax.GetLocation(),
             context.ReportDiagnostic);
     }
 }
@@ -427,8 +424,8 @@ internal static class RouteModelFactory
     public static void ValidateFluentRoute(
         INamedTypeSymbol? routeType,
         string template,
+        bool hasNoConfigureCallback,
         Location? location,
-        AppNavSymbols symbols,
         Action<Diagnostic> reportDiagnostic)
     {
         if (routeType is null)
@@ -448,13 +445,13 @@ internal static class RouteModelFactory
             return;
         }
 
-        var hasPropertyErrors = false;
+        var hasErrors = false;
         Dictionary<string, IPropertySymbol> properties = GetPublicProperties(
             routeType,
             location,
             reportDiagnostic,
-            ref hasPropertyErrors);
-        if (hasPropertyErrors)
+            ref hasErrors);
+        if (hasErrors)
             return;
 
         foreach (TemplateParameter parameter in parsedTemplate!.Parameters)
@@ -467,11 +464,22 @@ internal static class RouteModelFactory
                     routeType.ToDisplayString(),
                     parameter.Name,
                     parsedTemplate.Value));
+                hasErrors = true;
                 continue;
             }
 
             ReportUnsupportedValueType(routeType, property.Type, parameter.Name, location, reportDiagnostic);
         }
+
+        // A configure callback can add query bindings that change constructor selection.
+        if (hasErrors || !hasNoConfigureCallback)
+            return;
+
+        IMethodSymbol? constructor = SelectConstructor(
+            routeType, parsedTemplate, Array.Empty<QueryBinding>(), location, reportDiagnostic, ref hasErrors);
+        if (constructor is not null)
+            ValidateOptionalPathConstructorParameters(
+                routeType, constructor, parsedTemplate, location, reportDiagnostic, ref hasErrors, IsConventionPathMissingSafe);
     }
 
     private static RouteModel? TryCreate(
@@ -950,8 +958,10 @@ internal static class RouteModelFactory
         ParsedRouteTemplate template,
         Location? location,
         Action<Diagnostic> reportDiagnostic,
-        ref bool hasErrors)
+        ref bool hasErrors,
+        Func<IParameterSymbol, bool>? isMissingSafe = null)
     {
+        isMissingSafe ??= IsMissingSafeParameter;
         Dictionary<string, IParameterSymbol> parameters = constructor.Parameters.ToDictionary(
             static parameter => parameter.Name,
             StringComparer.OrdinalIgnoreCase);
@@ -959,7 +969,7 @@ internal static class RouteModelFactory
         foreach (TemplateParameter pathParameter in template.Parameters)
         {
             if ((!pathParameter.IsOptional && !pathParameter.IsCatchAll) ||
-                IsMissingSafeParameter(parameters[pathParameter.Name]))
+                isMissingSafe(parameters[pathParameter.Name]))
                 continue;
 
             reportDiagnostic(Diagnostic.Create(
@@ -981,6 +991,32 @@ internal static class RouteModelFactory
             return parameter.Type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
 
         return parameter.NullableAnnotation == NullableAnnotation.Annotated;
+    }
+
+    private static bool IsConventionPathMissingSafe(IParameterSymbol parameter)
+    {
+        if (parameter.HasExplicitDefaultValue || parameter.IsOptional || parameter.Type.IsValueType)
+            return IsMissingSafeParameter(parameter);
+
+        // ConventionRouteNullability uses reflection's read state, which these attributes override.
+        var isMaybeNull = false;
+        foreach (AttributeData attribute in parameter.GetAttributes())
+        {
+            if (attribute.AttributeClass?.ContainingNamespace.ToDisplayString() != "System.Diagnostics.CodeAnalysis")
+                continue;
+
+            if (attribute.AttributeClass.Name == "NotNullAttribute")
+                return false;
+
+            if (attribute.AttributeClass.Name is "MaybeNullAttribute" or "MaybeNullWhenAttribute")
+                isMaybeNull = true;
+        }
+
+        // Reflection reads nullability from the declaration of a generic constructor parameter.
+        // Defer to the binder when a type substitution is involved.
+        return isMaybeNull ||
+            parameter.OriginalDefinition.Type is ITypeParameterSymbol ||
+            parameter.NullableAnnotation == NullableAnnotation.Annotated;
     }
 
     private static IReadOnlyList<ConstructorArgument> BindConstructorParameters(
