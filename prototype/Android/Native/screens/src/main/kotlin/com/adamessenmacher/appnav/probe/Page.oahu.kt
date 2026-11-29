@@ -92,3 +92,5 @@ public class PageModel private constructor(
         }
     }
 }
+
+public typealias PageScreenProvider = com.adamessenmacher.oahu.generated.screens.OahuScreen_63621fb5f5845dd4f20505ef9c3a68b653f004ac3e1962eb2d0119f29e261925

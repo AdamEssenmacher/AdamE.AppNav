@@ -7,6 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../AdamE.AppNav.Oahu/AdamE.AppNav.Oahu.csproj" />
-    <PackageReference Include="Oahu" Version="0.1.0-preview.g7a56b3ba" />
+    <PackageReference Include="Oahu" Version="0.1.0-preview.t20261129165929.g55f15909" />
   </ItemGroup>
 </Project>

@@ -6,7 +6,7 @@ let environment = ProcessInfo.processInfo.environment
 let packages = environment["NUGET_PACKAGES"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) } ??
     FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".nuget/packages")
 let runtime = environment["OAHU_RUNTIME_SWIFT"].flatMap { $0.isEmpty ? nil : $0 } ??
-    packages.appendingPathComponent("oahu.ios/0.1.0-preview.g7a56b3ba/swift/OahuRuntime").path
+    packages.appendingPathComponent("oahu.ios/0.1.0-preview.t20261129165929.g55f15909/swift/OahuRuntime").path
 
 // The UIKit and OAHU parts build for iOS only. macOS is listed so `swift test` can run the navigation
 // state machine's tests on the host.

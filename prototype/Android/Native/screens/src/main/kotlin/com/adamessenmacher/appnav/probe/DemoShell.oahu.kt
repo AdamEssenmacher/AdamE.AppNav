@@ -26,73 +26,10 @@ package com.adamessenmacher.appnav.probe
 import com.adamessenmacher.oahu.abi.Port
 import com.adamessenmacher.oahu.runtime.OahuConnection
 import com.adamessenmacher.oahu.runtime.OahuContractException
-import com.adamessenmacher.oahu.runtime.OahuFormatException
 import com.adamessenmacher.oahu.runtime.OahuPreviewDsl
 import com.adamessenmacher.oahu.runtime.OahuPreviewPort
 import com.adamessenmacher.oahu.runtime.OahuReader
-import com.adamessenmacher.oahu.runtime.OahuWriter
 import kotlinx.coroutines.flow.StateFlow
-
-/** `AdamE.AppNav.Oahu.Hosting.ShellTarget`. */
-public data class ShellTarget(
-    public val revision: Long,
-    public val selectedBranch: String,
-    public val isBranchHost: Boolean,
-    public val branches: List<BranchStack>,
-    public val modalId: String,
-    public val modalEntries: List<ScreenEntry>,
-    public val transition: PresentationTransition,
-    public val split: SplitColumns,
-)
-
-/** `AdamE.AppNav.Oahu.Hosting.BranchStack`. */
-public data class BranchStack(
-    public val branch: String,
-    public val title: String,
-    public val entries: List<ScreenEntry>,
-)
-
-/** `AdamE.AppNav.Oahu.Hosting.ScreenEntry`. */
-public data class ScreenEntry(public val entryId: String, public val mount: Long)
-
-/** `AdamE.AppNav.Oahu.Hosting.PresentationTransition`. */
-public data class PresentationTransition(
-    public val operation: String,
-    public val sourceEntryId: String,
-    public val destinationEntryId: String,
-    public val sourceKey: String,
-    public val sourceScreen: String,
-    public val destinationScreen: String,
-)
-
-/** `AdamE.AppNav.Oahu.Hosting.SplitColumns`. */
-public data class SplitColumns(
-    public val splitId: String,
-    public val secondaryId: String,
-    public val secondaryEntries: List<ScreenEntry>,
-    public val compactColumn: String,
-)
-
-/** `PresenterProbe.Android.BackCompletion`. */
-public data class BackCompletion(public val requestId: Long, public val disposition: BackDisposition)
-
-/** `PresenterProbe.Android.BackDisposition`. Crosses as its position in this declaration. */
-public enum class BackDisposition {
-    Handled,
-    Unhandled,
-    Failed,
-}
-
-/** `AdamE.AppNav.Oahu.Hosting.NativeObservation`. */
-public data class NativeObservation(
-    public val revision: Long,
-    public val branch: String,
-    public val entries: List<String>,
-    public val modalId: String,
-    public val modalEntries: List<String>,
-    public val secondaryEntries: List<String>,
-    public val compactColumn: String,
-)
 
 /** DemoShell's name, hash and numbering (docs/format.md, "Numbering"), as this library was built against them. */
 internal object DemoShellContract {
@@ -110,133 +47,6 @@ internal object DemoShellContract {
     const val MEMBER_REPORT: Int = 1
     const val MEMBER_RUN_COMMAND: Int = 2
     const val MEMBER_RECORD_TRACE: Int = 3
-}
-
-/** The codecs of the value types only DemoShell uses (docs/format.md). */
-internal object DemoShellCodec {
-    fun readShellTarget(r: OahuReader): ShellTarget =
-        ShellTarget(
-            revision = r.readLong(),
-            selectedBranch = r.readString(),
-            isBranchHost = r.readBool(),
-            branches = r.readList(DemoShellCodec::readBranchStack),
-            modalId = r.readString(),
-            modalEntries = r.readList(DemoShellCodec::readScreenEntry),
-            transition = DemoShellCodec.readPresentationTransition(r),
-            split = DemoShellCodec.readSplitColumns(r),
-        )
-
-    fun writeShellTarget(w: OahuWriter, value: ShellTarget) {
-        w.writeLong(value.revision)
-        w.writeString(value.selectedBranch)
-        w.writeBool(value.isBranchHost)
-        w.writeList(value.branches, DemoShellCodec::writeBranchStack)
-        w.writeString(value.modalId)
-        w.writeList(value.modalEntries, DemoShellCodec::writeScreenEntry)
-        DemoShellCodec.writePresentationTransition(w, value.transition)
-        DemoShellCodec.writeSplitColumns(w, value.split)
-    }
-
-    fun readBranchStack(r: OahuReader): BranchStack =
-        BranchStack(
-            branch = r.readString(),
-            title = r.readString(),
-            entries = r.readList(DemoShellCodec::readScreenEntry),
-        )
-
-    fun writeBranchStack(w: OahuWriter, value: BranchStack) {
-        w.writeString(value.branch)
-        w.writeString(value.title)
-        w.writeList(value.entries, DemoShellCodec::writeScreenEntry)
-    }
-
-    fun readScreenEntry(r: OahuReader): ScreenEntry =
-        ScreenEntry(entryId = r.readString(), mount = r.readLong())
-
-    fun writeScreenEntry(w: OahuWriter, value: ScreenEntry) {
-        w.writeString(value.entryId)
-        w.writeLong(value.mount)
-    }
-
-    fun readPresentationTransition(r: OahuReader): PresentationTransition =
-        PresentationTransition(
-            operation = r.readString(),
-            sourceEntryId = r.readString(),
-            destinationEntryId = r.readString(),
-            sourceKey = r.readString(),
-            sourceScreen = r.readString(),
-            destinationScreen = r.readString(),
-        )
-
-    fun writePresentationTransition(w: OahuWriter, value: PresentationTransition) {
-        w.writeString(value.operation)
-        w.writeString(value.sourceEntryId)
-        w.writeString(value.destinationEntryId)
-        w.writeString(value.sourceKey)
-        w.writeString(value.sourceScreen)
-        w.writeString(value.destinationScreen)
-    }
-
-    fun readSplitColumns(r: OahuReader): SplitColumns =
-        SplitColumns(
-            splitId = r.readString(),
-            secondaryId = r.readString(),
-            secondaryEntries = r.readList(DemoShellCodec::readScreenEntry),
-            compactColumn = r.readString(),
-        )
-
-    fun writeSplitColumns(w: OahuWriter, value: SplitColumns) {
-        w.writeString(value.splitId)
-        w.writeString(value.secondaryId)
-        w.writeList(value.secondaryEntries, DemoShellCodec::writeScreenEntry)
-        w.writeString(value.compactColumn)
-    }
-
-    fun readBackCompletion(r: OahuReader): BackCompletion =
-        BackCompletion(requestId = r.readLong(), disposition = DemoShellCodec.readBackDisposition(r))
-
-    fun writeBackCompletion(w: OahuWriter, value: BackCompletion) {
-        w.writeLong(value.requestId)
-        DemoShellCodec.writeBackDisposition(w, value.disposition)
-    }
-
-    fun readBackDisposition(r: OahuReader): BackDisposition = when (val index = r.readCount()) {
-        0 -> BackDisposition.Handled
-        1 -> BackDisposition.Unhandled
-        2 -> BackDisposition.Failed
-        else -> throw OahuFormatException("BackDisposition has no member $index.")
-    }
-
-    fun writeBackDisposition(w: OahuWriter, value: BackDisposition) {
-        w.writeCount(
-            when (value) {
-                BackDisposition.Handled -> 0
-                BackDisposition.Unhandled -> 1
-                BackDisposition.Failed -> 2
-            },
-        )
-    }
-
-    fun readNativeObservation(r: OahuReader): NativeObservation =
-        NativeObservation(
-            revision = r.readLong(),
-            branch = r.readString(),
-            entries = r.readList(OahuReader::readString),
-            modalId = r.readString(),
-            modalEntries = r.readList(OahuReader::readString),
-            secondaryEntries = r.readList(OahuReader::readString),
-            compactColumn = r.readString(),
-        )
-
-    fun writeNativeObservation(w: OahuWriter, value: NativeObservation) {
-        w.writeLong(value.revision)
-        w.writeString(value.branch)
-        w.writeList(value.entries, OahuWriter::writeString)
-        w.writeString(value.modalId)
-        w.writeList(value.modalEntries, OahuWriter::writeString)
-        w.writeList(value.secondaryEntries, OahuWriter::writeString)
-        w.writeString(value.compactColumn)
-    }
 }
 
 /**
@@ -258,7 +68,7 @@ public class DemoShellModel private constructor(
 
     /** Sends the Report intent. Observe state and events for its effects. */
     public fun report(input: NativeObservation) {
-        connection.call(DemoShellContract.MEMBER_REPORT, { DemoShellCodec.writeNativeObservation(it, input) })
+        connection.call(DemoShellContract.MEMBER_REPORT, { NativeObservationOahuCodec.writeNativeObservation(it, input) })
     }
 
     /** Sends the RunCommand intent. Observe state and events for its effects. */
@@ -298,7 +108,7 @@ public class DemoShellModel private constructor(
         /** Handles the Report intent. Publish state or events to show its effects. */
         public fun onReport(handler: (NativeObservation) -> Unit) {
             port.onMethod(DemoShellContract.MEMBER_REPORT) {
-                val input = DemoShellCodec.readNativeObservation(it)
+                val input = NativeObservationOahuCodec.readNativeObservation(it)
                 return@onMethod { handler(input) }
             }
         }
@@ -321,7 +131,7 @@ public class DemoShellModel private constructor(
 
         /** Publishes a new `Target`: the screen gets it, and so does a model connected later. */
         public fun setTarget(value: ShellTarget) {
-            port.publish(DemoShellContract.STREAM_TARGET) { DemoShellCodec.writeShellTarget(it, value) }
+            port.publish(DemoShellContract.STREAM_TARGET) { ShellTargetOahuCodec.writeShellTarget(it, value) }
         }
 
         /** Publishes a new `Status`: the screen gets it, and so does a model connected later. */
@@ -331,7 +141,7 @@ public class DemoShellModel private constructor(
 
         /** Publishes a new `CompletedBack`: the screen gets it, and so does a model connected later. */
         public fun setCompletedBack(value: BackCompletion) {
-            port.publish(DemoShellContract.STREAM_COMPLETED_BACK) { DemoShellCodec.writeBackCompletion(it, value) }
+            port.publish(DemoShellContract.STREAM_COMPLETED_BACK) { BackCompletionOahuCodec.writeBackCompletion(it, value) }
         }
 
         /** Publishes a new `RejectedBack`: the screen gets it, and so does a model connected later. */
@@ -351,11 +161,14 @@ public class DemoShellModel private constructor(
         public fun connect(port: Port): DemoShellModel {
             val connection = OahuConnection(port)
             try {
-                val target = connection.subscribeState(DemoShellContract.STREAM_TARGET, DemoShellCodec::readShellTarget)
+                val target = connection.subscribeState(
+                    DemoShellContract.STREAM_TARGET,
+                    ShellTargetOahuCodec::readShellTarget,
+                )
                 val status = connection.subscribeState(DemoShellContract.STREAM_STATUS, OahuReader::readString)
                 val completedBack = connection.subscribeState(
                     DemoShellContract.STREAM_COMPLETED_BACK,
-                    DemoShellCodec::readBackCompletion,
+                    BackCompletionOahuCodec::readBackCompletion,
                 )
                 val rejectedBack = connection.subscribeState(
                     DemoShellContract.STREAM_REJECTED_BACK,
@@ -380,9 +193,9 @@ public class DemoShellModel private constructor(
             configure: Preview.() -> Unit = {},
         ): DemoShellModel {
             val port = OahuPreviewPort(DemoShellContract.NAME, DemoShellContract.HASH)
-            port.setState(DemoShellContract.STREAM_TARGET) { DemoShellCodec.writeShellTarget(it, target) }
+            port.setState(DemoShellContract.STREAM_TARGET) { ShellTargetOahuCodec.writeShellTarget(it, target) }
             port.setState(DemoShellContract.STREAM_STATUS) { it.writeString(status) }
-            port.setState(DemoShellContract.STREAM_COMPLETED_BACK) { DemoShellCodec.writeBackCompletion(it, completedBack) }
+            port.setState(DemoShellContract.STREAM_COMPLETED_BACK) { BackCompletionOahuCodec.writeBackCompletion(it, completedBack) }
             port.setState(DemoShellContract.STREAM_REJECTED_BACK) { it.writeLong(rejectedBack) }
             val preview = Preview(port)
             preview.configure()
@@ -390,3 +203,5 @@ public class DemoShellModel private constructor(
         }
     }
 }
+
+public typealias DemoShellScreenProvider = com.adamessenmacher.oahu.generated.screens.OahuScreen_44687ba6ff6adf56ca142ab97f6447ba77f387f72b2d0769194b79260c430138

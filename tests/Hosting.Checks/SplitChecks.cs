@@ -2,6 +2,7 @@ using AdamE.AppNav.Leases;
 using AdamE.AppNav.Oahu;
 using AdamE.AppNav.Oahu.Hosting;
 using AppNav.SwiftUI.Prototype;
+using Oahu;
 using Oahu.Testing;
 
 // The wire carries a split's secondary column, mounts its entries, and releases them once a native Back closes it.
@@ -75,7 +76,7 @@ internal static class SplitChecks
             // A screen that does not map the split wire reports a split reading without its columns. The shell
             // names the gap instead of letting the presentation stall.
             using (loop.NativeCall())
-                shell.Report(new(closed.Revision, closed.SelectedBranch, ["home"], "", [], [], ""));
+                _ = shell.Report(new(closed.Revision, closed.SelectedBranch, ["home"], "", [], [], ""));
             await WaitUntilAsync(() => reported.Count == 1, () => "A split reading without its columns was not reported");
             Check(reported[0] is InvalidOperationException missing && missing.Message.Contains("split 'games'", StringComparison.Ordinal) &&
                 missing.Message.Contains("CompactColumn", StringComparison.Ordinal) && router.HistoryCount == history,
@@ -107,8 +108,8 @@ internal static class SplitChecks
         Console.WriteLine("PASS a split's secondary column is mounted, replaced, observed and released after a native close");
     }
 
-    private static void Report(OahuTestLoop loop, NavigationShellViewModel shell, ShellTarget target, string[] primary,
-        string[] secondary, string compact)
+    private static void Report(OahuTestLoop loop, NavigationShellViewModel shell, ShellTarget target, OahuList<string> primary,
+        OahuList<string> secondary, string compact)
     {
         using (loop.NativeCall())
             _ = shell.Report(new(target.Revision, target.SelectedBranch, primary, "", [], secondary, compact));

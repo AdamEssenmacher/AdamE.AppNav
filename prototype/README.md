@@ -2,7 +2,7 @@
 
 The shared presenter maps AppNav plans onto one window with a primary stack or retained branches and an optional modal stack. It waits for a matching native observation before acknowledging a transaction. Native pops, branch selections and modal dismissals reconcile against the observed base. The hosting layer attaches route-entry leases to OAHU mounts. It keeps outgoing mounts alive until AppNav commits its state and history, and reuses those mounts if the presentation rolls back. If owner cleanup throws, the host reports it and retains the lease attachment for a later cleanup attempt.
 
-Build from this directory to select the .NET 11 SDK used by OAHU hosting. The repository root continues to select .NET 10 for the existing solution. AppNav core builds from this checkout. Set `OAHU_FEED` to a NuGet source containing OAHU preview `0.1.0-preview.g7a56b3ba`. Public dependencies come from NuGet.org.
+Build from this directory to select the .NET 11 SDK used by OAHU hosting. The repository root continues to select .NET 10 for the existing solution. AppNav core builds from this checkout. Set `OAHU_FEED` to a NuGet source containing OAHU preview `0.1.0-preview.t20261129165929.g55f15909`. Public dependencies come from NuGet.org.
 
 ```sh
 cd prototype

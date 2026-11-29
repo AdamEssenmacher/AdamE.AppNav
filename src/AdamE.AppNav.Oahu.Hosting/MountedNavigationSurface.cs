@@ -226,11 +226,11 @@ internal sealed class MountedNavigationSurface(RouteEntryLeaseRegistry leases, O
         var context = value.Transition;
         return new(value.Revision, value.Branch, value.IsBranchHost,
             value.Branches.Select(branch => new BranchStack(
-                branch.Key, value.BranchTitles[branch.Key], branch.Value.Select(Entry).ToArray())).ToArray(),
-            value.ModalId ?? "", value.ModalEntries.Select(Entry).ToArray(),
+                branch.Key, value.BranchTitles[branch.Key], branch.Value.Select(Entry).ToOahuList())).ToOahuList(),
+            value.ModalId ?? "", value.ModalEntries.Select(Entry).ToOahuList(),
             new(context.Operation, context.SourceEntryId, context.DestinationEntryId, context.SourceKey,
                 context.SourceScreen, context.DestinationScreen),
-            new(value.SplitId ?? "", value.SecondaryId ?? "", value.SecondaryEntries.Select(Entry).ToArray(),
+            new(value.SplitId ?? "", value.SecondaryId ?? "", value.SecondaryEntries.Select(Entry).ToOahuList(),
                 value.SplitId is null ? "" : CompactColumnName(value.CompactColumn)));
     }
 }
