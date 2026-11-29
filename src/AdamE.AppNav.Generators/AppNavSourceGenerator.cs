@@ -1929,10 +1929,7 @@ internal static class AppNavSourceEmitter
         for (var i = 0; i < route.ConstructorArguments.Count; i++)
         {
             ConstructorArgument argument = route.ConstructorArguments[i];
-            ITypeSymbol type = argument.Parameter.Type;
-            // The generated file enables nullable annotations, but oblivious parameters can accept null.
-            if (type.IsReferenceType && argument.Parameter.NullableAnnotation == NullableAnnotation.None)
-                type = type.WithNullableAnnotation(NullableAnnotation.Annotated);
+            ITypeSymbol type = SymbolFacts.GetConstructorParameterType(argument.Parameter);
 
             // A dynamic argument would defer constructor overload resolution to runtime.
             string parameterType = type.TypeKind == TypeKind.Dynamic

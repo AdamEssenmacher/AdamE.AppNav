@@ -105,10 +105,20 @@ internal static class SymbolFacts
         return type.ToDisplayString(FullyQualifiedNullableTypeFormat);
     }
 
-    public static string CastConstructorArgument(ITypeSymbol parameterType, string expression)
+    public static ITypeSymbol GetConstructorParameterType(IParameterSymbol parameter)
+    {
+        // Generated files enable nullable annotations. Oblivious parameters can accept null.
+        ITypeSymbol type = parameter.Type;
+        return type.IsReferenceType && parameter.NullableAnnotation == NullableAnnotation.None
+            ? type.WithNullableAnnotation(NullableAnnotation.Annotated)
+            : type;
+    }
+
+    public static string CastConstructorArgument(IParameterSymbol parameter, string expression)
     {
         // A dynamic argument would defer overload resolution to runtime.
-        string typeName = parameterType.TypeKind == TypeKind.Dynamic ? "object?" : TypeNameWithNullability(parameterType);
+        ITypeSymbol type = GetConstructorParameterType(parameter);
+        string typeName = type.TypeKind == TypeKind.Dynamic ? "object?" : TypeNameWithNullability(type);
         return "(" + typeName + ")(" + expression + ")";
     }
 

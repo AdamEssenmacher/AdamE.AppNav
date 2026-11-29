@@ -517,7 +517,7 @@ internal static class MauiPageSourceEmitter
         {
             string expression = EmitConstructorArgument(page, parameter);
             return bindSelectedOverload
-                ? SymbolFacts.CastConstructorArgument(parameter.Type, expression)
+                ? SymbolFacts.CastConstructorArgument(parameter, expression)
                 : expression;
         }));
 
@@ -542,7 +542,7 @@ internal static class MauiPageSourceEmitter
 
     private static string EmitOptionalArgument(IParameterSymbol parameter)
     {
-        ITypeSymbol type = parameter.Type;
+        ITypeSymbol type = SymbolFacts.GetConstructorParameterType(parameter);
         bool isDynamic = type.TypeKind == TypeKind.Dynamic;
         string lookupType = isDynamic ? "object" : SymbolFacts.TypeName(type);
         string fallback = parameter.HasExplicitDefaultValue

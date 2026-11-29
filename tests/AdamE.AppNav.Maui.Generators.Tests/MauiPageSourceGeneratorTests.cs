@@ -154,6 +154,31 @@ public sealed class MauiPageSourceGeneratorTests
     }
 
     [Theory]
+    [InlineData("")]
+    [InlineData("public TestPage(TestRoute route) { }")]
+    public void NullableObliviousOptionalServiceCompilesWithoutWarnings(string otherConstructor)
+    {
+        string declaration = $$"""
+            #nullable disable
+            [MauiRoutePage(typeof(TestRoute))]
+            public sealed class TestPage : ContentPage
+            {
+                [ActivatorUtilitiesConstructor]
+                public TestPage(AppRoute route, string title = null) { }
+
+                {{otherConstructor}}
+            }
+            """;
+
+        GeneratorResult result = RunGenerators(PageSource(declaration));
+
+        Assert.Empty(Errors(result));
+        Assert.Single(result.HintNames);
+        Assert.Empty(result.Compilation.GetDiagnostics()
+            .Where(static diagnostic => diagnostic.Severity is DiagnosticSeverity.Warning or DiagnosticSeverity.Error));
+    }
+
+    [Theory]
     [InlineData("", "", "", true)]
     [InlineData("", "", "[SetsRequiredMembers]", true)]
     [InlineData("", "[SetsRequiredMembers]", "", false)]
