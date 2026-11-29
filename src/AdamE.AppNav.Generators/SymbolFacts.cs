@@ -83,7 +83,7 @@ internal static class SymbolFacts
         return type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
     }
 
-    public static string FormatterTypeName(ITypeSymbol type)
+    public static string TypeNameWithNullability(ITypeSymbol type)
     {
         return type.ToDisplayString(FullyQualifiedNullableTypeFormat);
     }

@@ -18,6 +18,118 @@ public static class ReferencedMetadataKeys
 
 public sealed class AppNavSourceGeneratorTests
 {
+    [Theory]
+    [InlineData("object? x = null", "Uri? y")]
+    [InlineData("short x = 1", "int y")]
+    [InlineData("object? x = null", "Uri? x")]
+    [InlineData("dynamic? x = null", "Uri? x")]
+    public void GeneratedRouteUsesSameConstructorAsFluentForDefaults(string selected, string rejected)
+    {
+        string source = $$"""
+            using System;
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            namespace Commerce.Sample;
+
+            [AppNavRoute("/r/{id}")]
+            public sealed record R : AppRoute
+            {
+                public R(int id, {{selected}}) { Id = id; Picked = "selected"; }
+                public R(int id, {{rejected}}) { Id = id; Picked = "rejected"; }
+                public int Id { get; }
+                public string Picked { get; }
+            }
+
+            public static class Fluent
+            {
+                public static RouteTable Create() => RouteTable.Create(routes => routes.MapRoute<R>("/r/{id}"));
+            }
+            """;
+
+        AssertGeneratedAndFluentUseSelectedConstructor(RunGenerator(source), "/r/5");
+    }
+
+    [Fact]
+    public void GeneratedRouteUsesSameConstructorAsFluentForCollectionQuery()
+    {
+        const string source = """
+            using System;
+            using System.Collections.Generic;
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            namespace Commerce.Sample;
+
+            [AppNavRoute("/r/{id}")]
+            [AppNavQuery(nameof(Tags))]
+            public sealed record R : AppRoute
+            {
+                public R(int id, IReadOnlyList<string>? tags = null) { Id = id; Tags = tags; Picked = "selected"; }
+                public R(int id, string[]? other) { Id = id; Tags = other; Picked = "rejected"; }
+                public int Id { get; }
+                public IReadOnlyList<string>? Tags { get; }
+                public string Picked { get; }
+            }
+
+            public static class Fluent
+            {
+                public static RouteTable Create() => RouteTable.Create(routes =>
+                    routes.MapRoute<R>("/r/{id}", route => route.Query(value => value.Tags)));
+            }
+            """;
+
+        AssertGeneratedAndFluentUseSelectedConstructor(RunGenerator(source), "/r/5?tags=blue&tags=green");
+    }
+
+    [Fact]
+    public void GeneratedRouteDoesNotWarnForObliviousConstructorArguments()
+    {
+        const string source = """
+            #nullable disable
+            using System;
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            namespace Commerce.Sample;
+
+            [AppNavRoute("/r/{id}")]
+            [AppNavQuery(nameof(Tag))]
+            public sealed record R(int Id, string Tag = null, Uri Other = null, dynamic Value = null) : AppRoute;
+            """;
+
+        GeneratorResult result = RunGenerator(source);
+        Assert.Empty(result.Compilation.GetDiagnostics().Where(static diagnostic =>
+            diagnostic.Severity is DiagnosticSeverity.Warning or DiagnosticSeverity.Error &&
+            diagnostic.Location.SourceTree?.FilePath.EndsWith("AppNavRoutes.g.cs", StringComparison.Ordinal) == true));
+        _ = Emit(result.Compilation);
+    }
+
+    [Fact]
+    public void RejectedOverloadsDoNotMakeGeneratedConstructorCallAmbiguous()
+    {
+        const string source = """
+            using System;
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            namespace Commerce.Sample;
+
+            [AppNavRoute("/r/{id}")]
+            public sealed record R : AppRoute
+            {
+                public R(int id, object? x = null) { Id = id; }
+                public R(int id, Uri? x) { Id = id; }
+                public R(int id, string? x) { Id = id; }
+                public int Id { get; }
+            }
+            """;
+
+        GeneratorResult result = RunGenerator(source);
+        Assert.Empty(result.GeneratorDiagnostics.Where(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+        _ = Emit(result.Compilation);
+    }
+
     [Fact]
     public void GeneratedRouteTableMatchesAndFormatsAttributedConventionRoute()
     {
@@ -1488,6 +1600,26 @@ public sealed class AppNavSourceGeneratorTests
         Assert.DoesNotContain(diagnostics, static diagnostic => diagnostic.Id == "APPNAV001");
     }
 
+    private static void AssertGeneratedAndFluentUseSelectedConstructor(
+        GeneratorResult result,
+        string relativeUri)
+    {
+        Assembly assembly = Emit(result.Compilation);
+        var generated = Assert.IsType<RouteTable>(assembly.GetRequiredType("Commerce.Sample.AppNavGenerated")
+            .GetMethod("CreateRouteTable", Type.EmptyTypes)!.Invoke(null, null));
+        var fluent = Assert.IsType<RouteTable>(assembly.GetRequiredType("Commerce.Sample.Fluent")
+            .GetMethod("Create")!.Invoke(null, null));
+        var uri = new Uri(relativeUri, UriKind.Relative);
+        PropertyInfo picked = assembly.GetRequiredType("Commerce.Sample.R").GetProperty("Picked")!;
+
+        foreach (RouteTable table in new[] { generated, fluent })
+        {
+            RouteMatchResult match = table.Match(uri);
+            Assert.True(match.IsSuccess);
+            Assert.Equal("selected", picked.GetValue(match.Route));
+        }
+    }
+
     private static GeneratorResult RunGenerator(
         string source,
         IReadOnlyList<MetadataReference>? additionalReferences = null)
@@ -1593,6 +1725,7 @@ public sealed class AppNavSourceGeneratorTests
         [
             MetadataReference.CreateFromFile(typeof(AppRoute).Assembly.Location),
             MetadataReference.CreateFromFile(typeof(RouteTable).Assembly.Location),
+            MetadataReference.CreateFromFile(typeof(System.Linq.Expressions.Expression).Assembly.Location),
         ];
 
         return explicitReferences
