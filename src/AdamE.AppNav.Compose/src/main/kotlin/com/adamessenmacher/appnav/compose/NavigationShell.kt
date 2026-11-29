@@ -34,6 +34,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -491,7 +492,7 @@ private data class StackRender(
 private class LayoutLatch(var twoPanes: Boolean)
 
 private class SceneRenderHistory {
-    var shownRevision: Long? = null
+    var shownStack: StackRender? = null
     var settledStack: StackRender? = null
     var isStillSettled: () -> Boolean = { false }
 }
@@ -509,25 +510,33 @@ private fun MountedStack(
     rootsHaveNoUp: Boolean = false,
     onSettled: (StackRender) -> Unit,
 ) {
-    var lastReset by rememberSaveable { mutableLongStateOf(0) }
+    val entryStates = rememberSaveableStateHolder()
     val history = remember { SceneRenderHistory() }
-    val newRevision = history.shownRevision?.let { it != stack.revision } == true
-    val resetScene = newRevision && presentation.resetsOrigins &&
+    var sceneDisposed by remember { mutableStateOf(false) }
+    val previous = history.shownStack
+    val resetScene = !sceneDisposed && previous != null && previous.revision != stack.revision &&
+        presentation.resetsOrigins &&
         (history.settledStack?.copy(revision = stack.revision) != stack || !history.isStillSettled())
-    val epoch = if (resetScene) stack.revision else lastReset
-    SideEffect {
-        history.shownRevision = stack.revision
-        lastReset = epoch
+    if (resetScene) {
+        // Let the outgoing providers save their active state before the new scene reads it.
+        // Replacing both scenes in one composition would look up state before disposal.
+        SideEffect { sceneDisposed = true }
+        return
     }
-    // Rebuild a changed maintenance scene without using obsolete animation metadata. Each reset
-    // owns a distinct NavEntry saveable holder while the old and new compositions exchange places.
-    key(epoch) {
-        StackScene(stack, presentation, animations, origins, allowBackPreview, onBack, unavailableContent,
-            twoPanes, rootsHaveNoUp) { seen, isStillSettled ->
-            history.settledStack = seen
-            history.isStillSettled = isStillSettled
-            onSettled(seen)
+    SideEffect {
+        if (sceneDisposed && previous != null) {
+            // A scene reset bypasses Nav3's normal pop cleanup for entries from the old stack.
+            val retained = stack.entries.mapTo(mutableSetOf(), MountedEntry::entryId)
+            previous.entries.map(MountedEntry::entryId).filterNot(retained::contains).forEach(entryStates::removeState)
         }
+        history.shownStack = stack
+        sceneDisposed = false
+    }
+    StackScene(stack, presentation, animations, origins, allowBackPreview, onBack, unavailableContent,
+        twoPanes, rootsHaveNoUp, entryStates) { seen, isStillSettled ->
+        history.settledStack = seen
+        history.isStillSettled = isStillSettled
+        onSettled(seen)
     }
 }
 
@@ -542,6 +551,7 @@ private fun StackScene(
     unavailableContent: @Composable (MountedEntry) -> Unit,
     twoPanes: Boolean,
     rootsHaveNoUp: Boolean,
+    entryStates: SaveableStateHolder,
     onSettled: (StackRender, () -> Boolean) -> Unit,
 ) {
     val currentStack by rememberUpdatedState(stack)
@@ -612,7 +622,7 @@ private fun StackScene(
         }
         val entries = rememberDecoratedNavEntries(
             entries = undecorated,
-            entryDecorators = listOf(rememberSaveableStateHolderNavEntryDecorator()),
+            entryDecorators = listOf(rememberSaveableStateHolderNavEntryDecorator(entryStates)),
         )
         val compactColumn = stack.compactColumn
         val strategies = remember(compactColumn, twoPanes) {
