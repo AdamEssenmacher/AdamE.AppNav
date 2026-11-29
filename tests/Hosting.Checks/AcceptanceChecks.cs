@@ -10,6 +10,7 @@ internal static class AcceptanceChecks
     {
         CheckAcknowledgementTimeoutRange();
         await RetirementAfterPublicationAsync(loop, dispatch);
+        await SyncTeardownRetriesOwnerCleanupAsync(loop, dispatch);
         await UncertifiedCloseAsync(loop, dispatch, startSynchronously: false);
         await UncertifiedCloseAsync(loop, dispatch, startSynchronously: true);
     }
@@ -94,6 +95,46 @@ internal static class AcceptanceChecks
             presenter.Detach(epoch);
             await shell.DisposeAsync();
         }
+    }
+
+    private static async Task SyncTeardownRetriesOwnerCleanupAsync(OahuTestLoop loop, Func<Action, Task> dispatch)
+    {
+        var leases = new RouteEntryLeaseRegistry(new LeaseHost(dispatch));
+        using var presenter = new OahuNavigationPresenter();
+        var router = new ProbeRouter(presenter, leases);
+        var reported = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ownerFailure = new ApplicationException("Owner cleanup failed on its first attempt.");
+        RouteEntryLease? rootLease = null;
+        var ownerCleanupAttempts = 0;
+        NavigationShellViewModel? shell = null;
+        shell = new NavigationShellViewModel(leases, (entry, lease, _) =>
+        {
+            var mount = loop.Mount<INavigationShellViewModel>(shell!);
+            if (entry.Id != "home")
+                return new(mount);
+
+            rootLease = lease;
+            return new(mount, () =>
+            {
+                if (++ownerCleanupAttempts == 1)
+                    throw ownerFailure;
+            });
+        }, dispatch, _ => Task.CompletedTask, error => reported.TrySetResult(error));
+        long epoch = 0;
+        var surface = new Witness(shell, target => Report(presenter, epoch, target));
+        epoch = presenter.Attach(surface);
+        await router.StartAsync();
+        await surface.WaitForSettlementAsync("initial");
+
+        presenter.Detach(epoch);
+        shell.Dispose();
+        var failure = await reported.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (failure is not AggregateException aggregate || !aggregate.InnerExceptions.SequenceEqual([ownerFailure]))
+            throw new InvalidOperationException("Synchronous disposal must report the first owner cleanup failure.");
+
+        await router.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        if (ownerCleanupAttempts != 2 || rootLease is null || !rootLease.Released.IsCompletedSuccessfully)
+            throw new InvalidOperationException("Synchronous disposal must retry failed owner cleanup and release the lease.");
     }
 
     private static async Task UncertifiedCloseAsync(OahuTestLoop loop, Func<Action, Task> dispatch, bool startSynchronously)
