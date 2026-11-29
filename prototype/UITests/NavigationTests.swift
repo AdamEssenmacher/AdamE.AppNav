@@ -41,6 +41,9 @@ final class NavigationTests: XCTestCase {
         if name.contains("testHostPresentationUIKitCurrentContext") {
             app.launchArguments.append("--probe-uikit-current-context")
         }
+        if name.contains("testHostPresentationUIKitCustom") {
+            app.launchArguments.append("--probe-uikit-custom")
+        }
         if name.contains("testCenterOverlay") {
             app.launchArguments.append("--probe-center-overlay")
         }
@@ -96,6 +99,10 @@ final class NavigationTests: XCTestCase {
     }
 
     func testHostPresentationUIKitCurrentContextDefersDeepLinkUntilDismissal() {
+        verifyUIKitCoverDefersDeepLinkUntilDismissal()
+    }
+
+    func testHostPresentationUIKitCustomCoverDefersDeepLinkUntilDismissal() {
         verifyUIKitCoverDefersDeepLinkUntilDismissal()
     }
 
