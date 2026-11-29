@@ -11,6 +11,8 @@ ANDROID_RENDERER = Path("src/AdamE.AppNav.Compose/AdamE.AppNav.Compose.csproj")
 IOS_HOST = Path("prototype/Host/Host.csproj")
 WORKFLOW = Path(".github/workflows/release-confidence.yml")
 RUNTIME_JOB = "swiftui-ios16-build"
+# GitHub matches repository names case-insensitively.
+OAHU_REPOSITORY = r"""(?mi)^ {10}repository:[ \t]*["']?AdamEssenmacher/AdamE\.Oahu["']?[ \t]*(?:#.*)?$"""
 HOSTING = Path("src/AdamE.AppNav.Oahu.Hosting/AdamE.AppNav.Oahu.Hosting.csproj")
 HOSTING_CHECKS = Path("tests/Hosting.Checks/Hosting.Checks.csproj")
 MANIFESTS = (
@@ -71,8 +73,10 @@ def resolve_checkout_ref(workflow, job, ref):
         values = re.findall(rf"(?m)^ {{2}}{name}:[ \t]*(.*)$", env[1]) if env else []
         if len(values) != 1:
             raise ValueError(f"{expected}; {name} is not defined once in the workflow-level env block")
-        # A job, step, or GITHUB_ENV definition would shadow the value read here.
-        if len(re.findall(rf"(?m)^\s*{name}\s*:", workflow)) != 1 or re.search(rf"\b{name}=", workflow):
+        # A job, step, or GITHUB_ENV definition would shadow the value read here, in any YAML or shell
+        # spelling, so the only mentions allowed outside comments are the definition and plain reads.
+        code = re.sub(r"(?m)(?:^|(?<=\s))#.*$", "", workflow)
+        if len(re.findall(rf"(?i)(?<![\w.$])(?<!\$\{{){name}(?!\w)", code)) != 1:
             raise ValueError(f"{expected}; {name} must only be defined in the workflow-level env block")
         value = values[0].strip()
     if not re.fullmatch(r"[0-9a-fA-F]{40}", value):
@@ -88,6 +92,7 @@ def read_checkout_shas():
         raise ValueError(f"{WORKFLOW}: expected one {RUNTIME_JOB} job")
 
     shas = {}
+    found = 0
     # Report the runtime job first; the other checkouts are compared with it.
     for job, body in sorted(zip(jobs[1::2], jobs[2::2]), key=lambda item: item[0] != RUNTIME_JOB):
         oahu_inputs = []
@@ -95,13 +100,17 @@ def read_checkout_shas():
             if not re.search(r"(?m)^(?: {8})?uses: actions/checkout@\S+", step):
                 continue
             inputs = re.search(r"(?m)^ {8}with:[ \t]*\n((?: {10}[^\n]*\n?)*)", step)
-            if inputs and re.search(r"(?m)^ {10}repository: AdamEssenmacher/AdamE\.Oahu[ \t]*$", inputs[1]):
+            if inputs and re.search(OAHU_REPOSITORY, inputs[1]):
                 oahu_inputs.append(inputs[1])
+        found += len(oahu_inputs)
         if len(oahu_inputs) > 1 or (job == RUNTIME_JOB and not oahu_inputs):
             raise ValueError(f"{WORKFLOW}: expected one AdamEssenmacher/AdamE.Oahu checkout in {job}")
         if oahu_inputs:
             refs = re.findall(r"(?m)^ {10}ref:[ \t]*(.*)$", oahu_inputs[0])
             shas[job] = resolve_checkout_ref(workflow, job, refs)
+    # A checkout this reader cannot place in a job would escape the comparison.
+    if found != len(re.findall(r"(?mi)^[^#\n]*\brepository:.*\badame\.oahu(?![\w.-])", workflow)):
+        raise ValueError(f"{WORKFLOW}: expected every AdamEssenmacher/AdamE.Oahu checkout to be a block-style job step")
     return shas
 
 
