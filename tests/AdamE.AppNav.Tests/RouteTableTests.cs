@@ -414,6 +414,30 @@ public sealed class RouteTableTests
     }
 
     [Fact]
+    public void MatchReturnsInvalidValueWhenConventionConstructorRejectsInput()
+    {
+        var table = RouteTable.Create(routes => routes.MapRoute<ValidatedNameRoute>("/names/{name}"));
+
+        var result = table.Match(new Uri("/names/invalid", UriKind.Relative));
+
+        Assert.False(result.IsSuccess);
+        var diagnostic = Assert.Single(result.Diagnostics);
+        Assert.Equal("route.value.invalid", diagnostic.Code);
+        Assert.Equal("The route name is invalid.", diagnostic.Message);
+        Assert.Equal("/names/{name}", diagnostic.Data["template"]);
+        Assert.Equal(typeof(ValidatedNameRoute).FullName, diagnostic.Data["routeType"]);
+    }
+
+    [Fact]
+    public void MatchPropagatesUnexpectedConventionConstructorException()
+    {
+        var table = RouteTable.Create(routes => routes.MapRoute<ValidatedNameRoute>("/names/{name}"));
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            table.Match(new Uri("/names/fault", UriKind.Relative)));
+    }
+
+    [Fact]
     public void ConventionRouteMapsMultiPathRecordRoute()
     {
         var table = RouteTable.Create(routes => routes.MapRoute<ConventionProductRoute>(
@@ -1629,6 +1653,21 @@ public sealed class RouteTableTests
     private record BasePolymorphicRoute : AppRoute;
 
     private sealed record DerivedPolymorphicRoute : BasePolymorphicRoute;
+
+    private sealed record ValidatedNameRoute : AppRoute
+    {
+        public ValidatedNameRoute(string name)
+        {
+            Name = name switch
+            {
+                "invalid" => throw new FormatException("The route name is invalid."),
+                "fault" => throw new ArgumentOutOfRangeException(nameof(name)),
+                _ => name
+            };
+        }
+
+        public string Name { get; }
+    }
 
     private sealed record ConventionProductRoute(string StoreId, int ProductId, string? Variant = null) : AppRoute;
 
