@@ -105,6 +105,23 @@ public sealed class DeferredNavigationRequestSerializerTests
     }
 
     [Fact]
+    public void CreateSnapshot_RejectsUriWithAnEncodedSlashInACatchAll()
+    {
+        var routes = RouteTable.Create(builder => builder.Map(
+            "/files/{*path}",
+            match => new FilesRoute(match.Path("path")),
+            format => format.PathParam("path", route => route.Path)));
+        var serializer = new DeferredNavigationRequestSerializer(
+            routes, new DeferredNavigationRequestPersistenceOptions { BaseUri = BaseUri });
+        var request = RouterNavigationRequest.FromUri(
+            new Uri(BaseUri, "/files/a%2Fb/c"), NavigationRequestSource.AppLink);
+
+        var exception = Assert.Throws<InvalidOperationException>(() => serializer.CreateSnapshot([request]));
+
+        Assert.Contains("does not match a registered route", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void CreateSnapshot_RejectsRouteWithAnOptionalPathHole()
     {
         var routes = RouteTable.Create(builder => builder.MapRoute<OptionalReportRoute>(
@@ -486,6 +503,8 @@ public sealed class DeferredNavigationRequestSerializerTests
     }
 
     private sealed record FlagsRoute(CompositeFlags Value) : AppRoute;
+
+    private sealed record FilesRoute(string Path) : AppRoute;
 
     private sealed record OptionalReportRoute(string? Year, string? Month) : AppRoute;
 }

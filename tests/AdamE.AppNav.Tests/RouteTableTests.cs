@@ -221,11 +221,13 @@ public sealed class RouteTableTests
         Assert.Equal("/stores/northwind/catalog/widgets", table.Format(new CatalogCategoryRoute("northwind", "widgets")));
     }
 
-    [Fact]
-    public void ConstrainedOptionalPathParamsCanBeOmittedOrPresent()
+    [Theory]
+    [InlineData("/products/{productId:int?}")]
+    [InlineData("/products/{productId?:int}")]
+    public void ConstrainedOptionalPathParamsCanBeOmittedOrPresent(string template)
     {
         var table = RouteTable.Create(routes => routes.Map(
-            "/products/{productId:int?}",
+            template,
             match => new OptionalProductRoute(match.PathOptional<int>("productId")),
             format => format.PathParam("productId", route => route.ProductId)));
 
@@ -423,10 +425,56 @@ public sealed class RouteTableTests
             match => new DocsRoute(match.Path("path")),
             format => format.PathParam("path", route => route.Path)));
 
+        Assert.Equal(new DocsRoute(""), table.Match(new Uri("/docs", UriKind.Relative)).Route);
         var result = table.Match(new Uri("/docs/guides/install", UriKind.Relative));
 
         Assert.Equal(new DocsRoute("guides/install"), result.Route);
         Assert.Equal("/docs/guides/install", table.Format(new DocsRoute("guides/install")));
+    }
+
+    [Theory]
+    [InlineData("/docs/a%2Fb/c", UriKind.Relative)]
+    [InlineData("https://app.example/docs/a/b%2fc", UriKind.Absolute)]
+    [InlineData("/docs/%2F", UriKind.Relative)]
+    public void CatchAllRejectsSlashesEncodedWithinCapturedSegments(string input, UriKind kind)
+    {
+        var table = RouteTable.Create(routes => routes.Map(
+            "/docs/{*path}",
+            match => new DocsRoute(match.Path("path")),
+            format => format.PathParam("path", route => route.Path)));
+
+        RouteMatchResult result = table.Match(new Uri(input, kind));
+
+        Assert.False(result.IsSuccess);
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == "route.not_matched");
+    }
+
+    [Theory]
+    [InlineData("/docs/a/b/c", "a/b/c")]
+    [InlineData("/docs/a%252Fb/c", "a%2Fb/c")]
+    public void CatchAllRoundTripsSeparatorsAndLiteralPercentEscapes(string path, string value)
+    {
+        var table = RouteTable.Create(routes => routes.Map(
+            "/docs/{*path}",
+            match => new DocsRoute(match.Path("path")),
+            format => format.PathParam("path", route => route.Path)));
+
+        var route = Assert.IsType<DocsRoute>(table.Match(new Uri(path, UriKind.Relative)).Route);
+
+        Assert.Equal(value, route.Path);
+        Assert.Equal(path, table.Format(route));
+    }
+
+    [Fact]
+    public void CatchAllAllowsEncodedSlashesInPrecedingParameters()
+    {
+        var template = RouteTemplate.Parse("/docs/{id}/{*path}");
+        var values = Assert.IsAssignableFrom<IReadOnlyDictionary<string, string>>(
+            template.Match("/docs/a%2Fb/c/d"));
+
+        Assert.Equal("a/b", values["id"]);
+        Assert.Equal("c/d", values["path"]);
+        Assert.Equal("/docs/a%2Fb/c/d", template.Format(values));
     }
 
     [Fact]
@@ -944,6 +992,27 @@ public sealed class RouteTableTests
 
         Assert.Equal(expected, convention.Format(route, metadata));
         Assert.Equal(expected, delegates.Format(route, metadata));
+    }
+
+    [Fact]
+    public void FormatRejectsMetadataValuesWithAnIncompatibleType()
+    {
+        var key = new RouteMetadataKey<long>("cartId");
+        var table = RouteTable.Create(routes => routes.MapRoute<CartRoute>(
+            "/cart",
+            route => route.QueryMetadata(key)));
+        var route = new CartRoute();
+        var metadata = new Dictionary<string, object?> { [key.Name] = 42 };
+
+        FormatException error = Assert.Throws<FormatException>(
+            () => table.Format(new AppRouteRequest(route, metadata)));
+
+        Assert.Contains("cartId", error.Message, StringComparison.Ordinal);
+        Assert.Contains("System.Int64", error.Message, StringComparison.Ordinal);
+        Assert.Contains("System.Int32", error.Message, StringComparison.Ordinal);
+
+        metadata[key.Name] = 42L;
+        Assert.Equal("/cart?cartId=42", table.Format(new AppRouteRequest(route, metadata)));
     }
 
     [Fact]
@@ -1724,6 +1793,20 @@ public sealed class RouteTableTests
             format => format.PathParam("id", _ => "value").PathParam("path", _ => "value").PathParam("category", _ => "value"))));
     }
 
+    [Theory]
+    [InlineData("{*path:int}")]
+    [InlineData("{*path?}")]
+    [InlineData("{path??}")]
+    [InlineData("{path?:int?}")]
+    [InlineData("{pa?th}")]
+    public void RegistrationRejectsMalformedPathParameters(string segment)
+    {
+        var exception = Assert.Throws<ArgumentException>(() => RouteTable.Create(routes => routes.Map(
+            $"/docs/{segment}", _ => new DocsIndexRoute())));
+
+        Assert.Contains(segment, exception.Message);
+    }
+
     private sealed record CatalogCategoryRoute(string StoreId, string? Category) : AppRoute;
 
     private sealed record StoreSectionRoute(string StoreId, string? Section) : AppRoute;
@@ -1779,6 +1862,8 @@ public sealed class RouteTableTests
     private sealed record DocsRoute(string Path) : AppRoute;
 
     private sealed record DocsIndexRoute : AppRoute;
+
+    private sealed record CartRoute : AppRoute;
 
     private sealed record SearchRoute(string? LastTag, IReadOnlyList<string> Tags) : AppRoute;
 

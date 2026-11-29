@@ -94,6 +94,8 @@ path parameters must be nullable or have a default. An empty catch-all binds to
 an empty string for a string parameter. For example, `/files/{*path}` matches
 both `/files` with `path = ""` and `/files/images/logo.png` with
 `path = "images/logo.png"`.
+Catch-all values use `/` as a separator. A catch-all matches only when each
+captured segment is free of encoded slashes (`%2F`).
 
 A route type has one canonical attributed template. AppNav rejects duplicate or
 overlapping templates when it cannot prove them disjoint.

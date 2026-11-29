@@ -204,12 +204,24 @@ public fun AppNavNavigationShell(
     onBackFailure: (Throwable) -> Unit = { Log.e("AppNav", "Managed Back failed", it) },
     controls: @Composable () -> Unit = {},
 ) {
-    val surface = remember(target.revision) { DisplayedSurface(target) }
+    val primaryBackState = remember { StackBackState() }
+    val modalBackState = remember { StackBackState() }
+    val presentation = remember { PresentedProjection(target) }
+    val previousTarget = presentation.target
+    // A refresh of the exact same mounts can acknowledge the committed stack while its Back
+    // preview is still on screen. Keep the scene until a cancellation settles or the presenter
+    // accepts the pop, so Nav3 can finish the same transition using its original animation origins.
+    val previousSurface = presentation.surface
+    val retainingRefresh = target.isRefreshOf(previousTarget) && previousSurface != null &&
+        if (previousSurface.awaitingAcceptance) presentation.refresh?.surface === previousSurface
+        else requestBack == null && previousSurface.canNavigate &&
+            (primaryBackState.previewUnsettled || modalBackState.previewUnsettled)
+    val presentedTarget = if (retainingRefresh) previousTarget else target
+    val surface = remember(presentedTarget.revision) { DisplayedSurface(presentedTarget) }
     // A layout change waits for a Back gesture under way, in Nav3 or through managed Back, so the callback
     // that started it keeps its enabled state and the Back it completes. The new layout applies once the
-    // gesture ends. Only the start and end recompose the shell, not every progress event, and only a split
-    // reads the window size or the gesture, so a resize or a gesture never recomposes a plain stack or tabs.
-    val twoPanes = if (target.split != null) {
+    // gesture ends. Only a split reads window size and observes the dispatcher for layout changes.
+    val twoPanes = if (presentedTarget.split != null) {
         val dispatcher = LocalNavigationEventDispatcherOwner.current?.navigationEventDispatcher
         val gesture = remember(dispatcher) { dispatcher?.transitionState ?: MutableStateFlow(NavigationEventTransitionState.Idle) }
             .collectAsState()
@@ -231,7 +243,7 @@ public fun AppNavNavigationShell(
     val branchEntryStates = rememberSaveableStateHolder()
     // Write through a saveable object without triggering a recomposition for the same target.
     val entryHistory = rememberSaveable(saver = BranchEntryState.Saver) { BranchEntryState() }
-    val stagedEntryState = remember(target) { entryHistory.stage(target) }
+    val stagedEntryState = remember(presentedTarget) { entryHistory.stage(presentedTarget) }
     // An exiting scene can still render an entry removed by a local Back or staged target.
     // Keep one movable provider per retained occurrence, including ones eligible for rollback.
     val retainedEntryContent = stagedEntryState.retainedKeys.associateWith { stateKey ->
@@ -244,12 +256,14 @@ public fun AppNavNavigationShell(
         }
     }
     SideEffect {
+        presentation.target = presentedTarget
+        presentation.surface = surface
         entryHistory.apply(stagedEntryState, branchEntryStates::removeState)
         // A zoom belongs to a one-pane selection. Side by side the selection shows beside its source, so drop
         // every origin there; a later fold must not replay a zoom.
-        if (twoPanes && target.split != null) origins.dropSplit(target)
-        origins.stage(target)
-        val currentBranches = target.branches.mapTo(mutableSetOf(), NavigationBranch::branch)
+        if (twoPanes && presentedTarget.split != null) origins.dropSplit(presentedTarget)
+        origins.stage(presentedTarget)
+        val currentBranches = presentedTarget.branches.mapTo(mutableSetOf(), NavigationBranch::branch)
         (retainedBranches - currentBranches).forEach(branchStates::removeState)
         retainedBranches.retainAll(currentBranches)
         retainedBranches.addAll(currentBranches)
@@ -259,17 +273,17 @@ public fun AppNavNavigationShell(
     val secondary = surface.secondary
     val compact = surface.compactColumn
     val modal = surface.modal
-    val modalId = target.modalId.takeIf { modal.isNotEmpty() }.orEmpty()
+    val modalId = presentedTarget.modalId.takeIf { modal.isNotEmpty() }.orEmpty()
     // A split hands Nav3 one flattened stack: the primary column, then the secondary column.
-    val branchEntryContent = if (target.isBranchHost && compact == null) {
+    val branchEntryContent = if (presentedTarget.isBranchHost && compact == null) {
         primary.associate { entry ->
             val stateKey = stagedEntryState.current.getValue(BranchEntry(branch, entry.entryId))
             entry.entryId to retainedEntryContent.getValue(stateKey)
         }
     } else null
-    val expectedPrimary = StackRender(target.revision, branch, primary + secondary, primary.size, compact, branchEntryContent)
+    val expectedPrimary = StackRender(presentedTarget.revision, branch, primary + secondary, primary.size, compact, branchEntryContent)
         .takeIf { primary.isNotEmpty() }
-    val expectedModal = StackRender(target.revision, modalId, modal).takeIf { modal.isNotEmpty() }
+    val expectedModal = StackRender(presentedTarget.revision, modalId, modal).takeIf { modal.isNotEmpty() }
     var renderedPrimary by remember { mutableStateOf<StackRender?>(null) }
     var renderedModal by remember { mutableStateOf<StackRender?>(null) }
     val latestReport by rememberUpdatedState(report)
@@ -285,26 +299,37 @@ public fun AppNavNavigationShell(
         compact,
     )
 
-    LaunchedEffect(observation, renderedPrimary, renderedModal) {
-        if (renderedPrimary == expectedPrimary && renderedModal == expectedModal) {
-            latestReport(observation)
-            surface.hasReported = true
+    fun acknowledgeRefresh() {
+        val acknowledged = presentation.refresh?.takeIf { it.surface === surface }?.observation
+        if (acknowledged?.revision != target.revision) {
+            val committed = (acknowledged ?: observation).copy(revision = target.revision)
+            latestReport(committed)
+            presentation.refresh = AcknowledgedRefresh(surface, committed)
         }
     }
-    LaunchedEffect(target, observation, renderedPrimary, renderedModal) {
-        if (target.selectedBranch == branch &&
-            target.branches.firstOrNull { it.branch == branch }?.entries.orEmpty() == primary &&
-            target.split?.secondaryEntries.orEmpty() == secondary && target.split?.compactColumn == compact &&
-            target.modalEntries == modal && renderedPrimary == expectedPrimary && renderedModal == expectedModal
+    LaunchedEffect(observation, renderedPrimary, renderedModal) {
+        if (retainingRefresh) acknowledgeRefresh()
+        if (renderedPrimary == expectedPrimary && renderedModal == expectedModal) {
+            if (observation != presentation.refresh?.observation || (!retainingRefresh && surface.hasReported)) {
+                latestReport(observation)
+            }
+            if (!retainingRefresh) surface.hasReported = true
+        }
+    }
+    LaunchedEffect(presentedTarget, observation, renderedPrimary, renderedModal) {
+        if (presentedTarget.selectedBranch == branch &&
+            presentedTarget.branches.firstOrNull { it.branch == branch }?.entries.orEmpty() == primary &&
+            presentedTarget.split?.secondaryEntries.orEmpty() == secondary && presentedTarget.split?.compactColumn == compact &&
+            presentedTarget.modalEntries == modal && renderedPrimary == expectedPrimary && renderedModal == expectedModal
         ) {
-            origins.prune(target)
+            origins.prune(presentedTarget)
             surface.awaitingAcceptance = false
         }
     }
-    fun canNavigate() = surface.canNavigate && !managedBackInFlight
+    fun canNavigate() = !retainingRefresh && surface.canNavigate && !managedBackInFlight
     // Branch selection and custom Back plans can apply even when a regular stack has no local pop.
     // Splits retain their layout-specific exit behavior.
-    val managedRootBack = requestBack != null && target.split == null && expectedPrimary != null
+    val managedRootBack = requestBack != null && presentedTarget.split == null && expectedPrimary != null
     fun back(modalBack: Boolean, redispatch: (() -> Unit)? = null) {
         if (!canNavigate()) return
         val canPop = surface.hasBack(modalBack, twoPanes)
@@ -330,10 +355,21 @@ public fun AppNavNavigationShell(
         }
     }
 
+    fun completeSceneBack(modal: Boolean) {
+        if (retainingRefresh && surface.canNavigate) {
+            // Publish the unchanged stack first, then let Nav3 finish toward the scene it previewed.
+            acknowledgeRefresh()
+            if (modal) surface.popModal() else surface.popPrimary(twoPanes)
+        } else {
+            back(modalBack = modal)
+        }
+    }
+
     val modalShown = modal.isNotEmpty()
     val primaryHasBack = surface.hasBack(modalBack = false, twoPanes)
-    val allowPrimaryPreview = !modalShown && primaryHasBack && canNavigate() && requestBack == null
-    val allowModalPreview = modalShown && canNavigate() && requestBack == null && modal.size > 1
+    val allowNativePreview = surface.canNavigate && !managedBackInFlight && requestBack == null
+    val allowPrimaryPreview = !modalShown && primaryHasBack && allowNativePreview
+    val allowModalPreview = modalShown && allowNativePreview && modal.size > 1
     // Consume Back within the shell while a managed request or a presentation is pending. A modal
     // host need not have its own window, so while a modal is shown the shell takes Back for it.
     ShellBackHandler(
@@ -346,10 +382,10 @@ public fun AppNavNavigationShell(
     Scaffold(
         topBar = controls,
         bottomBar = {
-            val selected = target.branches.indexOfFirst { it.branch == branch }
-            if (target.isBranchHost && selected >= 0) {
+            val selected = presentedTarget.branches.indexOfFirst { it.branch == branch }
+            if (presentedTarget.isBranchHost && selected >= 0) {
                 PrimaryScrollableTabRow(selectedTabIndex = selected, edgePadding = 0.dp) {
-                    target.branches.forEach { tab ->
+                    presentedTarget.branches.forEach { tab ->
                         Tab(
                             selected = tab.branch == branch,
                             enabled = canNavigate() && modal.isEmpty(),
@@ -366,8 +402,10 @@ public fun AppNavNavigationShell(
                 SideEffect { renderedPrimary = null }
             } else {
                 branchStates.SaveableStateProvider(branch) {
-                    MountedStack(expectedPrimary, target.transition, animations, origins, allowPrimaryPreview,
-                        { back(modalBack = false) }, unavailableContent, twoPanes, rootsHaveNoUp = true) {
+                    MountedStack(
+                        expectedPrimary, presentedTarget.transition, animations, origins, allowPrimaryPreview,
+                        primaryBackState, { completeSceneBack(modal = false) }, unavailableContent, twoPanes, rootsHaveNoUp = true,
+                    ) {
                         renderedPrimary = it
                     }
                 }
@@ -388,13 +426,13 @@ public fun AppNavNavigationShell(
             // The root entry ID identifies the occurrence, which keeps a retired callback inert.
             val occurrence = modal.first().entryId
             val currentOccurrence by rememberUpdatedState(occurrence)
-            var contentComposed by remember(target.revision, occurrence) { mutableStateOf(false) }
+            var contentComposed by remember(presentedTarget.revision, occurrence) { mutableStateOf(false) }
             if (!contentComposed) {
-                LaunchedEffect(target.revision, occurrence) {
+                LaunchedEffect(presentedTarget.revision, occurrence) {
                     delay(ModalContentWarningDelayMillis)
                     if (!contentComposed) {
                         Log.w("AppNav", "modalHost has not composed content() for modal '$modalId' " +
-                            "at revision ${target.revision}. Compose content() even when canDismiss is false.")
+                            "at revision ${presentedTarget.revision}. Compose content() even when canDismiss is false.")
                     }
                 }
             }
@@ -402,8 +440,8 @@ public fun AppNavNavigationShell(
                 if (mounted && currentOccurrence == occurrence) dismiss()
             }) {
                 SideEffect { contentComposed = true }
-                MountedStack(expectedModal, target.transition, animations, origins, allowModalPreview,
-                    { back(modalBack = true) }, unavailableContent) {
+                MountedStack(expectedModal, presentedTarget.transition, animations, origins, allowModalPreview,
+                    modalBackState, { completeSceneBack(modal = true) }, unavailableContent) {
                     renderedModal = it
                 }
             }
@@ -590,6 +628,25 @@ private data class StackRender(
 
 private class LayoutLatch(var twoPanes: Boolean)
 
+private class PresentedProjection(var target: NavigationProjection) {
+    var surface: DisplayedSurface? = null
+    var refresh: AcknowledgedRefresh? = null
+}
+
+private data class AcknowledgedRefresh(val surface: DisplayedSurface, val observation: NavigationObservation)
+
+private fun NavigationProjection.isRefreshOf(previous: NavigationProjection): Boolean =
+    revision != previous.revision && transition.operation == "refresh" &&
+        copy(revision = previous.revision, transition = previous.transition) == previous
+
+private class StackBackState {
+    var navigation by mutableStateOf<NavigationEventState<SceneInfo<MountedEntry>>?>(null)
+    var cancelSettling by mutableStateOf(false)
+    val previewUnsettled by derivedStateOf {
+        cancelSettling || navigation?.transitionState is NavigationEventTransitionState.InProgress
+    }
+}
+
 private typealias EntryContent = @Composable (@Composable () -> Unit) -> Unit
 
 private class SceneRenderHistory {
@@ -605,6 +662,7 @@ private fun MountedStack(
     animations: NavigationAnimations,
     origins: NavigationOrigins,
     allowBackPreview: Boolean,
+    backState: StackBackState,
     onBack: () -> Unit,
     unavailableContent: @Composable (MountedEntry) -> Unit,
     twoPanes: Boolean = false,
@@ -657,7 +715,7 @@ private fun MountedStack(
         lastReset = epoch
     }
     key(epoch) {
-        StackScene(stack, presentation, animations, origins, allowBackPreview, onBack, unavailableContent,
+        StackScene(stack, presentation, animations, origins, allowBackPreview, backState, onBack, unavailableContent,
             twoPanes, rootsHaveNoUp, entryContents, removeEntryState) { seen, isStillSettled ->
             history.settledStack = seen
             history.isStillSettled = isStillSettled
@@ -673,6 +731,7 @@ private fun StackScene(
     animations: NavigationAnimations,
     origins: NavigationOrigins,
     allowBackPreview: Boolean,
+    backState: StackBackState,
     onBack: () -> Unit,
     unavailableContent: @Composable (MountedEntry) -> Unit,
     twoPanes: Boolean,
@@ -733,7 +792,7 @@ private fun StackScene(
                     }
                     // The visible top settles the stack; in two panes that is the detail pane's entry.
                     if (entry == expected.visible(currentTwoPanes).lastOrNull()) {
-                        LaunchedEffect(expected, transition, currentTwoPanes) {
+                        LaunchedEffect(expected, transition, currentTwoPanes, backCancellations) {
                             // Wait for the old scene and shared content before releasing mounts.
                             val isIdle = {
                                 val visible = currentStack.visible(currentTwoPanes)
@@ -744,7 +803,10 @@ private fun StackScene(
                                     navigationState.value?.transitionState == NavigationEventTransitionState.Idle
                             }
                             snapshotFlow { isIdle() }.first { it }
-                            if (currentStack == expected) settled(expected, isIdle)
+                            if (currentStack == expected) {
+                                backState.cancelSettling = false
+                                settled(expected, isIdle)
+                            }
                         }
                     }
                 }
@@ -767,10 +829,20 @@ private fun StackScene(
             sharedTransitionScope = sharedScope.takeIf { compactColumn == null }, onBack = onBack)
         val navigation = rememberNavigationEventState(scenes)
         SideEffect { navigationState.value = navigation }
+        DisposableEffect(backState, navigation) {
+            backState.navigation = navigation
+            onDispose {
+                backState.navigation = null
+                backState.cancelSettling = false
+            }
+        }
         NavigationBackHandler(
             state = navigation,
             isBackEnabled = allowBackPreview && scenes.currentScene.previousEntries.isNotEmpty(),
-            onBackCancelled = { backCancellations++ },
+            onBackCancelled = {
+                if (backState.navigation === navigation) backState.cancelSettling = true
+                backCancellations++
+            },
             onBackCompleted = onBack,
         )
         NavDisplay(

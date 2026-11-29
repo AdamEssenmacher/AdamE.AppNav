@@ -57,10 +57,13 @@ internal sealed class MauiExternalNavigationDispatcher : IMauiExternalNavigation
         }
     }
 
-    public bool TryDispatch(RouterNavigationRequest? request)
+    public bool TryDispatch(RouterNavigationRequest? request) =>
+        TryDispatchCore(request) == MauiExternalNavigationBridgeDispatchResult.Accepted;
+
+    private MauiExternalNavigationBridgeDispatchResult TryDispatchCore(RouterNavigationRequest? request)
     {
         if (request is null)
-            return false;
+            return MauiExternalNavigationBridgeDispatchResult.Ignored;
 
         DateTimeOffset now = _timeProvider.GetUtcNow();
         MauiExternalNavigationRejectionReason rejectionReason;
@@ -69,7 +72,7 @@ internal sealed class MauiExternalNavigationDispatcher : IMauiExternalNavigation
             if (!_options.TryAccept(request, now, out rejectionReason))
             {
                 WriteRejected(request, rejectionReason);
-                return false;
+                return MauiExternalNavigationBridgeDispatchResult.Ignored;
             }
         }
         catch (Exception ex)
@@ -78,7 +81,7 @@ internal sealed class MauiExternalNavigationDispatcher : IMauiExternalNavigation
                 request,
                 MauiExternalNavigationRejectionReason.ApplicationFilter,
                 ex);
-            return false;
+            return MauiExternalNavigationBridgeDispatchResult.Ignored;
         }
 
         return TryEnqueueAccepted(request, now);
@@ -201,9 +204,7 @@ internal sealed class MauiExternalNavigationDispatcher : IMauiExternalNavigation
                 return MauiExternalNavigationBridgeDispatchResult.Unavailable;
         }
 
-        return TryDispatch(request)
-            ? MauiExternalNavigationBridgeDispatchResult.Accepted
-            : MauiExternalNavigationBridgeDispatchResult.Ignored;
+        return TryDispatchCore(request);
     }
 
     internal MauiExternalNavigationBridgeDispatchResult RejectIngressFromBridge(
@@ -251,7 +252,7 @@ internal sealed class MauiExternalNavigationDispatcher : IMauiExternalNavigation
         queueChanged.TrySetResult(false);
     }
 
-    private bool TryEnqueueAccepted(RouterNavigationRequest request, DateTimeOffset now)
+    private MauiExternalNavigationBridgeDispatchResult TryEnqueueAccepted(RouterNavigationRequest request, DateTimeOffset now)
     {
         PruneExpiredPending(now);
         List<PendingRequest>? overflowed = null;
@@ -261,9 +262,9 @@ internal sealed class MauiExternalNavigationDispatcher : IMauiExternalNavigation
         lock (_gate)
         {
             if (_disposed)
-                return false;
+                return MauiExternalNavigationBridgeDispatchResult.Unavailable;
 
-            expired = IsExpired(request, now);
+            expired = _options.IsPendingRequestExpired(request, now);
             if (expired)
             {
                 pendingCount = _pending.Count;
@@ -298,13 +299,13 @@ internal sealed class MauiExternalNavigationDispatcher : IMauiExternalNavigation
         if (duplicated)
         {
             WriteDeduplicated(request, pendingCount);
-            return false;
+            return MauiExternalNavigationBridgeDispatchResult.Ignored;
         }
 
         if (expired)
         {
             WriteExpired(request, pendingCount);
-            return false;
+            return MauiExternalNavigationBridgeDispatchResult.Ignored;
         }
 
         if (overflowed is not null)
@@ -315,7 +316,7 @@ internal sealed class MauiExternalNavigationDispatcher : IMauiExternalNavigation
 
         WriteAccepted(request, pendingCount);
         ScheduleDrainIfReady();
-        return true;
+        return MauiExternalNavigationBridgeDispatchResult.Accepted;
     }
 
     private void ScheduleDrainIfReady()
@@ -412,7 +413,7 @@ internal sealed class MauiExternalNavigationDispatcher : IMauiExternalNavigation
             {
                 LinkedListNode<PendingRequest>? next = node.Next;
                 PendingRequest item = node.Value;
-                if (IsExpired(item.Request, now))
+                if (_options.IsPendingRequestExpired(item.Request, now))
                 {
                     _pending.Remove(node);
                     _deduped.Remove(item.Request);
@@ -518,7 +519,7 @@ internal sealed class MauiExternalNavigationDispatcher : IMauiExternalNavigation
             if (ReferenceEquals(_inFlight, item))
                 _inFlight = null;
 
-            bool expired = IsExpired(item.Request, now);
+            bool expired = _options.IsPendingRequestExpired(item.Request, now);
             retry = !_disposed &&
                     !expired &&
                     disposition == MauiExternalNavigationFailureDisposition.Retry &&
@@ -585,11 +586,6 @@ internal sealed class MauiExternalNavigationDispatcher : IMauiExternalNavigation
             await retryDelay.ConfigureAwait(false);
     }
 
-    private bool IsExpired(RouterNavigationRequest request, DateTimeOffset now)
-    {
-        return request.Timestamp <= now && now - request.Timestamp >= _options.MaximumRequestAge;
-    }
-
     private void PruneExpiredPending(DateTimeOffset now)
     {
         List<PendingRequest>? expired = null;
@@ -600,7 +596,7 @@ internal sealed class MauiExternalNavigationDispatcher : IMauiExternalNavigation
             while (node is not null)
             {
                 LinkedListNode<PendingRequest>? next = node.Next;
-                if (IsExpired(node.Value.Request, now))
+                if (_options.IsPendingRequestExpired(node.Value.Request, now))
                 {
                     PendingRequest item = node.Value;
                     _pending.Remove(node);

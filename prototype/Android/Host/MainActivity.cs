@@ -106,6 +106,13 @@ public class MainActivity : ComponentActivity
 
         switch (command)
         {
+            case "refresh":
+                Run(async () =>
+                {
+                    await Refresh(current);
+                    Trace("preview refresh completed");
+                });
+                break;
             case "recreate-link":
                 current.RecreateOnLink = true;
                 goto case "deep-link";
