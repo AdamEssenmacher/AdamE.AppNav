@@ -15,7 +15,7 @@ internal sealed class MauiExternalNavigationDispatcher : IMauiExternalNavigation
     private readonly Lock _gate = new();
     private readonly LinkedList<PendingRequest> _pending = [];
     private readonly HashSet<RouterNavigationRequest> _deduped =
-        new(MauiNavigationRequestEquivalenceComparer.Instance);
+        new(NavigationRequestEquivalenceComparer.Instance);
     private TaskCompletionSource<bool> _pendingRequestAvailable = NewSignal();
     private TaskCompletionSource<MauiExternalNavigationPendingEpoch?> _pendingEpochAvailable =
         NewPendingEpochSignal();
