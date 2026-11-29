@@ -194,7 +194,9 @@ struct GameDestination: View {
                 Text("Game")
                     .font(.largeTitle.bold())
                     .accessibilityIdentifier(kind.pageIdentifier)
-                if kind == .managed, ProcessInfo.processInfo.arguments.contains("--probe-refresh-presentation") {
+                if kind == .managed, ProcessInfo.processInfo.arguments.contains(where: {
+                    $0 == "--probe-refresh-presentation" || $0 == "--probe-guard-game-after-push"
+                }) {
                     DestinationStateCounter()
                 }
             }
