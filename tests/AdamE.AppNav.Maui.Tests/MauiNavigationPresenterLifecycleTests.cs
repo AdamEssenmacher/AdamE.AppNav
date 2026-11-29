@@ -2549,6 +2549,57 @@ public sealed class MauiNavigationPresenterLifecycleTests
     }
 
     [UIFact]
+    public async Task NativeDismissalDuringNewModalCreationKeepsTheNewModal()
+    {
+        NavigationPage? root = null;
+        Page? cartPage = null;
+        PresenterFixture? fixtureRef = null;
+        var dismissCartDuringCreation = false;
+        var updates = new List<(string PageTitle, string EntryId)>();
+        var fixture = new PresenterFixture(
+            createPage: entry =>
+            {
+                if (dismissCartDuringCreation && entry.Id == "promo")
+                {
+                    dismissCartDuringCreation = false;
+                    Assert.True(root!.Navigation.PopModalAsync(animated: false).IsCompletedSuccessfully);
+                    fixtureRef!.Presenter.ScheduleModalDismissalReconciliation(cartPage!);
+                }
+
+                return new ContentPage { Title = entry.Id };
+            },
+            updatePage: (page, entry, _) => updates.Add((page.Title, entry.Id)));
+        fixtureRef = fixture;
+        StackNode schools = Stack("schools", Entry("schools"));
+        var cart = new ModalNode("cart", Entry("cart"));
+        var promo = new ModalNode("promo", Entry("promo"));
+        await fixture.Presenter.ApplyAsync(
+            new NavigationPlan(ModalState(schools, cart)),
+            Context(new TestPageRoute("cart")));
+        root = Assert.IsType<NavigationPage>(fixture.Presenter.CurrentPage);
+        cartPage = Assert.Single(root.Navigation.ModalStack);
+        var reconciliation = new TaskCompletionSource<NavigationReconciliation>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Presenter.ReconciliationRequested += (_, args) => reconciliation.TrySetResult(args.Reconciliation);
+
+        dismissCartDuringCreation = true;
+        await fixture.Presenter.ApplyAsync(
+            new NavigationPlan(ModalState(schools, cart, promo)),
+            Context(new TestPageRoute("promo")));
+
+        Assert.DoesNotContain(("promo", "cart"), updates);
+        Page createdPromo = Assert.Single(fixture.Factory.CreatedPages, page => page.Title == "promo");
+        Assert.Same(createdPromo, Assert.Single(root.Navigation.ModalStack));
+        Assert.Equal("promo", MauiPresentationMetadata.GetRouteEntryId(createdPromo));
+        Assert.Equal(1, fixture.Factory.ReleaseCountFor(cartPage));
+        NavigationReconciliation dismissal = await reconciliation.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(NavigationReconciliationSource.ModalDismissed, dismissal.Source);
+        WindowNode window = Assert.IsType<WindowNode>(dismissal.TargetState.ActiveWindow);
+        Assert.Equal("promo", Assert.Single(window.Modals).Id);
+        await fixture.Presenter.StartShutdown();
+    }
+
+    [UIFact]
     public async Task NativeDismissalOfModalPushedByTheSamePresentationIsFoldedIntoIt()
     {
         var nativeOperations = new CountingNativeNavigationOperations();
