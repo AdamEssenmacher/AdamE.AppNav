@@ -121,6 +121,7 @@ public sealed class SceneDelegate : UIWindowSceneDelegate
                         ShowUIKitCover(fullScreenHost.ViewController, current, token);
                     break;
                 case "open-game-crossfade": Run(() => current.OpenGameAsync("game-crossfade", token)); break;
+                case "refresh-presentation": Run(() => current.Navigator.RefreshPresentationAsync(token).AsTask()); break;
                 case "open-fade-sheet": Run(() => current.OpenFadeSheetAsync(token)); break;
                 case "replace-during-push":
                     if (heldReading is { } reading)

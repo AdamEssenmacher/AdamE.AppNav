@@ -27,6 +27,9 @@ final class NavigationTests: XCTestCase {
         if name.contains("testNonanimatedGamePushRetainsMatchedSourceForNativeBack") {
             app.launchArguments.append("--probe-disable-game-push-animation")
         }
+        if name.contains("testRefreshKeepsZoomedGameState") {
+            app.launchArguments.append("--probe-refresh-presentation")
+        }
         if name.contains("testCallbackReplacementWithUnchangedProjection") {
             app.launchArguments.append("--probe-replace-callbacks")
         }
@@ -128,6 +131,23 @@ final class NavigationTests: XCTestCase {
 
     func testHomeGameZoomCancelAndReturn() {
         verifyGameCancelAndReturn(openButton: "probe-open-game")
+    }
+
+    func testRefreshKeepsZoomedGameState() {
+        awaitLabel("probe-status") { $0 == self.home }
+        app.buttons["probe-open-game"].press(forDuration: 0.22)
+        awaitLabel("probe-status") { $0 == self.game }
+        let gameStack = "home [home,home-detail,game]"
+        awaitLabel("probe-native") { $0.hasSuffix(gameStack) }
+        let beforeRefresh = app.staticTexts["probe-native"].label
+        let counter = app.buttons["probe-destination-state"]
+        counter.tap()
+        XCTAssertEqual(counter.label, "Count 1")
+
+        app.buttons["probe-refresh-presentation"].tap()
+        awaitLabel("probe-native") { $0.hasSuffix(gameStack) && $0 != beforeRefresh }
+        XCTAssertEqual(counter.label, "Count 1")
+        XCTAssertEqual(app.staticTexts["probe-status"].label, game)
     }
 
     // A slow Back swipe can catch the zoom before the shell settles the push. UIKit then gives the push back and
@@ -716,16 +736,21 @@ final class NavigationTests: XCTestCase {
         awaitLabel("probe-native") { $0 == "rev=3 home-stack [home] + [game-a] @secondary" }
         XCTAssertTrue(app.staticTexts["page-game-a"].exists)
 
+        let counter = app.buttons["probe-destination-state"]
+        counter.tap()
+        XCTAssertEqual(counter.label, "Count 1")
         print("SPLIT-POSTURE: open the device")
         awaitLabel("probe-split-layout", timeout: 120) { $0.hasPrefix("expanded") }
         awaitLabel("probe-split-layout") { $0.hasPrefix("expanded repairs=1 ") }
         XCTAssertTrue(app.staticTexts["page-game-a"].exists)
+        XCTAssertEqual(counter.label, "Count 1")
         XCTAssertEqual(app.staticTexts["probe-native"].label, "rev=3 home-stack [home] + [game-a] @secondary")
         capture("Split unfolded after pop")
 
         print("SPLIT-POSTURE: close the device")
         awaitLabel("probe-split-layout", timeout: 120) { $0.hasPrefix("collapsed") }
         XCTAssertTrue(app.staticTexts["page-game-a"].waitForExistence(timeout: 5))
+        XCTAssertEqual(counter.label, "Count 1")
         XCTAssertEqual(app.staticTexts["probe-native"].label, "rev=3 home-stack [home] + [game-a] @secondary")
         awaitLabel("probe-status", matching: status(4, "split[home]+game-a-stack[game-a]@secondary"))
         capture("Split folded again")
@@ -796,9 +821,13 @@ final class NavigationTests: XCTestCase {
         awaitLabel("probe-native") { $0 == "rev=2 home-stack [home] + [game-a] @secondary" }
         XCTAssertTrue(app.buttons["appnav-request-back"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["BackButton"].exists)
+        let counter = app.buttons["probe-destination-state"]
+        counter.tap()
+        XCTAssertEqual(counter.label, "Count 1")
         app.buttons["probe-stop-guarding"].tap()
         XCTAssertTrue(app.buttons["appnav-request-back"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons["BackButton"].waitForExistence(timeout: 5), "The system Back did not come back")
+        XCTAssertEqual(counter.label, "Count 1")
         edgeSwipe(to: 0.9)
         awaitLabel("probe-status") {
             self.status(3, "split[home]@primary")($0) && $0.hasSuffix(";HostReconciliation@split[home]@primary]")
