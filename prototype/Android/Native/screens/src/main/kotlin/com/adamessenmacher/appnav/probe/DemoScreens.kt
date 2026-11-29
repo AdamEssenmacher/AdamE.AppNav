@@ -70,14 +70,9 @@ public fun DemoShellScreen(model: DemoShellModel) {
     val actions = remember(model) { GameActions(model::runCommand, model::recordTrace) }
     val animations = remember(actions) { gameAnimations(actions) }
     var managedBack by rememberSaveable { mutableStateOf(false) }
-    var throwOnBack by remember { mutableStateOf(false) }
     var shortBackTimeout by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val requestManagedBack: suspend () -> ManagedBackResult = {
-        if (throwOnBack) {
-            throwOnBack = false
-            error("Probe Back callback failed")
-        }
         val completionTimeoutMs = if (shortBackTimeout) 2_000L else 30_000L
         shortBackTimeout = false
         val request = backRequestIds.incrementAndGet()
@@ -90,8 +85,11 @@ public fun DemoShellScreen(model: DemoShellModel) {
                             model.recordTrace("policy back rejection observed id=$request")
                             ManagedBackResult.Handled
                         }
-                        completed.requestId == request ->
-                            if (completed.unhandled) ManagedBackResult.Unhandled else ManagedBackResult.Handled
+                        completed.requestId == request -> when (completed.disposition) {
+                            BackDisposition.Handled -> ManagedBackResult.Handled
+                            BackDisposition.Unhandled -> ManagedBackResult.Unhandled
+                            BackDisposition.Failed -> error("Managed Back request $request failed")
+                        }
                         else -> null
                     }
                 }.filterNotNull().first()
@@ -144,7 +142,7 @@ public fun DemoShellScreen(model: DemoShellModel) {
                     }
                     if (managedBack) {
                         Row {
-                            TextButton(onClick = { throwOnBack = true }) { Text("Throw on next Back") }
+                            TextButton(onClick = { model.runCommand("throw-next-back") }) { Text("Throw on next Back") }
                             TextButton(onClick = {
                                 shortBackTimeout = true
                                 model.runCommand("drop-next-back-completion")
