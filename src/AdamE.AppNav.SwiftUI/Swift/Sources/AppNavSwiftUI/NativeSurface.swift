@@ -87,6 +87,7 @@ final class FrameView: UIView {
 struct FrameObserver: UIViewRepresentable {
     let surface: NativeSurface
     let report: (NavigationReading) -> Void
+    let reportPresentationFailure: (Int64, String) -> Void
     let trace: (String) -> Void
     var guardsBack: ((NavigationEntry) -> Bool)? = nil
     let isAppNavModalPresented: Bool
@@ -100,7 +101,7 @@ struct FrameObserver: UIViewRepresentable {
     }
     func updateUIView(_ view: FrameView, context: Context) {
         view.surface = surface
-        surface.updateCallbacks(report: report, trace: trace)
+        surface.updateCallbacks(report: report, reportPresentationFailure: reportPresentationFailure, trace: trace)
         surface.guardsBack = guardsBack
         surface.isAppNavModalPresented = isAppNavModalPresented
         surface.holdsSettlement = holdsSettlement
@@ -122,6 +123,7 @@ final class NativeSurface: ObservableObject {
     weak var frameView: FrameView?
     private var state = SurfaceState()
     private var report: ((NavigationReading) -> Void)?
+    private var reportPresentationFailure: ((Int64, String) -> Void)?
     private var trace: ((String) -> Void)?
     private var policy: ((NavigationTransitionContext) -> Animation?)?
     private let markers = NSHashTable<MarkerView>.weakObjects()
@@ -178,8 +180,11 @@ final class NativeSurface: ObservableObject {
         state.matchedPushContext(for: entry, key: key)
     }
 
-    func updateCallbacks(report: @escaping (NavigationReading) -> Void, trace: @escaping (String) -> Void) {
+    func updateCallbacks(report: @escaping (NavigationReading) -> Void,
+                         reportPresentationFailure: @escaping (Int64, String) -> Void,
+                         trace: @escaping (String) -> Void) {
         self.report = report
+        self.reportPresentationFailure = reportPresentationFailure
         self.trace = trace
     }
 
@@ -385,6 +390,7 @@ final class NativeSurface: ObservableObject {
         }
         outcome.traces.forEach { trace?($0) }
         outcome.readings.forEach { report?($0) }
+        if let failure = outcome.failure { reportPresentationFailure?(failure.revision, failure.reason) }
         if outcome.popsCollapsedSecondary { popCollapsedSecondary(animated: outcome.animatesNativePop) }
     }
 

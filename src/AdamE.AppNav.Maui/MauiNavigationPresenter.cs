@@ -189,12 +189,6 @@ internal sealed class MauiNavigationPresenter :
                 out linkedCancellation);
             await _presentationOperationLock.WaitAsync(operationCancellation).ConfigureAwait(false);
             lockTaken = true;
-            if (_mainThreadDispatcher.IsMainThread)
-            {
-                await PushPresentationPageOnMainThreadAsync(typeof(TPage), key, options, operationCancellation);
-                return;
-            }
-
             await _mainThreadDispatcher.InvokeAsync(
                 () => PushPresentationPageOnMainThreadAsync(typeof(TPage), key, options, operationCancellation));
         }
@@ -222,11 +216,6 @@ internal sealed class MauiNavigationPresenter :
                 out linkedCancellation);
             await _presentationOperationLock.WaitAsync(operationCancellation).ConfigureAwait(false);
             lockTaken = true;
-            if (_mainThreadDispatcher.IsMainThread)
-            {
-                return await PopPresentationPageOnMainThreadAsync(animated, operationCancellation);
-            }
-
             return await _mainThreadDispatcher.InvokeAsync(
                 () => PopPresentationPageOnMainThreadAsync(animated, operationCancellation));
         }
@@ -790,6 +779,7 @@ internal sealed class MauiNavigationPresenter :
         if (_mainThreadDispatcher.IsMainThread)
             return callback();
 
+        // The router's reentrancy guard must flow with presentation across the thread hop.
         ExecutionContext executionContext = ExecutionContext.Capture() ??
             throw new InvalidOperationException(
                 "MAUI presentation cannot switch to the main thread while execution-context flow is suppressed.");
@@ -3048,10 +3038,7 @@ internal sealed class MauiNavigationPresenter :
             _shutdownCancellation.Token.ThrowIfCancellationRequested();
             if (!ReferenceEquals(epoch, _nativeTreeEpoch) || !epoch.IsOpen)
                 return;
-            if (_mainThreadDispatcher.IsMainThread)
-                await cleanup();
-            else
-                await _mainThreadDispatcher.InvokeAsync(() => epoch.IsOpen ? cleanup() : Task.CompletedTask);
+            await _mainThreadDispatcher.InvokeAsync(() => epoch.IsOpen ? cleanup() : Task.CompletedTask);
         }
         catch (OperationCanceledException) when (_shutdown.HasStarted)
         {

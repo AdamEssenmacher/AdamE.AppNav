@@ -14,9 +14,7 @@ internal sealed class MauiRouteEntryLeaseHost(
     public Task InvokeAsync(Func<ValueTask> release)
     {
         ArgumentNullException.ThrowIfNull(release);
-        return _mainThreadDispatcher.IsMainThread
-            ? release().AsTask()
-            : _mainThreadDispatcher.InvokeAsync(() => release().AsTask());
+        return _mainThreadDispatcher.InvokeAsync(() => release().AsTask());
     }
 
     public void ReportDefect(RouteEntryLeaseReleaseException defect)
