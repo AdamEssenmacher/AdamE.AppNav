@@ -2600,6 +2600,48 @@ public sealed class MauiNavigationPresenterLifecycleTests
     }
 
     [UIFact]
+    public async Task NativeDismissalDuringReplacementModalCreationKeepsTheReplacement()
+    {
+        var fixture = new PresenterFixture();
+        try
+        {
+            StackNode schools = Stack("schools", Entry("schools"));
+            var cart = new ModalNode("cart", Entry("cart"));
+            var promo = new ModalNode("promo", Entry("promo"));
+            NavigationState original = ModalState(schools, cart);
+            await fixture.Presenter.ApplyAsync(
+                new NavigationPlan(original),
+                Context(new TestPageRoute("cart")));
+            var root = Assert.IsType<NavigationPage>(fixture.Presenter.CurrentPage);
+            Page cartPage = Assert.Single(root.Navigation.ModalStack);
+
+            fixture.Factory.BeforeCreatePageAsync = async entry =>
+            {
+                if (entry.Id != "promo")
+                    return;
+
+                fixture.Factory.BeforeCreatePageAsync = null;
+                await Task.Yield();
+                await DismissModalNativelyAsync(fixture, root, cartPage);
+                Assert.Empty(root.Navigation.ModalStack);
+            };
+
+            await fixture.Presenter.ApplyAsync(
+                new NavigationPlan(ModalState(schools, promo)),
+                Context(new TestPageRoute("promo"), original));
+
+            Page createdPromo = Assert.Single(fixture.Factory.CreatedPages, page => page.Title == "promo");
+            Assert.Same(createdPromo, Assert.Single(root.Navigation.ModalStack));
+            Assert.Equal("promo", MauiPresentationMetadata.GetRouteEntryId(createdPromo));
+            Assert.Equal(1, fixture.Factory.ReleaseCountFor(cartPage));
+        }
+        finally
+        {
+            await fixture.Presenter.StartShutdown();
+        }
+    }
+
+    [UIFact]
     public Task NativeModalDismissalDuringRootBuildKeepsReplacementWithSameModalId() =>
         AssertModalReplacementSurvivesNativeDismissalAsync(content: null);
 
@@ -2845,6 +2887,50 @@ public sealed class MauiNavigationPresenterLifecycleTests
         Assert.Single(fixture.Factory.ReleasedPages);
 
         _ = fixture.Presenter.StartShutdown();
+    }
+
+    [UIFact]
+    public async Task NativeStackPopDuringRoutePageCreationDoesNotUpdateTheNewPage()
+    {
+        var fixture = new PresenterFixture();
+        try
+        {
+            NavigationPlan original = Plan(Stack("schools", Entry("schools"), Entry("school-riverside")));
+            await fixture.Presenter.ApplyAsync(original, Context(new TestPageRoute("school-riverside")));
+            var root = Assert.IsType<NavigationPage>(fixture.Presenter.CurrentPage);
+            Page riversidePage = root.Navigation.NavigationStack[^1];
+            var reconciled = new TaskCompletionSource<NavigationReconciliation>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            fixture.Presenter.ReconciliationRequested += (_, args) => reconciled.TrySetResult(args.Reconciliation);
+
+            fixture.Factory.BeforeCreatePageAsync = async entry =>
+            {
+                if (entry.Id != "school-middleton")
+                    return;
+
+                fixture.Factory.BeforeCreatePageAsync = null;
+                await Task.Yield();
+                Assert.Same(riversidePage, await root.Navigation.PopAsync(animated: false));
+            };
+
+            await fixture.Presenter.ApplyAsync(
+                Plan(Stack("schools", Entry("schools"), Entry("school-riverside"), Entry("school-middleton"))),
+                Context(new TestPageRoute("school-middleton"), original.TargetState));
+
+            Page middletonPage = Assert.Single(fixture.Factory.CreatedPages, page => page.Title == "school-middleton");
+            Assert.Equal(0, fixture.Factory.UpdateCountFor(middletonPage));
+            Assert.Equal("schools", MauiPresentationMetadata.GetRouteEntryId(Assert.Single(root.Navigation.NavigationStack)));
+            Assert.Equal(1, fixture.Factory.ReleaseCountFor(riversidePage));
+            Assert.Equal(1, fixture.Factory.ReleaseCountFor(middletonPage));
+            NavigationReconciliation reconciliation = await reconciled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(NavigationReconciliationSource.HostBack, reconciliation.Source);
+            var stack = Assert.IsType<StackNode>(reconciliation.TargetState.ActiveWindow?.Root);
+            Assert.Equal("schools", Assert.Single(stack.Entries).Id);
+        }
+        finally
+        {
+            await fixture.Presenter.StartShutdown();
+        }
     }
 
     [UIFact]
