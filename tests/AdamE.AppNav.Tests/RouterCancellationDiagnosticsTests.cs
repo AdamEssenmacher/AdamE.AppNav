@@ -28,9 +28,11 @@ public sealed class RouterCancellationDiagnosticsTests
     public async Task RequestedCancellationDuringPresentationDoesNotReportFailure(string operation, bool shutdown)
     {
         var activities = new ConcurrentQueue<Activity>();
+        // Initialize the shared source before ShouldListenTo can run during its construction.
+        ActivitySource activitySource = NavigationActivitySources.Default;
         using var listener = new ActivityListener
         {
-            ShouldListenTo = source => source == NavigationActivitySources.Default,
+            ShouldListenTo = source => source == activitySource,
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
             ActivityStopped = activities.Enqueue
         };
