@@ -2265,6 +2265,37 @@ public sealed class MauiNavigationPresenterLifecycleTests
     }
 
     [UIFact]
+    public async Task WindowModalPopReconcilesAfterEarlyModalDisappearanceWhileIdle()
+    {
+        var dispatcher = new ControlledMainThreadDispatcher();
+        var fixture = new PresenterFixture(mainThreadDispatcher: dispatcher);
+        var window = new Window();
+        await fixture.Presenter.AttachWindowAsync(window);
+        await fixture.Presenter.ApplyAsync(
+            new NavigationPlan(ModalState(Stack("schools", Entry("schools")), new ModalNode("cart", Entry("cart")))),
+            Context(new TestPageRoute("cart")));
+        Page cartPage = Assert.Single(window.Navigation.ModalStack);
+        var reconciliations = new List<NavigationReconciliation>();
+        fixture.Presenter.ReconciliationRequested += (_, args) => reconciliations.Add(args.Reconciliation);
+
+        fixture.Presenter.ScheduleModalDismissalReconciliation(cartPage);
+        dispatcher.RunPendingCallbacks();
+
+        Assert.Same(cartPage, Assert.Single(window.Navigation.ModalStack));
+        Assert.Empty(reconciliations);
+        Assert.Equal(0, fixture.Factory.ReleaseCountFor(cartPage));
+
+        await window.Navigation.PopModalAsync(animated: false);
+        dispatcher.RunPendingCallbacks();
+
+        var reconciliation = Assert.Single(reconciliations);
+        Assert.Equal(NavigationReconciliationSource.ModalDismissed, reconciliation.Source);
+        Assert.Empty(Assert.IsType<WindowNode>(reconciliation.TargetState.ActiveWindow).Modals);
+        Assert.Equal(1, fixture.Factory.ReleaseCountFor(cartPage));
+        await fixture.Presenter.StartShutdown();
+    }
+
+    [UIFact]
     public async Task NativeModalDismissalDuringRootBuildIsNotPresentedAgain()
     {
         NavigationPage? root = null;
@@ -3252,7 +3283,8 @@ public sealed class MauiNavigationPresenterLifecycleTests
         "Deactivated",
         "Stopped",
         "Resumed",
-        "Destroying"
+        "Destroying",
+        "ModalPopped"
     ];
 
     private static int EventHandlerCount(Window window, string eventName)
