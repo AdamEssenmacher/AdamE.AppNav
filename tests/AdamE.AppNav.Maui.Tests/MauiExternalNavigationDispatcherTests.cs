@@ -734,6 +734,55 @@ public sealed class MauiExternalNavigationDispatcherTests
     }
 
     [Fact]
+    public async Task StaticSubmitRacingHostDisposal_IsDeliveredToReplacementHost()
+    {
+        var timeout = TimeSpan.FromSeconds(5);
+        var validationStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resumeValidation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var options = TrustedOptions();
+        var firstOptions = TrustedOptions();
+        firstOptions.ShouldDispatch = _ =>
+        {
+            validationStarted.TrySetResult();
+            resumeValidation.Task.WaitAsync(timeout).GetAwaiter().GetResult();
+            return true;
+        };
+
+        var firstNavigator = new RecordingRouterNavigator();
+        using var firstProvider = CreateDispatcherProvider(firstNavigator, options: firstOptions);
+        firstProvider.GetRequiredService<MauiExternalNavigationDispatcher>();
+
+        var request = RouterNavigationRequest.FromUri(
+            new Uri("https://example.com/replacement"),
+            NavigationRequestSource.AppLink);
+        Task<bool> submission = Task.Run(() => MauiExternalNavigationBridge.Submit(request, options));
+        try
+        {
+            await validationStarted.Task.WaitAsync(timeout);
+            firstProvider.Dispose();
+        }
+        finally
+        {
+            resumeValidation.TrySetResult();
+        }
+
+        Assert.True(await submission.WaitAsync(timeout));
+
+        var resolvedRequest = RouterNavigationRequest.FromRoute(
+            new TestRoute("replacement"), NavigationRequestSource.AppLink);
+        var replacementNavigator = new RecordingRouterNavigator((_, _) => SuccessfulResult(resolvedRequest));
+        using var replacementProvider = CreateDispatcherProvider(replacementNavigator, options: options);
+        var replacement = replacementProvider.GetRequiredService<MauiExternalNavigationDispatcher>();
+        Assert.True(replacement.HasPendingRequests);
+        replacement.MarkReady();
+        replacement.SetForegrounded(true);
+        await WaitUntilAsync(() => !replacement.HasPendingRequests);
+
+        Assert.Empty(firstNavigator.Calls);
+        Assert.Equal([request], replacementNavigator.Calls);
+    }
+
+    [Fact]
     public async Task DisposingOlderHost_DoesNotUnregisterNewerHost()
     {
         var olderProvider = CreateDispatcherProvider(new RecordingRouterNavigator());
