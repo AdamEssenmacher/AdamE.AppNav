@@ -32,6 +32,15 @@ on:
         type: boolean
         default: false
 
+concurrency:
+  # Use a unique group for each release dispatch so both candidate runs can finish.
+  group: >-
+    release-confidence-${{ github.event_name }}-${{
+      (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/preview'))
+      && github.ref || github.run_id }}
+  cancel-in-progress: >-
+    ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/preview') }}
+
 permissions:
   contents: read
 
