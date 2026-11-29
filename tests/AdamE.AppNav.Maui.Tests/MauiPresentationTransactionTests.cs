@@ -1292,12 +1292,16 @@ public sealed class MauiPresentationTransactionTests
     // Operation tokens are linked to the shutdown token through those callbacks, so wait for them to finish.
     private static void WaitForShutdownCancellationPropagated(MauiNavigationPresenter presenter)
     {
-        FieldInfo field = typeof(MauiNavigationPresenter).GetField(
-            "_shutdownCancellationCompleted",
-            BindingFlags.Instance | BindingFlags.NonPublic) ??
-            throw new InvalidOperationException("Shutdown cancellation completion flag was not found.");
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        object shutdown = typeof(MauiNavigationPresenter).GetField("_shutdown", fields)!.GetValue(presenter)!;
+        FieldInfo field = shutdown.GetType().GetField("_cancellationCompleted", fields)!;
+        var gate = (Lock)shutdown.GetType().GetProperty("Gate")!.GetValue(shutdown)!;
         Assert.True(SpinWait.SpinUntil(
-            () => field.GetValue(presenter) is true,
+            () =>
+            {
+                lock (gate)
+                    return field.GetValue(shutdown) is true;
+            },
             TimeSpan.FromSeconds(5)));
     }
 

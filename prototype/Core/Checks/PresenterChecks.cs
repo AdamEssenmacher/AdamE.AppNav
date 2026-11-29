@@ -17,6 +17,7 @@ internal static class PresenterChecks
         public bool FailAccept { get; set; }
         public bool PresentsSplits { get; init; }
         public Func<Task>? BeforeAccept { get; set; }
+        public Action<OahuNavigationTarget>? OnPublication { get; set; }
         public Func<OahuNavigationTarget, Task>? OnSettle { get; set; }
         public List<OahuNavigationTarget> Accepted { get; } = [];
         public Task ShowAsync(OahuNavigationTarget target, CancellationToken token) =>
@@ -36,6 +37,7 @@ internal static class PresenterChecks
                     FailAccept = false;
                     throw new InvalidOperationException("injected mount release failure");
                 }
+                OnPublication?.Invoke(target);
                 Accepted.Add(target);
             });
         }
@@ -130,9 +132,10 @@ internal static class PresenterChecks
         await presenter.ObserveAsync(e2, rollback.Revision, "home", ["home"]);
         Assert(router.HistoryCount == 8, "Router failed to recover after rollback");
 
+        await CheckPublicationReentrancy();
         await CheckRapidNativePops();
         await CheckAbandonedPresentation();
-        await CheckEpochInitializedBeforeAttachmentReturns();
+        await CheckPublicAttachInitializesEpochBeforePublication();
         await CheckPresentationReadiness();
         await CheckRollbackSettlementFailure();
         await CheckTransitionContext();
@@ -141,7 +144,7 @@ internal static class PresenterChecks
         Console.WriteLine("PASS: attachment epochs, recreation, tab selection, modal stack, rapid native pops, rollback, shape preflight");
     }
 
-    private static async Task CheckEpochInitializedBeforeAttachmentReturns()
+    private static async Task CheckPublicAttachInitializesEpochBeforePublication()
     {
         using var presenter = ProbeRouter.CreatePresenter();
         await using var router = new ProbeRouter(presenter);
@@ -179,6 +182,8 @@ internal static class PresenterChecks
             await Ack(presenter, epoch, frame);
             await start.WaitAsync(timeout);
             Assert(!attaching.IsCompleted, "The first observation must be accepted before Attach returns");
+            finishDetaching.Set();
+            Assert(await attaching.WaitAsync(timeout) == epoch, "Attach returned a different epoch than it assigned");
         }
         finally
         {
@@ -310,6 +315,68 @@ internal static class PresenterChecks
         var settle = await settleFailure.Task.WaitAsync(timeout);
         Assert(apply.OperationId == settle.OperationId && router.HistoryCount == 1 && router.CurrentBranch == "home",
             "Rollback cleanup failed under a different operation identifier or rewrote history");
+    }
+
+    private static async Task CheckPublicationReentrancy()
+    {
+        using var presenter = ProbeRouter.CreatePresenter();
+        await using var router = new ProbeRouter(presenter);
+        var surface = new Surface();
+        var epoch = presenter.Attach(surface);
+        var timeout = TimeSpan.FromSeconds(5);
+        var published = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var workerResult = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? laterObservation = null;
+        var inlineRejected = false;
+        var workerFinishedDuringPublication = false;
+
+        static bool RejectsReentry(Action report)
+        {
+            try { report(); }
+            catch (InvalidOperationException e) when (e.Message.Contains("surface publication callback"))
+            {
+                return true;
+            }
+            return false;
+        }
+
+        bool RejectsReports(OahuNavigationTarget frame) =>
+            RejectsReentry(() => Ack(presenter, epoch, frame).GetAwaiter().GetResult()) &&
+            RejectsReentry(() => presenter.ReportPresentationFailure(epoch, frame.Revision, "Reentrant failure."));
+
+        surface.OnPublication = frame =>
+        {
+            surface.OnPublication = null;
+            inlineRejected = RejectsReports(frame);
+
+            var worker = new Thread(() =>
+            {
+                try { workerResult.TrySetResult(RejectsReports(frame)); }
+                catch (Exception error) { workerResult.TrySetException(error); }
+            }) { IsBackground = true };
+            worker.Start();
+            workerFinishedDuringPublication = workerResult.Task.Wait(timeout);
+
+            // This work inherits the same context. Once publication returns, it can report a real pop.
+            laterObservation = Task.Run(async () =>
+            {
+                await published.Task;
+                var entries = frame.Branches[frame.Branch].Select(entry => entry.Id).ToArray();
+                await presenter.ObserveAsync(epoch, frame.Revision, frame.Branch, entries[..^1]);
+            });
+        };
+
+        var start = router.StartAsync();
+        await Ack(presenter, epoch, await surface.Next());
+        await start.WaitAsync(timeout + timeout);
+        published.SetResult();
+        await (laterObservation ?? throw new Exception("Publication did not queue the later observation")).WaitAsync(timeout);
+
+        Assert(inlineRejected, "A surface publication reentered the presenter on the same thread");
+        Assert(workerFinishedDuringPublication && await workerResult.Task.WaitAsync(timeout),
+            "A worker started by surface publication blocked or reentered instead of being rejected");
+        Assert(router.HistoryCount == 2 && router.CurrentEntryIds.SequenceEqual(["home"]),
+            "A deferred observation inherited the reentrancy restriction after publication completed");
     }
 
     private static async Task CheckRapidNativePops()

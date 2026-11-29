@@ -105,6 +105,10 @@ public struct ShellScreen: View {
                     Text(observedSettledStackRestore ? "Settled stack restored Game" : "Waiting for settled stack restore")
                         .accessibilityIdentifier("probe-settled-stack-restore")
                 }
+                if ProcessInfo.processInfo.arguments.contains("--probe-refresh-presentation") {
+                    Button("Refresh presentation") { model.runCommand("refresh-presentation") }
+                        .accessibilityIdentifier("probe-refresh-presentation")
+                }
                 if Self.holdsGameSettlement {
                     Text("taken back=\(diagnostics.pushesTakenBack) restored=\(diagnostics.pushesRestored)").accessibilityIdentifier("probe-taken-back")
                         .onChange(of: diagnostics.gesturesBegan, initial: true) { _, count in gesturesBegan = count }

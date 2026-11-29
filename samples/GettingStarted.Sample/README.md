@@ -8,7 +8,7 @@ external ingress, deferred persistence, tabs, auth, Shell, or Prism.
 Routes, the navigation model, pages, and MAUI registration live together here
 so a new reader can see the complete minimum setup. In a larger application,
 routes, policies, topology, and view models that request typed destinations can
-move into a plain `net10.0` project while the MAUI project keeps pages,
+move into a plain `net11.0` project while the MAUI project keeps pages,
 lifecycle, native presentation, and platform services.
 
 The sample maps one route to one page for clarity. [Why
@@ -20,9 +20,10 @@ return to the [repository README](../../README.md).
 
 ## Requirements
 
-- .NET SDK `10.0.403`
-- MAUI workload set `10.0.402.1`
-- JDK 21 for Android
+- .NET SDK `11.0.100`
+- MAUI workload set `11.0.100.1`
+- JDK 21 and Android SDK Platform 37 for Android builds
+- Xcode 27.2 for Apple builds
 - Android API 28+, iOS 15+, or Mac Catalyst 17+
 
 The repository `global.json` pins the SDK and workload set.
@@ -34,11 +35,11 @@ From the repository root:
 ```sh
 dotnet build samples/GettingStarted.Sample/GettingStarted.Sample.csproj \
   -c Debug \
-  -f net10.0-maccatalyst \
+  -f net11.0-maccatalyst \
   -warnaserror
 ```
 
-Substitute `net10.0-android` or `net10.0-ios` for another supported target.
+Substitute `net11.0-android` or `net11.0-ios` for another supported target.
 Launch the selected target through Rider or the normal MAUI run workflow.
 
 ## Expected behavior

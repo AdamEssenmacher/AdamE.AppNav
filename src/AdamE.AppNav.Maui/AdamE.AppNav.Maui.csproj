@@ -2,8 +2,9 @@
 
 	<PropertyGroup>
 		<PublishAot>false</PublishAot>
-		<PublishTrimmed>false</PublishTrimmed>
-		<TargetFrameworks>net10.0;net10.0-android;net10.0-ios;net10.0-maccatalyst</TargetFrameworks>
+		<!-- Apple workload targets select the trim mode. Clear any value inherited from the publishing app. -->
+		<PublishTrimmed />
+		<TargetFrameworks>net11.0;net11.0-android;net11.0-ios;net11.0-maccatalyst</TargetFrameworks>
 
 		<UseMaui>true</UseMaui>
 		<SingleProject>true</SingleProject>
@@ -35,7 +36,6 @@
 	<ItemGroup>
 		<PackageReference Include="Microsoft.Maui.Controls" Version="$(MauiVersion)" />
 		<PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="5.6.0" PrivateAssets="all" />
-		<PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.0" />
 	</ItemGroup>
 
 	<ItemGroup>
@@ -44,7 +44,9 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<!-- Keep node traversal identical to core without exposing core internals to the production adapter. -->
+		<!-- Share implementation with core without exposing its internals to the production adapter. -->
+		<Compile Include="..\AdamE.AppNav\Internal\OperationShutdown.cs"
+		         Link="Internal\OperationShutdown.cs" />
 		<Compile Include="..\AdamE.AppNav\Navigation\PresentedRouteTraversal.cs"
 		         Link="Navigation\PresentedRouteTraversal.cs" />
 	</ItemGroup>

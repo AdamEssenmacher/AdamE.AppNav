@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
-using System.Globalization;
 using System.Linq;
 using System.Text;
+using AdamE.AppNav.Routing;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -1293,7 +1293,7 @@ internal sealed class ParsedRouteTemplate
                 return false;
             }
 
-            if (constraint is not null && !allowCustomConstraints && !BuiltInConstraints.Contains(constraint))
+            if (constraint is not null && !allowCustomConstraints && !BuiltInRouteConstraints.Definitions.ContainsKey(constraint))
             {
                 error = $"Route constraint '{constraint}' is not supported by source-generated routes.";
                 return false;
@@ -1362,36 +1362,12 @@ internal sealed class ParsedRouteTemplate
             return StringComparer.Ordinal.Equals(left.LiteralValue, right.LiteralValue);
 
         if (left.LiteralValue is not null && right.ParameterName is not null)
-            return ConstraintSatisfiesLiteral(left.LiteralValue, right.Constraint);
+            return BuiltInRouteConstraints.MaySatisfyLiteral(left.LiteralValue, right.Constraint);
 
         if (right.LiteralValue is not null && left.ParameterName is not null)
-            return ConstraintSatisfiesLiteral(right.LiteralValue, left.Constraint);
+            return BuiltInRouteConstraints.MaySatisfyLiteral(right.LiteralValue, left.Constraint);
 
-        return BuiltInConstraints.CanOverlap(left.Constraint, right.Constraint);
-    }
-
-    private static bool ConstraintSatisfiesLiteral(string literal, string? constraint)
-    {
-        if (constraint is null)
-            return true;
-
-        switch (constraint.ToLowerInvariant())
-        {
-            case "int":
-                return int.TryParse(literal, NumberStyles.Integer, CultureInfo.InvariantCulture, out _);
-            case "long":
-                return long.TryParse(literal, NumberStyles.Integer, CultureInfo.InvariantCulture, out _);
-            case "guid":
-                return Guid.TryParse(literal, out _);
-            case "bool":
-                return bool.TryParse(literal, out _);
-            case "decimal":
-                return decimal.TryParse(literal, NumberStyles.Number, CultureInfo.InvariantCulture, out _);
-            case "alpha":
-                return literal.Length > 0 && literal.All(char.IsLetter);
-            default:
-                return true;
-        }
+        return BuiltInRouteConstraints.CanOverlap(left.Constraint, right.Constraint);
     }
 
     private TemplateSegment? SegmentAt(int index)
@@ -1487,61 +1463,6 @@ internal sealed class TemplateSegment
     public static TemplateSegment CatchAll(string name)
     {
         return new TemplateSegment(null, name, null, false, true);
-    }
-}
-
-internal static class BuiltInConstraints
-{
-    private static readonly HashSet<string> Names = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "int",
-        "long",
-        "guid",
-        "bool",
-        "decimal",
-        "alpha"
-    };
-
-    public static bool Contains(string name)
-    {
-        return Names.Contains(name);
-    }
-
-    public static bool CanOverlap(string? left, string? right)
-    {
-        if (left is null || right is null)
-            return true;
-
-        if (StringComparer.OrdinalIgnoreCase.Equals(left, right))
-            return true;
-
-        if (IsNumericOrGuidConstraint(left) && IsNumericOrGuidConstraint(right))
-            return true;
-
-        return PairEquals(left, right, "bool", "alpha") || PairEquals(left, right, "alpha", "guid");
-    }
-
-    private static bool IsNumericConstraint(string constraint)
-    {
-        return StringComparer.OrdinalIgnoreCase.Equals(constraint, "int") ||
-               StringComparer.OrdinalIgnoreCase.Equals(constraint, "long") ||
-               StringComparer.OrdinalIgnoreCase.Equals(constraint, "decimal");
-    }
-
-    private static bool IsNumericOrGuidConstraint(string constraint)
-    {
-        // Guid.TryParse accepts N-format values, including this numeric witness:
-        // 00000000000000000000000000000001.
-        return IsNumericConstraint(constraint) ||
-               StringComparer.OrdinalIgnoreCase.Equals(constraint, "guid");
-    }
-
-    private static bool PairEquals(string left, string right, string first, string second)
-    {
-        return (StringComparer.OrdinalIgnoreCase.Equals(left, first) &&
-                StringComparer.OrdinalIgnoreCase.Equals(right, second)) ||
-               (StringComparer.OrdinalIgnoreCase.Equals(left, second) &&
-                StringComparer.OrdinalIgnoreCase.Equals(right, first));
     }
 }
 

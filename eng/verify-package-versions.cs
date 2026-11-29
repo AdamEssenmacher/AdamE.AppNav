@@ -1,4 +1,4 @@
-#:property TargetFramework=net10.0
+#:property TargetFramework=net11.0
 #:property TreatWarningsAsErrors=true
 
 using System.IO.Compression;
@@ -67,7 +67,7 @@ internal static class Program
 
         VerifyAssembly(
             "AdamE.AppNav",
-            RequireEntry(corePackage, "lib/net10.0/AdamE.AppNav.dll"),
+            RequireEntry(corePackage, "lib/net11.0/AdamE.AppNav.dll"),
             expectedInformationalVersion);
         VerifyAssembly(
             "AdamE.AppNav",
@@ -76,27 +76,27 @@ internal static class Program
 
         VerifyAssembly(
             "AdamE.AppNav.Maui",
-            RequireEntry(mauiPackage, "lib/net10.0/AdamE.AppNav.Maui.dll"),
+            RequireEntry(mauiPackage, "lib/net11.0/AdamE.AppNav.Maui.dll"),
             expectedInformationalVersion);
         VerifyAssembly(
             "AdamE.AppNav.Maui",
             RequireSingleMatchingEntry(
                 mauiPackage,
-                "^lib/net10\\.0-android[^/]*/AdamE\\.AppNav\\.Maui\\.dll$",
+                "^lib/net11\\.0-android[^/]*/AdamE\\.AppNav\\.Maui\\.dll$",
                 "the MAUI Android assembly"),
             expectedInformationalVersion);
         VerifyAssembly(
             "AdamE.AppNav.Maui",
             RequireSingleMatchingEntry(
                 mauiPackage,
-                "^lib/net10\\.0-ios[^/]*/AdamE\\.AppNav\\.Maui\\.dll$",
+                "^lib/net11\\.0-ios[^/]*/AdamE\\.AppNav\\.Maui\\.dll$",
                 "the MAUI iOS assembly"),
             expectedInformationalVersion);
         VerifyAssembly(
             "AdamE.AppNav.Maui",
             RequireSingleMatchingEntry(
                 mauiPackage,
-                "^lib/net10\\.0-maccatalyst[^/]*/AdamE\\.AppNav\\.Maui\\.dll$",
+                "^lib/net11\\.0-maccatalyst[^/]*/AdamE\\.AppNav\\.Maui\\.dll$",
                 "the MAUI Mac Catalyst assembly"),
             expectedInformationalVersion);
         VerifyAssembly(

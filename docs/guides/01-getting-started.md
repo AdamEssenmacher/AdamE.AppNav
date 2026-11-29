@@ -28,16 +28,17 @@ route, entry, plan, presentation, and provenance.
 The sample keeps routes, the navigation model, pages, and MAUI composition in
 one project so the minimum setup is visible. A layered application can move its
 routes, route metadata, navigation model, policies, and view models that
-request typed destinations into a plain `net10.0` project while the MAUI
+request typed destinations into a plain `net11.0` project while the MAUI
 project retains pages, lifecycle, native presentation, and platform services.
 See [Application architecture and
 testing](03-application-architecture-and-testing.md).
 
 ## Requirements
 
-- .NET SDK `10.0.403`
-- MAUI workload set `10.0.402.1`
-- JDK 21 for Android
+- .NET SDK `11.0.100`
+- MAUI workload set `11.0.100.1`
+- JDK 21 and Android SDK Platform 37 for Android builds
+- Xcode 27.2 for Apple builds
 - Android API 28+, iOS 15+, or Mac Catalyst 17+
 
 The repository `global.json` pins the SDK and workload set. Preview packages are
@@ -52,11 +53,11 @@ From the repository root, build a supported target:
 ```sh
 dotnet build samples/GettingStarted.Sample/GettingStarted.Sample.csproj \
   -c Debug \
-  -f net10.0-maccatalyst \
+  -f net11.0-maccatalyst \
   -warnaserror
 ```
 
-Substitute `net10.0-android` or `net10.0-ios` as appropriate. Launch from Rider
+Substitute `net11.0-android` or `net11.0-ios` as appropriate. Launch from Rider
 or use the normal MAUI target run workflow for the selected platform.
 
 When the app opens:
@@ -187,9 +188,13 @@ protected override Window CreateWindow(IActivationState? activationState)
 }
 ```
 
-`Start` schedules and observes startup internally. `StartAsync` exists for tests
-and explicit coordination. Keep the window ID consistent with the model and any
-targeted requests.
+`Start` schedules and observes startup internally. If startup fails and the
+window still shows its original page, AppNav displays a generic error page.
+Set `AppNavStartupOptions.OnStartupFailed` in `AddAppNavStartup` to supply your
+own failure UI or reporting. The callback receives the window, window ID, and
+exception on the UI thread and takes responsibility for handling the failure.
+`StartAsync` returns its result to the caller for explicit coordination.
+Keep the window ID consistent with the model and any targeted requests.
 
 ## Sample file map
 

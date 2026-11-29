@@ -35,7 +35,7 @@ endpoint.
 ./scripts/sonar-scan.sh --no-tests
 ```
 
-The default command scans the portable `net10.0` production graph and collects OpenCover data from the core,
+The default command scans the portable `net11.0` production graph and collects OpenCover data from the core,
 adapter-contract, route-generator, and MAUI-generator test suites. `--no-tests` performs a faster build-only scan.
 Build-only scans upload to the separate SonarQube project `adame-appnav-build`, preserving coverage history in the
 full-analysis project `adame-appnav`. Native MAUI tests, samples, benchmarks, and package-consumer fixtures are

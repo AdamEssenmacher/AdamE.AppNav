@@ -59,6 +59,13 @@ public sealed class AppNavStartupOptions
     /// Creates a complete fallback request envelope for advanced startup coordination.
     /// </summary>
     public Func<IServiceProvider, CancellationToken, ValueTask<RouterNavigationRequest?>>? FallbackRequestFactory { get; set; }
+
+    /// <summary>
+    /// Handles a failure from <see cref="IAppNavStartupService.Start"/> on the UI thread.
+    /// Receives the window, window ID, and original exception. When unset, startup displays
+    /// a generic error page if the window is still showing its original page.
+    /// </summary>
+    public Action<Window, string, Exception>? OnStartupFailed { get; set; }
 }
 
 public enum AppNavStartupOutcome
@@ -127,28 +134,31 @@ internal sealed class AppNavStartupService : IAppNavStartupService
         ArgumentNullException.ThrowIfNull(window);
         ArgumentException.ThrowIfNullOrWhiteSpace(windowId);
 
-        _ = ObserveScheduledStartAsync(windowId, () => MainThread.InvokeOnMainThreadAsync(ScheduleStartAsync));
+        Page? initialPage = null;
+        _ = ObserveScheduledStartAsync(
+            window, windowId, () => MainThread.InvokeOnMainThreadAsync(ScheduleStartAsync), () => initialPage);
 
-        Task ScheduleStartAsync()
+        async Task<AppNavStartupResult?> ScheduleStartAsync()
         {
+            initialPage = window.Page;
             // CreateWindow runs before MAUI installs the new native handler. A reused window may
             // still reference the previous handler, so wait for its next Created event as well.
             if (_windowAttachment.ObserveWindowAndCheckForRecreation(window) ||
                 (window.Handler is null && _windowAttachment.IsAwaitingReplacement(windowId)))
             {
                 window.Created += OnCreated;
-                return Task.CompletedTask;
+                return null;
             }
 
-            return RunStartupAsync();
+            return await RunStartupAsync();
         }
 
-        Task RunStartupAsync() => StartAsync(window, windowId).AsTask();
+        async Task<AppNavStartupResult?> RunStartupAsync() => await StartAsync(window, windowId);
 
         void OnCreated(object? sender, EventArgs args)
         {
             window.Created -= OnCreated;
-            _ = ObserveScheduledStartAsync(windowId, RunStartupAsync);
+            _ = ObserveScheduledStartAsync(window, windowId, RunStartupAsync, () => initialPage);
         }
     }
 
@@ -306,24 +316,67 @@ internal sealed class AppNavStartupService : IAppNavStartupService
         }
     }
 
-    private async Task ObserveScheduledStartAsync(string windowId, Func<Task> startAsync)
+    private async Task ObserveScheduledStartAsync(
+        Window window,
+        string windowId,
+        Func<Task<AppNavStartupResult?>> startAsync,
+        Func<Page?> getInitialPage)
     {
+        Exception? failure;
         try
         {
-            await startAsync().ConfigureAwait(false);
+            AppNavStartupResult? result = await startAsync().ConfigureAwait(false);
+            failure = result is { Outcome: AppNavStartupOutcome.Failed } ? result.Exception : null;
         }
         catch (Exception ex)
         {
-            _diagnostics.WriteFailure(
-                NavigationDiagnosticEventKind.StartupFailed,
-                Guid.NewGuid().ToString("N"),
-                "Scheduled AppNav startup failed.",
-                ex,
-                StartupData(
-                    windowId,
-                    (NavigationDiagnosticDataKeys.StartupOutcome, AppNavStartupOutcome.Failed.ToString())),
-                includeExceptionMessage: true);
+            WriteScheduledStartupFailure(windowId, "Scheduled AppNav startup failed.", ex);
+            failure = ex;
         }
+
+        if (failure is null)
+            return;
+
+        try
+        {
+            await MainThread.InvokeOnMainThreadAsync(() =>
+            {
+                if (_options.OnStartupFailed is { } handler)
+                {
+                    handler(window, windowId, failure);
+                }
+                else if (ReferenceEquals(window.Page, getInitialPage()))
+                {
+                    window.Page = new ContentPage
+                    {
+                        Padding = 24,
+                        Content = new Label
+                        {
+                            Text = "The app couldn't start.",
+                            HorizontalTextAlignment = TextAlignment.Center,
+                            VerticalOptions = LayoutOptions.Center
+                        }
+                    };
+                }
+            }).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            WriteScheduledStartupFailure(windowId, "AppNav startup failure handling failed.", ex);
+        }
+    }
+
+    private void WriteScheduledStartupFailure(string windowId, string message, Exception exception)
+    {
+        _diagnostics.WriteFailure(
+            NavigationDiagnosticEventKind.StartupFailed,
+            Guid.NewGuid().ToString("N"),
+            message,
+            exception,
+            StartupData(
+                windowId,
+                (NavigationDiagnosticDataKeys.StartupOutcome, AppNavStartupOutcome.Failed.ToString())),
+            includeExceptionMessage: true);
     }
 
     private async ValueTask<RouterNavigationRequest?> CreateFallbackRequestAsync(

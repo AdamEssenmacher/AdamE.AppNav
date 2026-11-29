@@ -136,20 +136,15 @@ public struct NavigationShell<EmptyContent: View, Footer: View>: View {
         }
     }
 
-    @ViewBuilder
     private func modalStack(_ modal: ModalProjection) -> some View {
         let key = StackKey.modal(modal.id)
         let content = stack(modal.entries, key: key, presentsRoot: true)
             // While a revision applies, the modal binding refuses dismissal. A swipe that UIKit
             // completed anyway would leave the surface waiting for a sheet that is gone.
             .interactiveDismissDisabled(surface.applying || surface.modalTop.map { back?.intercepts($0) == true } ?? false)
-        // A guarded root takes no transition, like a guarded stack page.
-        if let root = modal.entries.first, let customization, back?.intercepts(root) != true {
-            let context = surface.context(for: root, key: key)
-            applyTransition(customization.transition(context), to: content, context: context, key: key)
-        } else {
-            content
-        }
+        let context = modal.entries.first.map { surface.context(for: $0, key: key) }
+        let transition = context.map { destinationTransition(for: $0, guarded: back?.intercepts($0.entry) == true) }
+        return applyTransition(transition ?? .automatic, to: content, hasSource: hasMatchedSource(context, key: key))
     }
 
     // NavigationSplitView(preferredCompactColumn:) needs iOS 17. The host reports split support only from iOS 17, so on
@@ -216,9 +211,8 @@ public struct NavigationShell<EmptyContent: View, Footer: View>: View {
         // it as the managed close affordance.
         let intercept = !isBranchRoot && back?.intercepts(entry) == true
         let context = surface.context(for: entry, key: key)
-        // A guarded page gets no destination transition. A zoom brings UIKit's interactive zoom dismissal, which pops
-        // the page whatever its Back button, and no public API turns that off for a SwiftUI zoom.
-        return styledDestination(context, key: key, appliesTransition: appliesTransition && !intercept)
+        let transition = destinationTransition(for: context, guarded: intercept || !appliesTransition)
+        return styledDestination(context, key: key, appliesTransition: appliesTransition, transition: transition)
         .background(PageMarker(surface: surface, key: key, entry: entry))
         // Hiding the button also disables the edge swipe and the Back-history menu.
         .navigationBarBackButtonHidden(intercept || surface.withholdsBack(key) || surface.isWaitingForTab(key))
@@ -238,57 +232,75 @@ public struct NavigationShell<EmptyContent: View, Footer: View>: View {
     }
 
     @ViewBuilder
-    private func styledDestination(_ context: NavigationDestinationContext, key: StackKey, appliesTransition: Bool) -> some View {
+    private func styledDestination(_ context: NavigationDestinationContext, key: StackKey, appliesTransition: Bool,
+                                   transition: NavigationDestinationTransition) -> some View {
         let content = OahuMountView(id: context.entry.mount) { UnavailableScreen() }
-        if let customization {
-            let decorated = customization.chrome?(context, AnyView(content)) ?? AnyView(content)
-            if appliesTransition {
-                applyTransition(customization.transition(context), to: decorated, context: context, key: key)
+        let decorated = customization?.chrome?(context, AnyView(content)) ?? AnyView(content)
+        // The sheet root's transition belongs to the presented stack. This role is fixed for the page's lifetime.
+        if appliesTransition {
+            applyTransition(transition, to: decorated, hasSource: hasMatchedSource(context, key: key))
+        } else {
+            decorated
+        }
+    }
+
+    private func destinationTransition(for context: NavigationDestinationContext, guarded: Bool) -> NavigationDestinationTransition {
+        // UIKit's interactive zoom dismissal can bypass the app's replacement Back button.
+        guard !guarded else { return .automatic }
+        return customization?.transition(context) ?? .automatic
+    }
+
+    private func hasMatchedSource(_ context: NavigationDestinationContext?, key: StackKey) -> Bool {
+        guard let context else { return false }
+        return surface.matchedPushContext(for: context.entry, key: key)?.sourceKey != nil
+    }
+
+    @ViewBuilder
+    private func applyTransition(
+        _ style: NavigationDestinationTransition, to content: some View, hasSource: Bool
+    ) -> some View {
+        if #available(iOS 18, *) {
+            let transition = resolvedTransition(style, hasSource: hasSource)
+            // Change the modifier's value when a match or Back policy changes. Changing its type would recreate
+            // the decorated page, including the app's view state, while the same entry is still presented.
+            #if compiler(>=6.4)
+            if #available(iOS 27, *) {
+                content.navigationTransition(AnyNavigationTransition(transition))
             } else {
-                decorated
+                content.navigationTransition(LegacyNavigationTransition(transition: transition))
             }
+            #else
+            content.navigationTransition(LegacyNavigationTransition(transition: transition))
+            #endif
         } else {
             content
         }
     }
 
-    @ViewBuilder
-    private func applyTransition(
-        _ style: NavigationDestinationTransition, to content: some View,
-        context: NavigationDestinationContext, key: StackKey
-    ) -> some View {
-        let push = surface.matchedPushContext(for: context.entry, key: key)
-        switch style {
-        case .automatic:
-            content
-        case let .native(transition):
-            if #available(iOS 18, *),
-               !transition.requiresSource || push?.sourceKey != nil,
-               let nativeStyle = transition.value as? any NavigationTransition {
-                #if compiler(>=6.4)
-                if #available(iOS 27, *) {
-                    content.navigationTransition(AnyNavigationTransition(nativeStyle))
-                } else {
-                    legacyNativeTransition(nativeStyle, on: content)
-                }
-                #else
-                legacyNativeTransition(nativeStyle, on: content)
-                #endif
-            } else {
-                content
-            }
-        case let .zoom(sourceID, namespace):
-            if #available(iOS 18, *), push?.sourceKey != nil {
-                content.navigationTransition(.zoom(sourceID: sourceID, in: namespace))
-            } else {
-                content
-            }
-        }
-    }
-
     @available(iOS 18, *)
-    private func legacyNativeTransition(_ style: some NavigationTransition, on content: some View) -> AnyView {
-        AnyView(content.navigationTransition(style))
+    private func resolvedTransition(_ style: NavigationDestinationTransition, hasSource: Bool) -> any NavigationTransition {
+        switch style {
+        case let .native(transition) where !transition.requiresSource || hasSource:
+            if let nativeStyle = transition.value as? any NavigationTransition {
+                return nativeStyle
+            }
+        case let .zoom(sourceID, namespace) where hasSource:
+            return .zoom(sourceID: sourceID, in: namespace)
+        default:
+            break
+        }
+        return .automatic
+    }
+}
+
+/// Before iOS 27, forward the SDK's underscored protocol requirement to the selected native transition.
+/// This adapter only erases its type. SwiftUI still supplies the transition outputs.
+@available(iOS 18, *)
+private struct LegacyNavigationTransition: NavigationTransition {
+    let transition: any NavigationTransition
+
+    func _outputs(for inputs: _NavigationTransitionInputs) -> _NavigationTransitionOutputs {
+        transition._outputs(for: inputs)
     }
 }
 

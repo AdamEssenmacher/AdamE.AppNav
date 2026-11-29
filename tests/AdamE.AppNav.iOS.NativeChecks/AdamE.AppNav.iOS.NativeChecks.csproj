@@ -2,7 +2,7 @@
 
   <!-- Native checks of the UIKit presenter, in a plain UIKit app on a simulator: eng/run-ios-native-checks.sh. -->
   <PropertyGroup>
-    <TargetFramework>net10.0-ios</TargetFramework>
+    <TargetFramework>net11.0-ios</TargetFramework>
     <OutputType>Exe</OutputType>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>

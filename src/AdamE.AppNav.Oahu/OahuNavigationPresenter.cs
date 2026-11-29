@@ -40,12 +40,21 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
         public void End() => Interlocked.Exchange(ref available, 0);
     }
 
+    private sealed class Publication
+    {
+        // Posted work can inherit this scope and run after publication has returned.
+        public volatile bool Active = true;
+    }
+
     private const long MaxAcknowledgementTimeoutMilliseconds = uint.MaxValue - 1;
 
     private readonly object gate = new();
     private readonly TimeSpan timeout;
     private readonly Func<RouteEntry, string>? screenName;
     private readonly AsyncLocal<Interaction?> interaction = new();
+    private readonly AsyncLocal<Publication?> publicationContext = new();
+    // Read only while holding gate, including when a callback changes execution context.
+    private bool publishing;
     private IRouterNavigator? router;
     private Attachment? host;
     private TaskCompletionSource attached = NewSignal();
@@ -88,6 +97,7 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
     /// </remarks>
     public void Bind(IRouterNavigator navigator)
     {
+        ThrowIfPublishing();
         ArgumentNullException.ThrowIfNull(navigator);
         lock (gate)
         {
@@ -102,6 +112,7 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
     public async ValueTask<NavigationResult> NavigateFromAsync(RouterNavigationRequest request,
         string sourceEntryId, string sourceKey, CancellationToken cancellationToken = default)
     {
+        ThrowIfPublishing();
         ArgumentNullException.ThrowIfNull(request);
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceKey);
         IRouterNavigator navigator;
@@ -124,18 +135,35 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
     }
 
     /// <summary>Capture the returned epoch in callbacks from this host, including delayed callbacks.</summary>
+    /// <remarks>Use <see cref="Attach(IOahuNavigationSurface, Func{CancellationToken, Task}, Action{long})"/>
+    /// when a presentation can start before this call returns.</remarks>
     public long Attach(IOahuNavigationSurface surface) => Attach(surface, waitUntilReady: null);
 
     /// <summary>Attaches a host that can wait for temporary unavailability before a presentation is staged.</summary>
     /// <param name="surface">The native host attachment.</param>
     /// <param name="waitUntilReady">Waits for the host to be ready. The token cancels on detachment or caller cancellation.</param>
+    /// <remarks>Use <see cref="Attach(IOahuNavigationSurface, Func{CancellationToken, Task}, Action{long})"/>
+    /// when a presentation can start before this call returns.</remarks>
     public long Attach(IOahuNavigationSurface surface, Func<CancellationToken, Task>? waitUntilReady) =>
-        Attach(surface, waitUntilReady, initializeEpoch: null);
+        AttachCore(surface, waitUntilReady, initializeEpoch: null);
 
-    // The initializer runs under gate. It only assigns the surface's epoch and wires its callbacks.
-    internal long Attach(IOahuNavigationSurface surface, Func<CancellationToken, Task>? waitUntilReady,
+    /// <summary>Assigns the host its epoch before making the host available to navigation.</summary>
+    /// <param name="surface">The native host attachment.</param>
+    /// <param name="waitUntilReady">An optional wait for host readiness. The token cancels on detachment or caller cancellation.</param>
+    /// <param name="initializeEpoch">Stores the epoch and wires callbacks for this attachment, including delayed callbacks.
+    /// The initializer runs synchronously under the presenter lock. It must avoid blocking and calling back into the presenter.</param>
+    /// <returns>The epoch supplied to <paramref name="initializeEpoch"/>.</returns>
+    public long Attach(IOahuNavigationSurface surface, Func<CancellationToken, Task>? waitUntilReady,
+        Action<long> initializeEpoch)
+    {
+        ArgumentNullException.ThrowIfNull(initializeEpoch);
+        return AttachCore(surface, waitUntilReady, initializeEpoch);
+    }
+
+    private long AttachCore(IOahuNavigationSurface surface, Func<CancellationToken, Task>? waitUntilReady,
         Action<long>? initializeEpoch)
     {
+        ThrowIfPublishing();
         ArgumentNullException.ThrowIfNull(surface);
         Attachment? previous;
         Attachment current;
@@ -156,6 +184,7 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
 
     public void Detach(long epoch)
     {
+        ThrowIfPublishing();
         Attachment previous;
         lock (gate)
         {
@@ -189,6 +218,7 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
     public async ValueTask ApplyAsync(NavigationPlan plan, NavigationPresentationContext context,
         CancellationToken cancellationToken = default)
     {
+        ThrowIfPublishing();
         if (plan.Kind == NavigationPlanKind.Reconcile)
         {
             await AcceptReconciliationAsync(plan.TargetState, context, cancellationToken).ConfigureAwait(false);
@@ -335,6 +365,7 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
     /// </remarks>
     public void ReportPresentationFailure(long epoch, long revision, string reason)
     {
+        ThrowIfPublishing();
         lock (gate)
         {
             if (pending is not { } stage || stage.Host.Epoch != epoch || stage.Target.Revision != revision)
@@ -345,7 +376,7 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
     }
 
     /// <summary>Report settled native state; a canceled gesture reports its original state.</summary>
-    /// <param name="epoch">The epoch <see cref="Attach"/> returned for the reporting host.</param>
+    /// <param name="epoch">The epoch assigned to the reporting host by <see cref="Attach"/>.</param>
     /// <param name="revision">The staged revision the reading belongs to.</param>
     /// <param name="branch">The selected branch, or a split's primary column.</param>
     /// <param name="entries">The entry IDs of that stack, bottom first.</param>
@@ -358,6 +389,7 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
         string? modalId = null, IReadOnlyList<string>? modalEntries = null,
         IReadOnlyList<string>? secondaryEntries = null, SplitColumn? compactColumn = null)
     {
+        ThrowIfPublishing();
         var actual = new SurfaceObservation(branch, entries, string.IsNullOrEmpty(modalId) ? null : modalId,
             modalEntries ?? [], secondaryEntries ?? [], compactColumn);
         lock (gate)
@@ -459,15 +491,36 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
 
         bool ApplyIfCurrent(Action apply)
         {
+            ThrowIfPublishing();
             lock (gate)
             {
                 token.ThrowIfCancellationRequested();
                 if (!ReferenceEquals(host, stage.Host) || !ReferenceEquals(observed, stage))
                     return false;
-                apply();
-                return true;
+                var previous = publicationContext.Value;
+                var publication = new Publication();
+                publicationContext.Value = publication;
+                publishing = true;
+                try
+                {
+                    apply();
+                    return true;
+                }
+                finally
+                {
+                    publishing = false;
+                    publication.Active = false;
+                    publicationContext.Value = previous;
+                }
             }
         }
+    }
+
+    private void ThrowIfPublishing()
+    {
+        if ((Monitor.IsEntered(gate) && publishing) || publicationContext.Value is { Active: true })
+            throw new InvalidOperationException(
+                "The presenter cannot be called from a surface publication callback. Call it after publication returns.");
     }
 
     private void RememberSettlement(string operationId, Presentation stage)
@@ -480,6 +533,7 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
     async ValueTask INavigationPresentationSettlement.OnPresentationSettledAsync(NavigationState state,
         string operationId)
     {
+        ThrowIfPublishing();
         Presentation? settled;
         lock (gate) awaitingSettlement.Remove(operationId, out settled);
         if (settled is not null && ReferenceEquals(settled.State, state))
@@ -511,6 +565,7 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
 
     public void Dispose()
     {
+        ThrowIfPublishing();
         Attachment? previous;
         lock (gate)
         {
