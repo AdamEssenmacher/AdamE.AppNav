@@ -1126,6 +1126,51 @@ public sealed class MauiFileDeferredNavigationRequestStoreTests
     }
 
     [Fact]
+    public async Task ReplayAcknowledgement_BuildsOneSnapshotPerRetainedRequestWhenFileFits()
+    {
+        var routes = RouteTable.Create(builder => builder.MapRoute<TestRoute>("/stores/{id}"));
+        var directory = CreateStoreDirectory();
+        Directory.CreateDirectory(directory);
+        var metadataSerializer = new PassThroughMetadataSerializer();
+        var options = new MauiFileDeferredNavigationRequestStoreOptions
+        {
+            Path = Path.Combine(directory, "deferred-requests.json"),
+            BaseUri = BaseUri,
+            MetadataSerializer = metadataSerializer
+        };
+
+        try
+        {
+            var store = new MauiFileDeferredNavigationRequestStore(routes, options);
+            foreach (string id in new[] { "first", "second", "third" })
+            {
+                await store.EnqueueAsync(RouterNavigationRequest.FromRoute(
+                    new TestRoute(id),
+                    NavigationRequestSource.AppLink,
+                    metadata: new Dictionary<string, object?> { ["request-id"] = id }));
+            }
+
+            await using var lease = await store.AcquireReplayLeaseAsync();
+            Assert.Equal(3, lease.Requests.Count);
+            int callsBeforeAcknowledgement = metadataSerializer.SerializeCalls;
+
+            await lease.AcknowledgeAsync(0);
+
+            Assert.Equal(2, metadataSerializer.SerializeCalls - callsBeforeAcknowledgement);
+            var reopened = new MauiFileDeferredNavigationRequestStore(routes, options);
+            await using var remaining = await reopened.AcquireReplayLeaseAsync();
+            Assert.Collection(
+                remaining.Requests,
+                request => Assert.Equal(new TestRoute("second"), request.Route),
+                request => Assert.Equal(new TestRoute("third"), request.Route));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Persistence_IsBoundedByFileSizeAndLeavesNoPartialTarget()
     {
         var routes = RouteTable.Create(builder => builder.MapRoute<TestRoute>("/stores/{id}"));
@@ -1157,6 +1202,40 @@ public sealed class MauiFileDeferredNavigationRequestStoreTests
             Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
             Assert.Contains(events, diagnosticEvent =>
                 diagnosticEvent.Kind == NavigationDiagnosticEventKind.DeferredRequestStoreOverflowed);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Enqueue_DropsOldestWhenIndividuallyFittingRequestsExceedFileSizeTogether()
+    {
+        var routes = RouteTable.Create(builder => builder.MapRoute<TestRoute>("/stores/{id}"));
+        var directory = CreateStoreDirectory();
+        Directory.CreateDirectory(directory);
+        var options = new MauiFileDeferredNavigationRequestStoreOptions
+        {
+            Path = Path.Combine(directory, "deferred-requests.json"),
+            BaseUri = BaseUri,
+            MaximumFileSize = 1024
+        };
+        var older = new TestRoute(new string('a', 600));
+        var newer = new TestRoute(new string('b', 600));
+
+        try
+        {
+            var store = new MauiFileDeferredNavigationRequestStore(routes, options);
+            await store.EnqueueAsync(RouterNavigationRequest.FromRoute(older, NavigationRequestSource.AppLink));
+            Assert.InRange(new FileInfo(options.Path).Length, 1, options.MaximumFileSize);
+
+            await store.EnqueueAsync(RouterNavigationRequest.FromRoute(newer, NavigationRequestSource.AppLink));
+
+            Assert.InRange(new FileInfo(options.Path).Length, 1, options.MaximumFileSize);
+            var reopened = new MauiFileDeferredNavigationRequestStore(routes, options);
+            await using var lease = await reopened.AcquireReplayLeaseAsync();
+            Assert.Equal(newer, Assert.Single(lease.Requests).Route);
         }
         finally
         {
@@ -1548,7 +1627,13 @@ public sealed class MauiFileDeferredNavigationRequestStoreTests
 
     private sealed class PassThroughMetadataSerializer : INavigationRequestMetadataSerializer
     {
-        public IReadOnlyDictionary<string, object?>? Serialize(IReadOnlyDictionary<string, object?> metadata) => metadata;
+        public int SerializeCalls { get; private set; }
+
+        public IReadOnlyDictionary<string, object?>? Serialize(IReadOnlyDictionary<string, object?> metadata)
+        {
+            SerializeCalls++;
+            return metadata;
+        }
 
         public IReadOnlyDictionary<string, object?>? Deserialize(IReadOnlyDictionary<string, object?> metadata) => metadata;
     }
