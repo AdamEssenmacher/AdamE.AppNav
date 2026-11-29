@@ -254,6 +254,36 @@ public sealed class DeferredNavigationRequestReplayerTests
     }
 
     [Fact]
+    public async Task ReplayAsync_ClearDuringNavigationSkipsRemainingSnapshotAndPreservesNewRequests()
+    {
+        var store = new InMemoryDeferredNavigationRequestStore();
+        var first = RouterNavigationRequest.FromRoute(new TestRoutes.StoreRoute("first"), NavigationRequestSource.AppLink);
+        var second = RouterNavigationRequest.FromRoute(new TestRoutes.StoreRoute("second"), NavigationRequestSource.Push);
+        await store.EnqueueAsync(first);
+        await store.EnqueueAsync(second);
+
+        var navigator = new RecordingRouterNavigator(async (request, cancellationToken) =>
+        {
+            await store.ClearAsync(cancellationToken);
+            await store.EnqueueAsync(first with { Timestamp = first.Timestamp.AddTicks(1) }, cancellationToken);
+            return new NavigationResult(
+                request.Route!,
+                new NavigationPlan(NavigationState.Empty),
+                NavigationState.Empty,
+                Presented: true);
+        });
+        var replayer = new DeferredNavigationRequestReplayer(store, navigator);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        DeferredNavigationReplayResult result = await replayer.ReplayAsync(timeout.Token);
+
+        Assert.Equal(new DeferredNavigationReplayResult(1, 1, 0), result);
+        Assert.Equal([first], navigator.Calls);
+        RouterNavigationRequest remaining = Assert.Single(await SnapshotAsync(store));
+        Assert.Equal(first with { Timestamp = first.Timestamp.AddTicks(1) }, remaining);
+    }
+
+    [Fact]
     public async Task ReplayAsync_CancellationRequeuesFailedAndUnattemptedRequestsInOrder()
     {
         var store = new InMemoryDeferredNavigationRequestStore();

@@ -15,7 +15,17 @@ public interface IDeferredNavigationRequestLease : IAsyncDisposable
     IReadOnlyList<RouterNavigationRequest> Requests { get; }
 
     /// <summary>
-    /// Durably removes a successfully replayed request from the store.
+    /// Gets whether the store cleared this snapshot.
+    /// </summary>
+    /// <remarks>
+    /// Check this immediately before starting each navigation. A false result admits that attempt.
+    /// If the lease is later invalidated, it can still acknowledge that attempt. The snapshot and its indices
+    /// remain stable. Stores that support clearing during replay should implement this property on their leases.
+    /// </remarks>
+    bool IsInvalidated => false;
+
+    /// <summary>
+    /// Durably removes a successfully replayed request from the store, if it is still present.
     /// </summary>
     /// <param name="requestIndex">The index of the request in <see cref="Requests"/>.</param>
     /// <param name="cancellationToken">A token that can cancel acknowledgement.</param>
