@@ -1,5 +1,3 @@
-using System.Globalization;
-
 namespace AdamE.AppNav.Routing;
 
 internal sealed class RouteConstraintRegistry
@@ -11,7 +9,7 @@ internal sealed class RouteConstraintRegistry
         _constraints = constraints;
     }
 
-    public static RouteConstraintRegistry BuiltIn { get; } = new(CreateBuiltInConstraints());
+    public static RouteConstraintRegistry BuiltIn { get; } = new(BuiltInRouteConstraints.Definitions);
 
     public bool Contains(string name)
     {
@@ -26,9 +24,9 @@ internal sealed class RouteConstraintRegistry
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(matches);
 
-        if (_constraints.TryGetValue(name, out RouteConstraint? existing))
+        if (_constraints.ContainsKey(name))
         {
-            string message = existing.IsBuiltIn
+            string message = BuiltInRouteConstraints.Definitions.ContainsKey(name)
                 ? $"Route constraint '{name}' is built in and cannot be redefined."
                 : $"Route constraint '{name}' is already registered.";
             throw new ArgumentException(message, nameof(name));
@@ -44,7 +42,7 @@ internal sealed class RouteConstraintRegistry
 
         var constraints = new Dictionary<string, RouteConstraint>(_constraints, StringComparer.OrdinalIgnoreCase)
         {
-            [name] = new(matches, false, disjointNames)
+            [name] = new(matches, disjointNames)
         };
 
         return new RouteConstraintRegistry(constraints);
@@ -70,13 +68,7 @@ internal sealed class RouteConstraintRegistry
         RouteConstraint left = Get(leftName);
         RouteConstraint right = rightRegistry.Get(rightName);
 
-        if (left.DisjointWith.Contains(rightName) || right.DisjointWith.Contains(leftName))
-            return false;
-
-        if (left.IsBuiltIn && right.IsBuiltIn)
-            return BuiltInConstraintsCanOverlap(leftName, rightName);
-
-        return true;
+        return !RouteConstraint.AreDisjoint(leftName, left, rightName, right);
     }
 
     private RouteConstraint Get(string name)
@@ -85,64 +77,4 @@ internal sealed class RouteConstraintRegistry
             ? constraint
             : throw new InvalidOperationException($"Route constraint '{name}' is not registered.");
     }
-
-    private static Dictionary<string, RouteConstraint> CreateBuiltInConstraints()
-    {
-        return new Dictionary<string, RouteConstraint>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["int"] = BuiltInConstraint(value =>
-                int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out _)),
-            ["long"] = BuiltInConstraint(value =>
-                long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out _)),
-            ["guid"] = BuiltInConstraint(value => Guid.TryParse(value, out _)),
-            ["bool"] = BuiltInConstraint(value => bool.TryParse(value, out _)),
-            ["decimal"] = BuiltInConstraint(value =>
-                decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture, out _)),
-            ["alpha"] = BuiltInConstraint(value => value.Length > 0 && value.All(char.IsLetter))
-        };
-    }
-
-    private static RouteConstraint BuiltInConstraint(Func<string, bool> matches)
-    {
-        return new RouteConstraint(
-            matches,
-            true,
-            new HashSet<string>(StringComparer.OrdinalIgnoreCase));
-    }
-
-    private static bool BuiltInConstraintsCanOverlap(string left, string right)
-    {
-        if (IsNumericOrGuidConstraint(left) && IsNumericOrGuidConstraint(right))
-            return true;
-
-        return PairEquals(left, right, "bool", "alpha") || PairEquals(left, right, "alpha", "guid");
-    }
-
-    private static bool IsNumericConstraint(string constraint)
-    {
-        return StringComparer.OrdinalIgnoreCase.Equals(constraint, "int") ||
-               StringComparer.OrdinalIgnoreCase.Equals(constraint, "long") ||
-               StringComparer.OrdinalIgnoreCase.Equals(constraint, "decimal");
-    }
-
-    private static bool IsNumericOrGuidConstraint(string constraint)
-    {
-        // Guid.TryParse accepts N-format values, including this numeric witness:
-        // 00000000000000000000000000000001.
-        return IsNumericConstraint(constraint) ||
-               StringComparer.OrdinalIgnoreCase.Equals(constraint, "guid");
-    }
-
-    private static bool PairEquals(string left, string right, string first, string second)
-    {
-        return (StringComparer.OrdinalIgnoreCase.Equals(left, first) &&
-                StringComparer.OrdinalIgnoreCase.Equals(right, second)) ||
-               (StringComparer.OrdinalIgnoreCase.Equals(left, second) &&
-                StringComparer.OrdinalIgnoreCase.Equals(right, first));
-    }
-
-    private sealed record RouteConstraint(
-        Func<string, bool> Matches,
-        bool IsBuiltIn,
-        IReadOnlySet<string> DisjointWith);
 }
