@@ -44,7 +44,9 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<!-- Keep node traversal identical to core without exposing core internals to the production adapter. -->
+		<!-- Share implementation with core without exposing its internals to the production adapter. -->
+		<Compile Include="..\AdamE.AppNav\Internal\OperationShutdown.cs"
+		         Link="Internal\OperationShutdown.cs" />
 		<Compile Include="..\AdamE.AppNav\Navigation\PresentedRouteTraversal.cs"
 		         Link="Navigation\PresentedRouteTraversal.cs" />
 	</ItemGroup>
