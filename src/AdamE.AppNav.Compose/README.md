@@ -27,7 +27,9 @@ The shell reports callback failures through `onBackFailure`, which logs to Andro
 
 The optional `branchLabel` and `unavailableContent` slots customize the branch label and the placeholder for a destination whose mount is unavailable.
 
-To present the modal stack in your own native window, such as a full-screen dialog or a bottom sheet, use the overload that takes `modalHost`. The shell calls it with a `NavigationModalPresentation` and the mounted content, which the host must compose. The shell owns the modal's lifetime: it composes the host for exactly as long as the occurrence is presented. Route every dismissal gesture through `onDismissRequest`. AppNav ignores the request while a transition is pending, which `canDismiss` reports as `false`, and managed Back policy can refuse it. A host must therefore never hide itself. A Material sheet only calls its own `onDismissRequest` after it has hidden, so veto the hidden state and ask AppNav from that veto instead:
+To present the modal stack in your own native window, such as a full-screen dialog or a bottom sheet, use the overload that takes `modalHost`. The shell owns the modal's lifetime and calls the host for as long as the occurrence is presented. Compose `content()` whenever the host is called, including while `canDismiss` is `false`. The shell needs that content to settle before it can acknowledge the projection. If the content has yet to enter composition after two seconds, the shell logs a warning under the `AppNav` tag with the modal ID and revision.
+
+Use `canDismiss` only for dismissal controls and route every dismissal gesture through `onDismissRequest`. AppNav ignores requests while a transition is pending, and managed Back policy can refuse them. Keep the window shown until the shell removes the host. A Material sheet only calls its own `onDismissRequest` after it has hidden, so veto the hidden state and ask AppNav from that veto instead:
 
 ```kotlin
 AppNavNavigationShell(projection, report, modalHost = { presentation, content ->
