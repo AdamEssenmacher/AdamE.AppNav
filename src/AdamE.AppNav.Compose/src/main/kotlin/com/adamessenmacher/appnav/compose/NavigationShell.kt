@@ -28,13 +28,13 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -47,8 +47,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.navigation3.runtime.NavEntry
+import androidx.navigation3.runtime.NavEntryDecorator
 import androidx.navigation3.runtime.rememberDecoratedNavEntries
-import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.scene.SceneInfo
 import androidx.navigation3.scene.SinglePaneSceneStrategy
 import androidx.navigation3.scene.rememberNavigationEventState
@@ -512,31 +512,45 @@ private fun MountedStack(
 ) {
     val entryStates = rememberSaveableStateHolder()
     val history = remember { SceneRenderHistory() }
-    var sceneDisposed by remember { mutableStateOf(false) }
+    var lastReset by remember { mutableLongStateOf(0) }
     val previous = history.shownStack
-    val resetScene = !sceneDisposed && previous != null && previous.revision != stack.revision &&
-        presentation.resetsOrigins &&
+    val resetScene = previous != null && previous.revision != stack.revision && presentation.resetsOrigins &&
         (history.settledStack?.copy(revision = stack.revision) != stack || !history.isStillSettled())
-    if (resetScene) {
-        // Let the outgoing providers save their active state before the new scene reads it.
-        // Replacing both scenes in one composition would look up state before disposal.
-        SideEffect { sceneDisposed = true }
-        return
+    val epoch = if (resetScene) stack.revision else lastReset
+
+    // Move a surviving entry's provider with its content when Nav3's scene is replaced.
+    // An entry still on screen keeps its live registry. Hidden entries restore from the holder.
+    val entryContents = stack.entries.associate { entry ->
+        val entryId = entry.entryId
+        key(entryId) {
+            val content = remember(entryStates) {
+                movableContentOf<@Composable () -> Unit> { body ->
+                    entryStates.SaveableStateProvider(entryId, body)
+                }
+            }
+            entryId to content
+        }
+    }
+    val removeEntryState = remember(entryStates) {
+        NavEntryDecorator<MountedEntry>(onPop = entryStates::removeState) { it.Content() }
     }
     SideEffect {
-        if (sceneDisposed && previous != null) {
-            // A scene reset bypasses Nav3's normal pop cleanup for entries from the old stack.
-            val retained = stack.entries.mapTo(mutableSetOf(), MountedEntry::entryId)
-            previous.entries.map(MountedEntry::entryId).filterNot(retained::contains).forEach(entryStates::removeState)
+        if (resetScene) {
+            // Disposing the old scene bypasses Nav3's pop cleanup for entries still in its stack.
+            for (entry in previous.entries) {
+                if (entry.entryId !in entryContents) entryStates.removeState(entry.entryId)
+            }
         }
         history.shownStack = stack
-        sceneDisposed = false
+        lastReset = epoch
     }
-    StackScene(stack, presentation, animations, origins, allowBackPreview, onBack, unavailableContent,
-        twoPanes, rootsHaveNoUp, entryStates) { seen, isStillSettled ->
-        history.settledStack = seen
-        history.isStillSettled = isStillSettled
-        onSettled(seen)
+    key(epoch) {
+        StackScene(stack, presentation, animations, origins, allowBackPreview, onBack, unavailableContent,
+            twoPanes, rootsHaveNoUp, entryContents, removeEntryState) { seen, isStillSettled ->
+            history.settledStack = seen
+            history.isStillSettled = isStillSettled
+            onSettled(seen)
+        }
     }
 }
 
@@ -551,7 +565,8 @@ private fun StackScene(
     unavailableContent: @Composable (MountedEntry) -> Unit,
     twoPanes: Boolean,
     rootsHaveNoUp: Boolean,
-    entryStates: SaveableStateHolder,
+    entryContents: Map<String, @Composable (@Composable () -> Unit) -> Unit>,
+    removeEntryState: NavEntryDecorator<MountedEntry>,
     onSettled: (StackRender, () -> Boolean) -> Unit,
 ) {
     val currentStack by rememberUpdatedState(stack)
@@ -598,8 +613,11 @@ private fun StackScene(
                         // The stack this entry was built in, so an entry animating out keeps its value.
                         isNavigationRoot = currentRootsHaveNoUp && stack.isNavigationRoot(index, currentTwoPanes),
                     )
-                    CompositionLocalProvider(LocalNavigationEntryScope provides scope) {
-                        if (entry.mount == 0L) currentUnavailable(entry) else OahuMount(entry.mount)
+                    // Keep settlement effects in the scene. Only move the mounted UI and its registry.
+                    entryContents.getValue(entry.entryId).invoke {
+                        CompositionLocalProvider(LocalNavigationEntryScope provides scope) {
+                            if (entry.mount == 0L) currentUnavailable(entry) else OahuMount(entry.mount)
+                        }
                     }
                     // The visible top settles the stack; in two panes that is the detail pane's entry.
                     if (entry == expected.visible(currentTwoPanes).lastOrNull()) {
@@ -622,7 +640,7 @@ private fun StackScene(
         }
         val entries = rememberDecoratedNavEntries(
             entries = undecorated,
-            entryDecorators = listOf(rememberSaveableStateHolderNavEntryDecorator(entryStates)),
+            entryDecorators = listOf(removeEntryState),
         )
         val compactColumn = stack.compactColumn
         val strategies = remember(compactColumn, twoPanes) {

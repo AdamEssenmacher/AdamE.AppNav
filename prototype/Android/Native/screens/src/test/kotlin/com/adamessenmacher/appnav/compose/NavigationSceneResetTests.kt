@@ -62,13 +62,35 @@ class NavigationSceneResetTests {
         present(2, "push", home, detail)
         edit("detail")
 
+        compose.mainClock.autoAdvance = false
         present(3, "refresh", home)
+        assertTrue("Refresh replaced the scene", advanceFramesUntil {
+            val homeVisible = compose.onAllNodesWithText("home edited").fetchSemanticsNodes().isNotEmpty()
+            val detailVisible = compose.onAllNodesWithText("detail edited").fetchSemanticsNodes().isNotEmpty()
+            assertTrue("Every frame displays an entry", homeVisible || detailVisible)
+            homeVisible
+        })
+        compose.mainClock.autoAdvance = true
         compose.onNodeWithText("home edited").assertExists()
         compose.runOnIdle { assertEquals(listOf(1L, 2L, 3L), observed) }
 
         // Reintroducing the old key exercises cleanup even if the projection reuses an occurrence ID.
         present(4, "push", home, detail)
         compose.onNodeWithText("detail fresh").assertExists()
+    }
+
+    @Test
+    fun refreshWithTheSameVisibleEntryKeepsItsLiveState() {
+        showShell()
+        present(2, "push", home, detail)
+        edit("detail")
+
+        compose.mainClock.autoAdvance = false
+        present(3, "refresh", detail)
+        assertTrue("Refresh settled", advanceFramesUntil {
+            compose.onNodeWithText("detail edited").assertExists()
+            compose.runOnIdle { 3L in observed }
+        })
     }
 
     private fun advanceFramesUntil(condition: () -> Boolean): Boolean {
