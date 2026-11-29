@@ -12,6 +12,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import kotlinx.coroutines.CompletableDeferred
@@ -102,6 +103,38 @@ class NavigationBranchStateTests {
     @Test
     fun reattachReshapesTheSelectedStackAndKeepsItsTopEntryState() = assertMaintenanceReshape("reattach")
 
+    @Test
+    fun aNewRevisionCanRestoreAnEntryDuringALocalPopAnimation() {
+        val scene = DetailScene()
+        scene.editDetail()
+        compose.mainClock.autoAdvance = false
+        try {
+            pressBack()
+            scene.assertPopInProgress()
+            scene.show("inbox")
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        scene.assertDetail("edited")
+        scene.assertReportedStack("inbox-entry", "detail-5")
+    }
+
+    @Test
+    fun rollbackCanRestoreAnEntryDuringAStagedPopAnimation() {
+        val scene = DetailScene()
+        scene.editDetail()
+        compose.mainClock.autoAdvance = false
+        try {
+            scene.show("inbox", withDetail = false, operation = "pop")
+            scene.assertPopInProgress()
+            scene.show("inbox", operation = "rollback")
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        scene.assertDetail("edited")
+        scene.assertReportedStack("inbox-entry", "detail-5")
+    }
+
     private fun assertMaintenanceReshape(operation: String) {
         val scene = DetailScene()
         scene.editDetail()
@@ -160,6 +193,19 @@ class NavigationBranchStateTests {
                 )
             }
             if (compose.mainClock.autoAdvance) compose.waitForIdle()
+        }
+
+        fun assertPopInProgress() {
+            repeat(15) {
+                compose.mainClock.advanceTimeByFrame()
+                if (compose.onAllNodesWithText("inbox-entry fresh").fetchSemanticsNodes().isNotEmpty() &&
+                    compose.onAllNodesWithText("detail-5 edited").fetchSemanticsNodes().isNotEmpty()
+                ) {
+                    compose.runOnIdle { assertEquals(listOf(1L), observations.map { it.revision }) }
+                    return
+                }
+            }
+            error("Expected the incoming root and outgoing detail to be visible together")
         }
 
         fun hasReportedCurrentRevision() = compose.runOnIdle {

@@ -228,6 +228,11 @@ public fun AppNavNavigationShell(
     // Write through a saveable object without triggering a recomposition for the same target.
     val entryHistory = rememberSaveable(saver = BranchEntryState.Saver) { BranchEntryState() }
     val stagedEntryState = remember(target) { entryHistory.stage(target) }
+    // An exiting scene can still render an entry removed by a local Back or staged target.
+    // Keep one movable provider per retained occurrence, including ones eligible for rollback.
+    val retainedEntryContent = stagedEntryState.retainedKeys.associateWith { stateKey ->
+        key(stateKey) { remember(branchEntryStates) { BranchEntryContent(branchEntryStates, stateKey) } }
+    }
     SideEffect {
         entryHistory.apply(stagedEntryState, branchEntryStates::removeState)
         // A zoom belongs to a one-pane selection. Side by side the selection shows beside its source, so drop
@@ -246,12 +251,13 @@ public fun AppNavNavigationShell(
     val modal = surface.modal
     val modalId = target.modalId.takeIf { modal.isNotEmpty() }.orEmpty()
     // A split hands Nav3 one flattened stack: the primary column, then the secondary column.
-    val branchEntryKeys = remember(stagedEntryState, branch, primary, target.isBranchHost, compact) {
-        if (target.isBranchHost && compact == null) {
-            primary.associate { it.entryId to stagedEntryState.current.getValue(BranchEntry(branch, it.entryId)) }
-        } else null
-    }
-    val expectedPrimary = StackRender(target.revision, branch, primary + secondary, primary.size, compact, branchEntryKeys)
+    val branchEntryContent = if (target.isBranchHost && compact == null) {
+        primary.associate { entry ->
+            val stateKey = stagedEntryState.current.getValue(BranchEntry(branch, entry.entryId))
+            entry.entryId to retainedEntryContent.getValue(stateKey)
+        }
+    } else null
+    val expectedPrimary = StackRender(target.revision, branch, primary + secondary, primary.size, compact, branchEntryContent)
         .takeIf { primary.isNotEmpty() }
     val expectedModal = StackRender(target.revision, modalId, modal).takeIf { modal.isNotEmpty() }
     var renderedPrimary by remember { mutableStateOf<StackRender?>(null) }
@@ -351,8 +357,7 @@ public fun AppNavNavigationShell(
             } else {
                 branchStates.SaveableStateProvider(branch) {
                     MountedStack(expectedPrimary, target.transition, animations, origins, allowPrimaryPreview,
-                        { back(modalBack = false) }, unavailableContent, twoPanes, rootsHaveNoUp = true,
-                        entryStates = branchEntryStates.takeIf { branchEntryKeys != null }) {
+                        { back(modalBack = false) }, unavailableContent, twoPanes, rootsHaveNoUp = true) {
                         renderedPrimary = it
                     }
                 }
@@ -527,7 +532,7 @@ private data class StackRender(
     val entries: List<MountedEntry>,
     val primaryCount: Int = entries.size,
     val compactColumn: NavigationSplitColumn? = null,
-    val branchEntryKeys: Map<String, Long>? = null,
+    val branchEntryContent: Map<String, BranchEntryContent>? = null,
 ) {
     val isSplit: Boolean get() = compactColumn != null
     val primary: List<MountedEntry> get() = entries.take(primaryCount)
@@ -587,7 +592,6 @@ private fun MountedStack(
     unavailableContent: @Composable (MountedEntry) -> Unit,
     twoPanes: Boolean = false,
     rootsHaveNoUp: Boolean = false,
-    entryStates: SaveableStateHolder? = null,
     onSettled: (StackRender) -> Unit,
 ) {
     var lastReset by rememberSaveable { mutableLongStateOf(0) }
@@ -600,17 +604,10 @@ private fun MountedStack(
         history.shownRevision = stack.revision
         lastReset = epoch
     }
-    // A surviving tab entry keeps one provider as it moves between scene epochs.
-    val branchEntryContent = if (entryStates != null) {
-        stack.branchEntryKeys.orEmpty().mapValues { (_, stateKey) ->
-            key(stateKey) { remember(entryStates) { BranchEntryContent(entryStates, stateKey) } }
-        }
-    } else null
-
     // Rebuild a changed maintenance scene without using obsolete animation metadata.
     key(epoch) {
         StackScene(stack, presentation, animations, origins, allowBackPreview, onBack, unavailableContent,
-            twoPanes, rootsHaveNoUp, branchEntryContent) { seen, isStillSettled ->
+            twoPanes, rootsHaveNoUp) { seen, isStillSettled ->
             history.settledStack = seen
             history.isStillSettled = isStillSettled
             onSettled(seen)
@@ -629,9 +626,9 @@ private fun StackScene(
     unavailableContent: @Composable (MountedEntry) -> Unit,
     twoPanes: Boolean,
     rootsHaveNoUp: Boolean,
-    branchEntryContent: Map<String, BranchEntryContent>?,
     onSettled: (StackRender, () -> Boolean) -> Unit,
 ) {
+    val branchEntryContent = stack.branchEntryContent
     val currentStack by rememberUpdatedState(stack)
     val currentTwoPanes by rememberUpdatedState(twoPanes)
     val currentRootsHaveNoUp by rememberUpdatedState(rootsHaveNoUp)

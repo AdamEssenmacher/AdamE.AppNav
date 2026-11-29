@@ -11,7 +11,9 @@ internal class BranchEntryState(private var snapshot: Snapshot = Snapshot()) {
         val nextKey: Long = 0,
         val current: Map<BranchEntry, Long> = emptyMap(),
         val pendingRemoval: Map<BranchEntry, Long> = emptyMap(),
-    )
+    ) {
+        val retainedKeys: List<Long> = current.values + pendingRemoval.values
+    }
 
     fun stage(target: NavigationProjection): Snapshot {
         val entries = if (target.isBranchHost) {
@@ -32,9 +34,8 @@ internal class BranchEntryState(private var snapshot: Snapshot = Snapshot()) {
 
     fun apply(next: Snapshot, removeState: (Long) -> Unit) {
         if (next === snapshot) return
-        val previousKeys = snapshot.current.values + snapshot.pendingRemoval.values
-        val retainedKeys = (next.current.values + next.pendingRemoval.values).toHashSet()
-        previousKeys.filterNot(retainedKeys::contains).forEach(removeState)
+        val retainedKeys = next.retainedKeys.toHashSet()
+        snapshot.retainedKeys.filterNot(retainedKeys::contains).forEach(removeState)
         snapshot = next
     }
 
