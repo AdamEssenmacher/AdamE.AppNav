@@ -2723,8 +2723,9 @@ internal sealed class MauiNavigationPresenter :
             _modalDismissalReconciliationPending = true;
     }
 
-    // A modal whose Disappearing fired but that is still presented has a dismissal in flight. Keep it pending so
-    // Window.ModalPopped can still reconcile it once the native pop completes.
+    // A modal whose Disappearing fired but that is still presented may have a dismissal in flight, or may only have
+    // been covered or re-pushed. Keep it as a candidate so Window.ModalPopped can still reconcile a real dismissal
+    // once the native pop completes. A candidate is not acted on while its page is presented.
     private void DiscardSuppressedNativeChanges()
     {
         _suppressedNavigationPops.Clear();
@@ -3534,8 +3535,8 @@ internal sealed class MauiNavigationPresenter :
                      _branchHostPages.Values,
                      ReferenceEqualityComparer.Instance).ToArray())
             UntrackBranchHost(host);
-        // Untracking forgets a pending dismissal. A modal that is tracked again is the same page with the same
-        // dismissal still in flight, so it stays pending.
+        // Untracking forgets a pending dismissal candidate. A modal that is tracked again is the same page, and any
+        // dismissal it had in flight still is, so it stays a candidate.
         Page[] pendingModalDismissals = _pendingModalDismissals.ToArray();
         foreach (Page modalPage in _trackedModalPages.ToArray())
             UntrackModalPage(modalPage);
