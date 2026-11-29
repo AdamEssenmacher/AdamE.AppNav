@@ -60,6 +60,30 @@ public sealed partial class RepositoryContractTests
     }
 
     [Fact]
+    public void MauiExceptionDiagnosticsUseSharedFailureWriter()
+    {
+        string mauiDirectory = Path.Combine(RepositoryRoot(), "src", "AdamE.AppNav.Maui");
+        string failureWriter = Path.Combine(mauiDirectory, "MauiNavigationDiagnosticsExtensions.cs");
+
+        foreach (string file in Directory.EnumerateFiles(mauiDirectory, "*.cs", SearchOption.AllDirectories))
+        {
+            string relativePath = Path.GetRelativePath(mauiDirectory, file);
+            if (file == failureWriter ||
+                relativePath.Split(Path.DirectorySeparatorChar).Any(segment => segment is "bin" or "obj"))
+            {
+                continue;
+            }
+
+            string source = File.ReadAllText(file);
+            Assert.False(
+                source.Contains(nameof(NavigationDiagnosticDataKeys.ExceptionType), StringComparison.Ordinal) ||
+                source.Contains($"\"{NavigationDiagnosticDataKeys.ExceptionType}\"", StringComparison.Ordinal) ||
+                source.Contains(nameof(NavigationDiagnostics.WriteWithException), StringComparison.Ordinal),
+                $"{relativePath} must use MauiNavigationDiagnosticsExtensions.WriteFailure to report exceptions.");
+        }
+    }
+
+    [Fact]
     public void DocumentationRequiresOneNavigationOwnerAndRejectsShellAndPrismNavigation()
     {
         var root = RepositoryRoot();

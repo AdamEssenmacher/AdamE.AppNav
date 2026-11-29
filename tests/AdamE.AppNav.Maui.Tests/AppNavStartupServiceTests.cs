@@ -1144,7 +1144,7 @@ public sealed class AppNavStartupServiceTests
 
         public bool IsAwaitingReplacement(string windowId) => AwaitsReplacement;
 
-        public bool IsWaitingForWindowRecreation(Window window) => WaitsForRecreation;
+        public bool ObserveWindowAndCheckForRecreation(Window window) => WaitsForRecreation;
 
         public int AttachCalls { get; private set; }
 
@@ -1188,7 +1188,7 @@ public sealed class AppNavStartupServiceTests
     {
         public bool IsAwaitingReplacement(string windowId) => false;
 
-        public bool IsWaitingForWindowRecreation(Window window) => false;
+        public bool ObserveWindowAndCheckForRecreation(Window window) => false;
 
         private readonly TaskCompletionSource _attachStarted =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
