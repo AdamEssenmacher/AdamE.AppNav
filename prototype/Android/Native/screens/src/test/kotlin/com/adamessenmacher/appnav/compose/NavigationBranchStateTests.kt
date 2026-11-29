@@ -13,6 +13,7 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -85,15 +86,38 @@ class NavigationBranchStateTests {
         scene.assertDetail("fresh")
     }
 
+    @Test
+    fun initialReshapesTheSelectedStackAndKeepsItsTopEntryState() = assertMaintenanceReshape("initial")
+
+    @Test
+    fun refreshReshapesTheSelectedStackAndKeepsItsTopEntryState() = assertMaintenanceReshape("refresh")
+
+    @Test
+    fun rollbackReshapesTheSelectedStackAndKeepsItsTopEntryState() = assertMaintenanceReshape("rollback")
+
+    @Test
+    fun reattachReshapesTheSelectedStackAndKeepsItsTopEntryState() = assertMaintenanceReshape("reattach")
+
+    private fun assertMaintenanceReshape(operation: String) {
+        val scene = DetailScene()
+        scene.editDetail()
+        scene.show("inbox", operation = operation, insertUnderDetail = true)
+        scene.assertDetail("edited")
+        scene.assertReportedStack("inbox-entry", "extra", "detail-5")
+    }
+
     private inner class DetailScene {
         private val home = NavigationBranch("home", "Home", listOf(MountedEntry("home-entry", 0)))
         private val inbox = NavigationBranch("inbox", "Inbox", listOf(MountedEntry("inbox-entry", 0)))
         private val inboxWithDetail = inbox.copy(entries = inbox.entries + MountedEntry("detail-5", 0))
         private val target = mutableStateOf(NavigationProjection(1, "inbox", true, listOf(home, inboxWithDetail), "", emptyList()))
         private val restoration = StateRestorationTester(compose)
+        private val observations = mutableListOf<NavigationObservation>()
 
         init {
-            restoration.setContent { AppNavNavigationShell(target.value, report = {}, unavailableContent = { EditableEntry(it) }) }
+            restoration.setContent {
+                AppNavNavigationShell(target.value, report = { observations.add(it) }, unavailableContent = { EditableEntry(it) })
+            }
         }
 
         fun editDetail() {
@@ -101,16 +125,36 @@ class NavigationBranchStateTests {
             assertDetail("edited")
         }
 
-        fun show(branch: String, withDetail: Boolean = true, operation: String = "") {
+        fun show(
+            branch: String,
+            withDetail: Boolean = true,
+            operation: String = "",
+            insertUnderDetail: Boolean = false,
+        ) {
             compose.runOnIdle {
+                val nextInbox = when {
+                    insertUnderDetail -> inboxWithDetail.copy(
+                        entries = inbox.entries + MountedEntry("extra", 0) + inboxWithDetail.entries.last(),
+                    )
+                    withDetail -> inboxWithDetail
+                    else -> inbox
+                }
                 target.value = target.value.copy(
                     revision = target.value.revision + 1,
                     selectedBranch = branch,
-                    branches = listOf(home, if (withDetail) inboxWithDetail else inbox),
+                    branches = listOf(home, nextInbox),
                     transition = NavigationPresentationTransition(operation = operation),
                 )
             }
             compose.waitForIdle()
+        }
+
+        fun assertReportedStack(vararg entries: String) {
+            compose.runOnIdle {
+                val last = observations.last()
+                assertEquals(target.value.revision, last.revision)
+                assertEquals(entries.toList(), last.entries)
+            }
         }
 
         fun restore() = restoration.emulateSavedInstanceStateRestore()

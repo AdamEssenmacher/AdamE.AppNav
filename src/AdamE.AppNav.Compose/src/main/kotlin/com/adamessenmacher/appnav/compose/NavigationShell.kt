@@ -530,13 +530,17 @@ private fun MountedStack(
     val newRevision = history.shownRevision?.let { it != stack.revision } == true
     val resetScene = newRevision && presentation.resetsOrigins &&
         (history.settledStack?.copy(revision = stack.revision) != stack || !history.isStillSettled())
-    val epoch = if (resetScene) stack.revision else lastReset
+    val previousEpoch = lastReset
+    val epoch = if (resetScene) stack.revision else previousEpoch
     SideEffect {
         history.shownRevision = stack.revision
         lastReset = epoch
     }
-    // Rebuild a changed maintenance scene without using obsolete animation metadata. Each reset
-    // owns a distinct NavEntry saveable holder, except tabs whose state belongs to the shell.
+    // Tabs share the shell's holder. Dispose the old scene in this pass so its providers can
+    // save and release their keys before the new epoch composes.
+    if (entryStates != null && epoch != previousEpoch) return
+
+    // Rebuild a changed maintenance scene without using obsolete animation metadata.
     key(epoch) {
         StackScene(stack, presentation, animations, origins, allowBackPreview, onBack, unavailableContent,
             twoPanes, rootsHaveNoUp, entryStates) { seen, isStillSettled ->
