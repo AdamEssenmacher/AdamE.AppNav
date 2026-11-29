@@ -2,7 +2,6 @@ using AdamE.AppNav.Back;
 using AdamE.AppNav.Diagnostics;
 using AdamE.AppNav.Navigation;
 using Microsoft.Extensions.Logging;
-using Microsoft.Maui.ApplicationModel;
 
 namespace AdamE.AppNav.Maui;
 
@@ -86,7 +85,7 @@ internal sealed class MauiHostBackDispatcher(
             }
 
             if (result.Status == MauiHostBackStatus.Unhandled && onUnhandled is not null)
-                await MainThread.InvokeOnMainThreadAsync(onUnhandled);
+                await MauiMainThreadDispatcher.Instance.InvokeAsync(onUnhandled);
         }
         catch (Exception ex)
         {
