@@ -2500,6 +2500,51 @@ public sealed class MauiNavigationPresenterLifecycleTests
     }
 
     [UIFact]
+    public async Task WindowModalPopReconcilesAfterEarlyModalDisappearanceAndAFailedPresentation()
+    {
+        var verifier = new TogglePresentationVerifier { FailOnce = true };
+        var dispatcher = new ControlledMainThreadDispatcher();
+        var fixture = new PresenterFixture(presentationVerifier: verifier, mainThreadDispatcher: dispatcher);
+        var window = new Window();
+        await fixture.Presenter.AttachWindowAsync(window);
+        await fixture.Presenter.ApplyAsync(
+            new NavigationPlan(ModalState(Stack("schools", Entry("schools")), new ModalNode("cart", Entry("cart")))),
+            Context(new TestPageRoute("cart")));
+        Page cartPage = Assert.Single(window.Navigation.ModalStack);
+        var reconciliations = new List<NavigationReconciliation>();
+        fixture.Presenter.ReconciliationRequested += (_, args) => reconciliations.Add(args.Reconciliation);
+
+        // Disappearing fires while the modal is still on the native stack (Android ordering).
+        fixture.Presenter.ScheduleModalDismissalReconciliation(cartPage);
+        dispatcher.RunPendingCallbacks();
+        Assert.Same(cartPage, Assert.Single(window.Navigation.ModalStack));
+        Assert.Empty(reconciliations);
+
+        // A presentation fails and rolls back while the dismissal is in flight.
+        verifier.Fail = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await fixture.Presenter.ApplyAsync(
+            new NavigationPlan(ModalState(
+                Stack("schools", Entry("schools"), Entry("school-riverside")),
+                new ModalNode("cart", Entry("cart")))),
+            Context(new TestPageRoute("school-riverside"))));
+        Assert.False(verifier.Fail);
+        dispatcher.RunPendingCallbacks();
+        Assert.Same(cartPage, Assert.Single(window.Navigation.ModalStack));
+        Assert.Empty(reconciliations);
+
+        // The native pop completes and Window.ModalPopped arrives.
+        await window.Navigation.PopModalAsync(animated: false);
+        dispatcher.RunPendingCallbacks();
+
+        Assert.Empty(window.Navigation.ModalStack);
+        var reconciliation = Assert.Single(reconciliations);
+        Assert.Equal(NavigationReconciliationSource.ModalDismissed, reconciliation.Source);
+        Assert.Empty(Assert.IsType<WindowNode>(reconciliation.TargetState.ActiveWindow).Modals);
+        Assert.Equal(1, fixture.Factory.ReleaseCountFor(cartPage));
+        await fixture.Presenter.StartShutdown();
+    }
+
+    [UIFact]
     public async Task NativeModalDismissalDuringRootBuildIsNotPresentedAgain()
     {
         NavigationPage? root = null;

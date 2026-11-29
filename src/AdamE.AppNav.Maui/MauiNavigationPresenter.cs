@@ -2723,10 +2723,12 @@ internal sealed class MauiNavigationPresenter :
             _modalDismissalReconciliationPending = true;
     }
 
+    // A modal whose Disappearing fired but that is still presented has a dismissal in flight. Keep it pending so
+    // Window.ModalPopped can still reconcile it once the native pop completes.
     private void DiscardSuppressedNativeChanges()
     {
         _suppressedNavigationPops.Clear();
-        _pendingModalDismissals.Clear();
+        _pendingModalDismissals.RemoveWhere(page => !IsModalPresented(page));
     }
 
     private void ScheduleSuppressedNativeChangeDrain()
@@ -3532,6 +3534,9 @@ internal sealed class MauiNavigationPresenter :
                      _branchHostPages.Values,
                      ReferenceEqualityComparer.Instance).ToArray())
             UntrackBranchHost(host);
+        // Untracking forgets a pending dismissal. A modal that is tracked again is the same page with the same
+        // dismissal still in flight, so it stays pending.
+        Page[] pendingModalDismissals = _pendingModalDismissals.ToArray();
         foreach (Page modalPage in _trackedModalPages.ToArray())
             UntrackModalPage(modalPage);
 
@@ -3543,6 +3548,8 @@ internal sealed class MauiNavigationPresenter :
         foreach (Page modalPage in CurrentPage.Navigation.ModalStack)
         {
             TrackModalPage(modalPage);
+            if (Array.IndexOf(pendingModalDismissals, modalPage) >= 0)
+                _pendingModalDismissals.Add(modalPage);
             TrackStructuralPage(modalPage, visited);
         }
     }
