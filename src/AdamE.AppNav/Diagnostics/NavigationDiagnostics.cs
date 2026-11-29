@@ -142,7 +142,21 @@ public sealed class NavigationDiagnostics
         WriteWithException(kind, operationId, message, data, exception: null, severity, phase);
     }
 
-    internal void WriteWithException(
+    /// <summary>
+    /// Writes a navigation diagnostic event and optionally supplies its exception to the logger.
+    /// </summary>
+    /// <remarks>
+    /// The logger receives the exception only in <see cref="NavigationDiagnosticDataMode.Full"/> mode
+    /// without a custom redactor. The exception argument is separate from the structured event data.
+    /// </remarks>
+    /// <param name="kind">The event kind that identifies what happened.</param>
+    /// <param name="operationId">The correlation identifier for the navigation operation.</param>
+    /// <param name="message">A human-readable message for logs and diagnostics.</param>
+    /// <param name="data">Structured metadata for the event, or <see langword="null"/>.</param>
+    /// <param name="exception">The original exception, or <see langword="null"/>.</param>
+    /// <param name="severity">An explicit severity, or <see langword="null"/> to infer one from <paramref name="kind"/>.</param>
+    /// <param name="phase">An explicit phase, or <see langword="null"/> to infer one from <paramref name="kind"/>.</param>
+    public void WriteWithException(
         NavigationDiagnosticEventKind kind,
         string operationId,
         string message,

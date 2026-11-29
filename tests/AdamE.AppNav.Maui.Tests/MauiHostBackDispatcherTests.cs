@@ -6,6 +6,7 @@ using AdamE.AppNav.Plans;
 using AdamE.AppNav.Presentation;
 using AdamE.AppNav.Requests;
 using AdamE.AppNav.State;
+using Microsoft.Extensions.Logging;
 using Microsoft.Maui.ApplicationModel;
 using Microsoft.Maui.Controls;
 
@@ -163,10 +164,20 @@ public sealed class MauiHostBackDispatcherTests
         Assert.False(runtimeDisposedDispatcher.TryBack());
     }
 
-    [Fact]
-    public async Task QueuedFailureIsObservedAndReported()
+    [Theory]
+    [InlineData(NavigationDiagnosticDataMode.Full, false, true)]
+    [InlineData(NavigationDiagnosticDataMode.Safe, false, false)]
+    [InlineData(NavigationDiagnosticDataMode.Full, true, false)]
+    public async Task QueuedFailureIsObservedAndLogsExceptionOnlyInUnredactedFullMode(
+        NavigationDiagnosticDataMode dataMode,
+        bool useRedactor,
+        bool logsException)
     {
-        var diagnostics = new NavigationDiagnostics();
+        var logger = new RecordingLogger();
+        var diagnostics = new NavigationDiagnostics(
+            logger,
+            new NavigationDiagnosticsOptions { DataMode = dataMode },
+            useRedactor ? new PassThroughRedactor() : null);
         var failed = new TaskCompletionSource<NavigationDiagnosticEvent>(
             TaskCreationOptions.RunContinuationsAsynchronously);
         diagnostics.EventWritten += (_, diagnosticEvent) =>
@@ -174,10 +185,8 @@ public sealed class MauiHostBackDispatcherTests
             if (diagnosticEvent.Kind == NavigationDiagnosticEventKind.BackFailed)
                 failed.TrySetResult(diagnosticEvent);
         };
-        var presentation = new RecordingPresentationNavigator
-        {
-            OnPopAsync = _ => ValueTask.FromException<bool>(new InvalidOperationException("failed"))
-        };
+        var failure = new InvalidOperationException("failed", new Exception("inner failure"));
+        var presentation = new RecordingPresentationNavigator { OnPopAsync = _ => throw failure };
         using var dispatcher = new MauiHostBackDispatcher(
             new RecordingRuntime(),
             presentation,
@@ -189,6 +198,35 @@ public sealed class MauiHostBackDispatcherTests
         NavigationDiagnosticEvent diagnosticEvent = await failed.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(typeof(InvalidOperationException).FullName,
             diagnosticEvent.Data[NavigationDiagnosticDataKeys.ExceptionType]);
+        Assert.DoesNotContain(diagnosticEvent.Data.Values, value => value is Exception);
+        Exception? loggedException = Assert.Single(logger.Exceptions);
+        Assert.Same(logsException ? failure : null, loggedException);
+        if (logsException)
+            Assert.False(string.IsNullOrEmpty(loggedException?.StackTrace));
+    }
+
+    private sealed class RecordingLogger : ILogger
+    {
+        public List<Exception?> Exceptions { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            Exceptions.Add(exception);
+        }
+    }
+
+    private sealed class PassThroughRedactor : INavigationDiagnosticRedactor
+    {
+        public NavigationDiagnosticEvent Redact(NavigationDiagnosticEvent diagnosticEvent) => diagnosticEvent;
     }
 
     private static BackNavigationResult CoreResult(BackNavigationStatus status)

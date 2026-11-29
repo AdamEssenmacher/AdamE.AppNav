@@ -286,7 +286,7 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
     {
         string quarantinePath = $"{_path}.invalid-{DateTimeOffset.UtcNow:yyyyMMdd'T'HHmmssfffffff'Z'}-{Guid.NewGuid():N}";
         _fileOperations.Move(_path, quarantinePath);
-        _diagnostics.Write(
+        _diagnostics.WriteWithException(
             NavigationDiagnosticEventKind.DeferredRequestStoreQuarantined,
             Guid.NewGuid().ToString("N"),
             "Invalid deferred navigation request data was quarantined.",
@@ -296,6 +296,7 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
                 [NavigationDiagnosticDataKeys.ExceptionType] = exception.GetType().FullName,
                 [NavigationDiagnosticDataKeys.Reason] = reason
             },
+            exception,
             phase: NavigationDiagnosticPhase.Persistence);
     }
 
