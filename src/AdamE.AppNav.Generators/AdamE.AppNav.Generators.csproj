@@ -23,6 +23,7 @@
 
     <ItemGroup>
         <Compile Include="../AdamE.AppNav/Routing/BuiltInRouteConstraints.cs" Link="BuiltInRouteConstraints.cs" />
+        <Compile Include="../AdamE.AppNav/Routing/QueryCollectionShape.cs" Link="QueryCollectionShape.cs" />
     </ItemGroup>
 
 </Project>

@@ -38,7 +38,7 @@ public sealed class RouteFormatBuilder<TRoute>
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(value);
         Type valueType = typeof(TValue);
-        Type? collectionElementType = GetCollectionElementType(valueType);
+        Type? collectionElementType = QueryCollectionShape.GetElementType(valueType, out _);
         Type? declaredType = valueType != typeof(string) &&
                              typeof(System.Collections.IEnumerable).IsAssignableFrom(valueType) &&
                              collectionElementType is null
@@ -247,28 +247,6 @@ public sealed class RouteFormatBuilder<TRoute>
         _queryParams.Add(
             new QueryFormatter<TRoute>(name, value, omitWhenNull, declaredType, collectionElementType));
         return this;
-    }
-
-    private static Type? GetCollectionElementType(Type valueType)
-    {
-        if (valueType == typeof(string))
-            return null;
-
-        if (valueType.IsArray)
-            return valueType.GetElementType();
-
-        if (!valueType.IsGenericType)
-            return null;
-
-        Type definition = valueType.GetGenericTypeDefinition();
-        return definition == typeof(IEnumerable<>) ||
-               definition == typeof(IReadOnlyCollection<>) ||
-               definition == typeof(IReadOnlyList<>) ||
-               definition == typeof(ICollection<>) ||
-               definition == typeof(IList<>) ||
-               definition == typeof(List<>)
-            ? valueType.GetGenericArguments()[0]
-            : null;
     }
 
     private sealed record PathFormatter<T>(
