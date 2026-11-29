@@ -1381,6 +1381,52 @@ public sealed class AppNavSourceGeneratorTests
             Assert.Equal(expectedDiagnosticId, Assert.Single(diagnostics).Id);
     }
 
+    [Theory]
+    [InlineData("T Id", "where T : class", true)]
+    [InlineData("T Id", "where T : notnull", true)]
+    [InlineData("T Id", "where T : System.IComparable", true)]
+    [InlineData("T Id", "where T : System.IComparable?", true)]
+    [InlineData("T Id", "", false)]
+    [InlineData("T Id", "where T : class?", false)]
+    [InlineData("T? Id", "where T : class", false)]
+    [InlineData("[param: MaybeNullWhen(false)] T Id", "where T : class", false)]
+    [InlineData("[param: NotNull] T? Id", "where T : class", true)]
+    public void GenericOptionalPathDiagnosticAgreesWithConventionBinder(
+        string parameter, string constraint, bool rejectsMissing)
+    {
+        string source = $$"""
+            #nullable enable
+            using System.Diagnostics.CodeAnalysis;
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            public sealed record TestRoute<T>({{parameter}}) : AppRoute {{constraint}};
+            public static class Routes
+            {
+                public static RouteTable Create() =>
+                    RouteTable.Create(routes => routes.MapRoute<TestRoute<string>>("/{id?}"));
+            }
+            """;
+
+        CSharpCompilation compilation = CreateCompilation("GenericRoutes", source);
+        using var stream = new MemoryStream();
+        var emitted = compilation.Emit(stream);
+        Assert.True(emitted.Success, string.Join(Environment.NewLine, emitted.Diagnostics));
+        var create = Assembly.Load(stream.ToArray()).GetType("Routes")!
+            .GetMethod("Create")!.CreateDelegate<Func<RouteTable>>();
+
+        if (rejectsMissing)
+            Assert.Throws<InvalidOperationException>(() => create());
+        else
+            Assert.NotNull(create());
+
+        var diagnostics = RunFluentAnalyzer(source);
+        if (rejectsMissing)
+            Assert.Equal("APPNAV014", Assert.Single(diagnostics).Id);
+        else
+            Assert.Empty(diagnostics);
+    }
+
     [Fact]
     public void FluentAnalyzerAllowsQueryConfiguredConstructorParameters()
     {
