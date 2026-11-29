@@ -8,7 +8,7 @@ Install the .NET 11 Android workload, Android SDK platform 37, and JDK 21. The b
 
 With JDK 21, Android SDK platform 37, and the pinned `Oahu.Android` package in the NuGet global packages directory, run `./gradlew :screens:testDebugUnitTest` from `prototype/Android/Native`. Set `NUGET_PACKAGES` if you restored to a custom directory. Robolectric runs the tests on API 36.
 
-Release Confidence runs this suite when the GitHub Actions repository variable `OAHU_FEED` points to a NuGet source containing the pinned package. If the source requires authentication, set the `OAHU_FEED_CREDENTIALS` Actions secret using NuGet's `Username=…;Password=…` format. The job skips fork pull requests and runs after merge to `preview` when the feed is configured.
+Release Confidence builds the AARs from the pinned OAHU source using the `OAHU_RUNTIME_READ_TOKEN` Actions secret. The job runs on same-repository pull requests and pushes to `preview`. Fork and Dependabot pull requests receive this coverage after merge.
 
 ## Device scenarios
 
