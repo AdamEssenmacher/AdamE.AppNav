@@ -1020,7 +1020,7 @@ internal static class RouteModelFactory
         if (declaration.Type is ITypeParameterSymbol typeParameter)
         {
             if (declaration.NullableAnnotation != NullableAnnotation.NotAnnotated)
-                return true;
+                return declaration.NullableAnnotation == NullableAnnotation.Annotated;
 
             if (typeParameter.HasReferenceTypeConstraint)
                 return typeParameter.ReferenceTypeConstraintNullableAnnotation != NullableAnnotation.NotAnnotated;

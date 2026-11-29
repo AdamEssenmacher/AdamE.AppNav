@@ -1391,11 +1391,13 @@ public sealed class AppNavSourceGeneratorTests
     [InlineData("T? Id", "where T : class", false)]
     [InlineData("[param: MaybeNullWhen(false)] T Id", "where T : class", false)]
     [InlineData("[param: NotNull] T? Id", "where T : class", true)]
+    [InlineData("T Id", "where T : class", true, "disable")]
+    [InlineData("T Id", "", true, "disable annotations")]
     public void GenericOptionalPathDiagnosticAgreesWithConventionBinder(
-        string parameter, string constraint, bool rejectsMissing)
+        string parameter, string constraint, bool rejectsMissing, string nullableContext = "enable")
     {
         string source = $$"""
-            #nullable enable
+            #nullable {{nullableContext}}
             using System.Diagnostics.CodeAnalysis;
             using AdamE.AppNav;
             using AdamE.AppNav.Routing;
