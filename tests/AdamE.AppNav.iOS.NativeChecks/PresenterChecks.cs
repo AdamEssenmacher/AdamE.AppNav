@@ -28,6 +28,7 @@ internal static class PresenterChecks
         ("presentation-retirement-failure", PresentationRetirementFailureAsync),
         ("factory-cleanup-failure", FactoryCleanupFailureAsync),
         ("stack-preparation", StackPreparationAsync),
+        ("foreign-stack-edits", ForeignStackEditsAsync),
         ("native-pop-is-a-fact", NativePopIsAFactAsync),
         ("pushed-page-confirmation", PushedPageConfirmationAsync),
         ("pushed-retirement-failure", PushedRetirementFailureAsync),
@@ -801,6 +802,65 @@ internal static class PresenterChecks
             unused.Retired && navigation.ViewControllers?.Length == 1 && !root.Retired,
             "Unused candidate cleanup disposed the original root page or leaked its native artifact.");
         Require(failures.Count == 0, "Controlled stack consistency reported a survived defect.");
+    }
+
+    private static async Task ForeignStackEditsAsync(UIWindow window, CancellationToken token)
+    {
+        var root = new ProbeController();
+        using var foreign = new UIViewController();
+        int popRecords = 0;
+        NavigationState rootState = Shows("foreign-root");
+        NavigationState pushedState = Pushed("foreign-root", "routed-top");
+        await using var presenter = Presenter(
+            window,
+            entry => entry.Id == "foreign-root" ? UIKitPage.InNavigationStack(root) : Page(new ProbeController()),
+            popped: (_, _) =>
+            {
+                popRecords++;
+                return Task.CompletedTask;
+            });
+        await ApplyAsync(presenter, rootState, NavigationState.Empty, token);
+        var navigation = window.RootViewController as UINavigationController
+                         ?? throw new InvalidOperationException("The root page has no navigation stack.");
+
+        navigation.PushViewController(foreign, false);
+        await RequireForeignStackRefusedAsync(pushedState, rootState);
+        await RequireForeignStackRefusedAsync(Shows("foreign-root", "sheet"), rootState);
+        await RequireForeignStackRefusedAsync(Shows("replacement-root"), rootState);
+        await RequireForeignStackRefusedAsync(rootState, rootState, NavigationPlanKind.Refresh);
+        _ = navigation.PopViewController(false);
+        await ApplyAsync(presenter, pushedState, rootState, token);
+        UIViewController routedTop = navigation.TopViewController
+                                     ?? throw new InvalidOperationException("The routed push has no top controller.");
+        Require(!ReferenceEquals(routedTop, root) && !ReferenceEquals(routedTop, foreign),
+            "Removing the foreign controller did not restore routed pushes.");
+
+        navigation.SetViewControllers([root, foreign], false);
+        await RequireForeignStackRefusedAsync(pushedState, pushedState, NavigationPlanKind.Refresh);
+        navigation.SetViewControllers([root, routedTop], false);
+        await ApplyAsync(presenter, pushedState, pushedState, token, NavigationPlanKind.Refresh);
+
+        async Task RequireForeignStackRefusedAsync(
+            NavigationState target,
+            NavigationState current,
+            NavigationPlanKind kind = NavigationPlanKind.Navigate)
+        {
+            try
+            {
+                await ApplyAsync(presenter, target, current, token, kind);
+                throw new InvalidOperationException("The presenter accepted a foreign stack edit.");
+            }
+            catch (InvalidOperationException failure) when (
+                failure.Message.Contains("changed outside the presenter", StringComparison.Ordinal)) { }
+
+            Require(ReferenceEquals(window.RootViewController, navigation)
+                    && navigation.ViewControllers is [var bottom, var top]
+                    && ReferenceEquals(bottom, root)
+                    && ReferenceEquals(top, foreign)
+                    && navigation.PresentedViewController is null
+                    && await NoHostCallAsync(() => popRecords),
+                "The refused operation changed the foreign stack, presented a sheet, or recorded a pop.");
+        }
     }
 
     private enum PopCrossing

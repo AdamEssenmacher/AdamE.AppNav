@@ -98,7 +98,8 @@ sealed class Pages : IUIKitPageFactory
 - **A root page that others are pushed over** is a navigation stack:
   `UIKitPage.InNavigationStack(content)`, or your own `UINavigationController`
   (a subclass with its own bar appearance, say) holding just that page, with
-  `IsNavigationStack = true`.
+  `IsNavigationStack = true`. Use AppNav to push or replace controllers on that
+  stack. The presenter reports direct stack edits as an `InvalidOperationException`.
 - **A pushed page is a plain controller**, never a navigation controller,
   which UIKit cannot push.
 - **The presenter is the delegate** of the root page's navigation controller

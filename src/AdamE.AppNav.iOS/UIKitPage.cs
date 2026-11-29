@@ -80,6 +80,8 @@ public sealed record UIKitPage(UIViewController Controller)
     /// controller had when it was returned. A root page that is not a navigation stack supports no pushed entry.
     /// Use <see cref="InNavigationStack"/>, or return a navigation controller of your own, such as a subclass with its
     /// own appearance.
+    /// Use AppNav to push or replace controllers on this stack. UIKit's Back button and swipe gestures can pop
+    /// the routed top controller.
     /// </summary>
     public bool IsNavigationStack { get; init; }
 
