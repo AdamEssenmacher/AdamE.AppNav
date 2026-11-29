@@ -16,8 +16,6 @@ namespace AdamE.AppNav.Maui.Generators;
 [Generator(LanguageNames.CSharp)]
 public sealed class MauiPageSourceGenerator : IIncrementalGenerator
 {
-    internal const string HintName = "AppNavMauiPages.g.cs";
-
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
         IncrementalValueProvider<(Compilation Compilation, AnalyzerConfigOptionsProvider Options)> input =
@@ -57,7 +55,7 @@ public sealed class MauiPageSourceGenerator : IIncrementalGenerator
 
         string rootNamespace = NamespaceFacts.GetRootNamespace(compilation, options);
         context.AddSource(
-            HintName,
+            "AppNavMauiPages.g.cs",
             SourceText.From(MauiPageSourceEmitter.Emit(rootNamespace, pages), Encoding.UTF8));
     }
 
@@ -452,6 +450,11 @@ internal sealed class PageModel
 
 internal static class MauiPageSourceEmitter
 {
+    internal const string GeneratedTypeName = "AppNavGenerated";
+    internal const string PageModuleTypeName = "GeneratedMauiPageModule";
+    internal const string MapPagesMethodName = "MapPages";
+    internal const string GeneratedCodeAttributeName = "System.CodeDom.Compiler.GeneratedCodeAttribute";
+
     public static string Emit(string rootNamespace, IReadOnlyList<PageModel> pages)
     {
         var builder = new StringBuilder();
@@ -460,13 +463,18 @@ internal static class MauiPageSourceEmitter
         builder.AppendLine();
         builder.Append("namespace ").Append(rootNamespace).AppendLine(";");
         builder.AppendLine();
-        builder.AppendLine("public static partial class AppNavGenerated");
+        builder.Append("public static partial class ").AppendLine(GeneratedTypeName);
         builder.AppendLine("{");
-        builder.AppendLine("    public static global::AdamE.AppNav.Maui.IMauiRoutePageModule MauiPageModule { get; } = new GeneratedMauiPageModule();");
+        builder.Append("    public static global::AdamE.AppNav.Maui.IMauiRoutePageModule MauiPageModule { get; } = new ")
+            .Append(PageModuleTypeName).AppendLine("();");
         builder.AppendLine();
-        builder.AppendLine("    private sealed class GeneratedMauiPageModule : global::AdamE.AppNav.Maui.IMauiRoutePageModule");
+        builder.Append("    [global::").Append(GeneratedCodeAttributeName).Append("(\"")
+            .Append(typeof(MauiPageSourceGenerator).FullName).AppendLine("\", \"\")]");
+        builder.Append("    private sealed class ").Append(PageModuleTypeName)
+            .AppendLine(" : global::AdamE.AppNav.Maui.IMauiRoutePageModule");
         builder.AppendLine("    {");
-        builder.AppendLine("        public void MapPages(global::AdamE.AppNav.Maui.MauiRoutePageRegistry pages)");
+        builder.Append("        public void ").Append(MapPagesMethodName)
+            .AppendLine("(global::AdamE.AppNav.Maui.MauiRoutePageRegistry pages)");
         builder.AppendLine("        {");
 
         foreach (PageModel page in pages)
