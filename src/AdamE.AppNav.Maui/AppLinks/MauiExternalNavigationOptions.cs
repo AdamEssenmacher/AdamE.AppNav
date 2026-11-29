@@ -50,7 +50,7 @@ public sealed class MauiExternalNavigationOptions
     public TimeSpan RetryDelay { get; set; } = TimeSpan.FromMilliseconds(250);
 
     /// <summary>
-    /// Gets or sets the maximum age of a request retained by this boundary.
+    /// Gets or sets the age at which a request expires at this boundary.
     /// </summary>
     public TimeSpan MaximumRequestAge { get; set; } = TimeSpan.FromMinutes(5);
 
@@ -130,7 +130,7 @@ public sealed class MauiExternalNavigationOptions
             return false;
         }
 
-        if (now - request.Timestamp > MaximumRequestAge)
+        if (IsPendingRequestExpired(request, now))
         {
             rejectionReason = MauiExternalNavigationRejectionReason.Expired;
             return false;
