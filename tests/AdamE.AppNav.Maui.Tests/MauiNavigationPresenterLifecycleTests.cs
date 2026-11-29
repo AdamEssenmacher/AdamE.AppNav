@@ -2205,6 +2205,278 @@ public sealed class MauiNavigationPresenterLifecycleTests
     }
 
     [UIFact]
+    public async Task NativeModalDismissalReconcilesAndReleasesTheModal()
+    {
+        var fixture = new PresenterFixture();
+        await fixture.Presenter.ApplyAsync(
+            new NavigationPlan(ModalState(Stack("schools", Entry("schools")), new ModalNode("cart", Entry("cart")))),
+            Context(new TestPageRoute("cart")));
+        var root = Assert.IsType<NavigationPage>(fixture.Presenter.CurrentPage);
+        Page cartPage = Assert.Single(root.Navigation.ModalStack);
+
+        var reconciliation = await ReconcileAfterNativeMutationAsync(
+            fixture.Presenter,
+            async () =>
+            {
+                await root.Navigation.PopModalAsync(animated: false);
+                fixture.Presenter.ScheduleModalDismissalReconciliation(cartPage);
+            });
+
+        Assert.Equal(NavigationReconciliationSource.ModalDismissed, reconciliation.Source);
+        Assert.Empty(Assert.IsType<WindowNode>(reconciliation.TargetState.ActiveWindow).Modals);
+        Assert.Equal(1, fixture.Factory.ReleaseCountFor(cartPage));
+        await fixture.Presenter.StartShutdown();
+    }
+
+    [UIFact]
+    public async Task NativeModalDismissalBeforeAFailedPresentationIsStillReconciled()
+    {
+        var verifier = new TogglePresentationVerifier { FailOnce = true };
+        var dispatcher = new ControlledMainThreadDispatcher();
+        var fixture = new PresenterFixture(presentationVerifier: verifier, mainThreadDispatcher: dispatcher);
+        await fixture.Presenter.ApplyAsync(
+            new NavigationPlan(ModalState(Stack("schools", Entry("schools")), new ModalNode("cart", Entry("cart")))),
+            Context(new TestPageRoute("cart")));
+        var root = Assert.IsType<NavigationPage>(fixture.Presenter.CurrentPage);
+        Page cartPage = Assert.Single(root.Navigation.ModalStack);
+        var reconciliation = new TaskCompletionSource<NavigationReconciliation>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Presenter.ReconciliationRequested += (_, args) => reconciliation.TrySetResult(args.Reconciliation);
+
+        // Disappearing lands while the modal is still on screen, so the deferred check queues no drain, and the modal
+        // leaves the native stack afterward. The next presentation starts with the dismissal pending, then fails and
+        // rolls back.
+        fixture.Presenter.ScheduleModalDismissalReconciliation(cartPage);
+        dispatcher.RunPendingCallbacks();
+        Assert.Same(cartPage, Assert.Single(root.Navigation.ModalStack));
+        Assert.False(reconciliation.Task.IsCompleted);
+        await root.Navigation.PopModalAsync(animated: false);
+        verifier.Fail = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await fixture.Presenter.ApplyAsync(
+            new NavigationPlan(ModalState(
+                Stack("schools", Entry("schools"), Entry("school-riverside")),
+                new ModalNode("cart", Entry("cart")))),
+            Context(new TestPageRoute("school-riverside"))));
+        Assert.False(verifier.Fail);
+
+        NavigationReconciliation dismissal = await reconciliation.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(NavigationReconciliationSource.ModalDismissed, dismissal.Source);
+        Assert.Empty(Assert.IsType<WindowNode>(dismissal.TargetState.ActiveWindow).Modals);
+        Assert.Same(root, fixture.Presenter.CurrentPage);
+        Assert.Empty(root.Navigation.ModalStack);
+        Assert.Equal(1, fixture.Factory.ReleaseCountFor(cartPage));
+        await fixture.Presenter.StartShutdown();
+    }
+
+    [UIFact]
+    public async Task WindowModalPopReconcilesAfterEarlyModalDisappearanceWhileIdle()
+    {
+        var dispatcher = new ControlledMainThreadDispatcher();
+        var fixture = new PresenterFixture(mainThreadDispatcher: dispatcher);
+        var window = new Window();
+        await fixture.Presenter.AttachWindowAsync(window);
+        await fixture.Presenter.ApplyAsync(
+            new NavigationPlan(ModalState(Stack("schools", Entry("schools")), new ModalNode("cart", Entry("cart")))),
+            Context(new TestPageRoute("cart")));
+        Page cartPage = Assert.Single(window.Navigation.ModalStack);
+        var reconciliations = new List<NavigationReconciliation>();
+        fixture.Presenter.ReconciliationRequested += (_, args) => reconciliations.Add(args.Reconciliation);
+
+        fixture.Presenter.ScheduleModalDismissalReconciliation(cartPage);
+        dispatcher.RunPendingCallbacks();
+
+        Assert.Same(cartPage, Assert.Single(window.Navigation.ModalStack));
+        Assert.Empty(reconciliations);
+        Assert.Equal(0, fixture.Factory.ReleaseCountFor(cartPage));
+
+        await window.Navigation.PopModalAsync(animated: false);
+        dispatcher.RunPendingCallbacks();
+
+        var reconciliation = Assert.Single(reconciliations);
+        Assert.Equal(NavigationReconciliationSource.ModalDismissed, reconciliation.Source);
+        Assert.Empty(Assert.IsType<WindowNode>(reconciliation.TargetState.ActiveWindow).Modals);
+        Assert.Equal(1, fixture.Factory.ReleaseCountFor(cartPage));
+        await fixture.Presenter.StartShutdown();
+    }
+
+    [UIFact]
+    public async Task NativeModalDismissalDuringRootBuildIsNotPresentedAgain()
+    {
+        NavigationPage? root = null;
+        Page? cartPage = null;
+        PresenterFixture? fixtureRef = null;
+        var dismissWhileBuilding = false;
+        var fixture = new PresenterFixture(createPage: entry =>
+        {
+            if (dismissWhileBuilding && entry.Id == "school-riverside")
+            {
+                dismissWhileBuilding = false;
+                Assert.True(root!.Navigation.PopModalAsync(animated: false).IsCompleted);
+                fixtureRef!.Presenter.ScheduleModalDismissalReconciliation(cartPage!);
+            }
+
+            return new ContentPage { Title = entry.Id };
+        });
+        fixtureRef = fixture;
+        await fixture.Presenter.ApplyAsync(
+            new NavigationPlan(ModalState(Stack("schools", Entry("schools")), new ModalNode("cart", Entry("cart")))),
+            Context(new TestPageRoute("cart")));
+        root = Assert.IsType<NavigationPage>(fixture.Presenter.CurrentPage);
+        cartPage = Assert.Single(root.Navigation.ModalStack);
+        var reconciliation = new TaskCompletionSource<NavigationReconciliation>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Presenter.ReconciliationRequested += (_, args) => reconciliation.TrySetResult(args.Reconciliation);
+
+        dismissWhileBuilding = true;
+        await fixture.Presenter.ApplyAsync(
+            new NavigationPlan(ModalState(
+                Stack("schools", Entry("schools"), Entry("school-riverside")),
+                new ModalNode("cart", Entry("cart")))),
+            Context(new TestPageRoute("school-riverside")));
+
+        Assert.False(dismissWhileBuilding);
+        Assert.Empty(root.Navigation.ModalStack);
+        Assert.Single(fixture.Factory.CreatedPages, page => page.Title == "cart");
+        Assert.Equal(1, fixture.Factory.ReleaseCountFor(cartPage));
+        NavigationReconciliation dismissal = await reconciliation.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(NavigationReconciliationSource.ModalDismissed, dismissal.Source);
+        WindowNode window = Assert.IsType<WindowNode>(dismissal.TargetState.ActiveWindow);
+        Assert.Empty(window.Modals);
+        Assert.Equal(
+            new[] { "schools", "school-riverside" },
+            Assert.IsType<StackNode>(window.Root).Entries.Select(entry => entry.Id));
+        await fixture.Presenter.StartShutdown();
+    }
+
+    [UIFact]
+    public async Task NativeDismissalOfModalPushedByTheSamePresentationIsFoldedIntoIt()
+    {
+        var nativeOperations = new CountingNativeNavigationOperations();
+        var fixture = new PresenterFixture(nativeOperations: nativeOperations);
+        await fixture.Presenter.ApplyAsync(
+            new NavigationPlan(ModalState(Stack("schools", Entry("schools")), new ModalNode("cart", Entry("cart")))),
+            Context(new TestPageRoute("cart")));
+        var root = Assert.IsType<NavigationPage>(fixture.Presenter.CurrentPage);
+        Page cartPage = Assert.Single(root.Navigation.ModalStack);
+        var reconciliation = new TaskCompletionSource<NavigationReconciliation>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Presenter.ReconciliationRequested += (_, args) => reconciliation.TrySetResult(args.Reconciliation);
+        Page? promoPage = null;
+        nativeOperations.AfterModalPush = async (host, page) =>
+        {
+            nativeOperations.AfterModalPush = null;
+            promoPage = page;
+            await host.Navigation.PopModalAsync(animated: false);
+            fixture.Presenter.ScheduleModalDismissalReconciliation(page);
+        };
+
+        await fixture.Presenter.ApplyAsync(
+            new NavigationPlan(ModalState(
+                Stack("schools", Entry("schools")),
+                new ModalNode("cart", Entry("cart")),
+                new ModalNode("promo", Entry("promo")))),
+            Context(new TestPageRoute("promo")));
+
+        Assert.NotNull(promoPage);
+        Assert.Same(cartPage, Assert.Single(root.Navigation.ModalStack));
+        Assert.Equal(1, fixture.Factory.ReleaseCountFor(promoPage));
+        Assert.Equal(0, fixture.Factory.ReleaseCountFor(cartPage));
+        NavigationReconciliation dismissal = await reconciliation.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(NavigationReconciliationSource.ModalDismissed, dismissal.Source);
+        Assert.Equal(
+            new[] { "cart" },
+            Assert.IsType<WindowNode>(dismissal.TargetState.ActiveWindow).Modals.Select(modal => modal.Id));
+        await fixture.Presenter.StartShutdown();
+    }
+
+    [UIFact]
+    public async Task StackPopAndModalDismissalsDuringOnePresentationReconcileOnce()
+    {
+        var nativeOperations = new CountingNativeNavigationOperations();
+        var fixture = new PresenterFixture(nativeOperations: nativeOperations);
+        StackNode schools = Stack("schools", Entry("schools"), Entry("school-riverside"), Entry("school-middleton"));
+        await fixture.Presenter.ApplyAsync(
+            new NavigationPlan(ModalState(schools, new ModalNode("cart", Entry("cart")))),
+            Context(new TestPageRoute("cart")));
+        var root = Assert.IsType<NavigationPage>(fixture.Presenter.CurrentPage);
+        Page cartPage = Assert.Single(root.Navigation.ModalStack);
+        Page middletonPage = root.Navigation.NavigationStack[^1];
+        var reconciliations = new List<NavigationReconciliation>();
+        var firstReconciliation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Presenter.ReconciliationRequested += (_, args) =>
+        {
+            reconciliations.Add(args.Reconciliation);
+            firstReconciliation.TrySetResult();
+        };
+        Page? promoPage = null;
+        // While the promo push is in flight the user closes both modals, then goes Back on the root stack.
+        nativeOperations.AfterModalPush = async (host, page) =>
+        {
+            nativeOperations.AfterModalPush = null;
+            promoPage = page;
+            await DismissModalNativelyAsync(fixture, host, page);
+            await DismissModalNativelyAsync(fixture, host, cartPage);
+            await root.Navigation.PopAsync(animated: false);
+        };
+
+        await fixture.Presenter.ApplyAsync(
+            new NavigationPlan(ModalState(
+                schools,
+                new ModalNode("cart", Entry("cart")),
+                new ModalNode("promo", Entry("promo")))),
+            Context(new TestPageRoute("promo")));
+
+        Assert.Empty(root.Navigation.ModalStack);
+        Assert.Equal(
+            new[] { "schools", "school-riverside" },
+            root.Navigation.NavigationStack.Select(MauiPresentationMetadata.GetRouteEntryId));
+        Assert.Equal(1, fixture.Factory.ReleaseCountFor(promoPage!));
+        Assert.Equal(1, fixture.Factory.ReleaseCountFor(cartPage));
+        Assert.Equal(1, fixture.Factory.ReleaseCountFor(middletonPage));
+        await firstReconciliation.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        // Give a second, separate reconciliation the chance to arrive; the drain should publish only one.
+        await Task.Delay(TimeSpan.FromMilliseconds(250));
+        NavigationReconciliation reconciliation = Assert.Single(reconciliations);
+        Assert.Equal(NavigationReconciliationSource.ModalDismissed, reconciliation.Source);
+        Assert.Equal(new TestPageRoute("school-riverside"), reconciliation.Route);
+        WindowNode window = Assert.IsType<WindowNode>(reconciliation.TargetState.ActiveWindow);
+        Assert.Empty(window.Modals);
+        Assert.Equal(
+            new[] { "schools", "school-riverside" },
+            Assert.IsType<StackNode>(window.Root).Entries.Select(entry => entry.Id));
+        await fixture.Presenter.StartShutdown();
+    }
+
+    [UIFact]
+    public async Task FoldingOutTheLastModalOfARootlessWindowPresentsNothing()
+    {
+        var dispatcher = new ControlledMainThreadDispatcher();
+        var fixture = new PresenterFixture(mainThreadDispatcher: dispatcher);
+        var rootless = new NavigationState(
+            [new WindowNode("main", null, [new ModalNode("cart", Entry("cart"))])],
+            "main");
+        await fixture.Presenter.ApplyAsync(new NavigationPlan(rootless), Context(new TestPageRoute("cart")));
+        Page rootHost = Assert.IsType<ContentPage>(fixture.Presenter.CurrentPage);
+        Page cartPage = Assert.Single(rootHost.Navigation.ModalStack);
+        var reconciliation = new TaskCompletionSource<NavigationReconciliation>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Presenter.ReconciliationRequested += (_, args) => reconciliation.TrySetResult(args.Reconciliation);
+
+        // The dispatcher holds the deferred check, so the next presentation is the first to see the dismissal.
+        await rootHost.Navigation.PopModalAsync(animated: false);
+        fixture.Presenter.ScheduleModalDismissalReconciliation(cartPage);
+        await fixture.Presenter.ApplyAsync(new NavigationPlan(rootless), Context(new TestPageRoute("cart")));
+
+        Assert.Null(fixture.Presenter.CurrentPage);
+        Assert.Single(fixture.Factory.CreatedPages, page => page.Title == "cart");
+        Assert.Equal(1, fixture.Factory.ReleaseCountFor(cartPage));
+        NavigationReconciliation dismissal = await reconciliation.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(NavigationReconciliationSource.ModalDismissed, dismissal.Source);
+        Assert.Empty(Assert.IsType<WindowNode>(dismissal.TargetState.ActiveWindow).Modals);
+        await fixture.Presenter.StartShutdown();
+    }
+
+    [UIFact]
     public async Task NativeStackPopReconcilesToActualRemainingStackEntries()
     {
         var fixture = new PresenterFixture();
@@ -2278,6 +2550,80 @@ public sealed class MauiNavigationPresenterLifecycleTests
         Assert.Single(fixture.Factory.CreatedPresentationPages);
 
         _ = fixture.Presenter.StartShutdown();
+    }
+
+    [UIFact]
+    public async Task NativeModalDismissalDuringPresentationPagePushIsReconciled()
+    {
+        var nativeOperations = new CountingNativeNavigationOperations();
+        var fixture = new PresenterFixture(nativeOperations: nativeOperations);
+        (NavigationPage root, Page sheetPage, Page sheetRoutePage) = await PresentSheetModalAsync(fixture);
+        var reconciliation = new TaskCompletionSource<NavigationReconciliation>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Presenter.ReconciliationRequested += (_, args) => reconciliation.TrySetResult(args.Reconciliation);
+        nativeOperations.AfterStackChange = () => DismissModalNativelyAsync(fixture, root, sheetPage);
+
+        await fixture.Presenter.PushAsync<TestPresentationPage>(
+            "setting",
+            new MauiRoutePresentationPageOptions { Animated = false });
+
+        Assert.Empty(root.Navigation.ModalStack);
+        Assert.Equal(1, fixture.Factory.ReleaseCountFor(sheetRoutePage));
+        Assert.Single(fixture.Factory.ReleasedPresentationPages);
+        await AssertSheetDismissalReconciledAsync(reconciliation.Task);
+        await fixture.Presenter.StartShutdown();
+    }
+
+    [UIFact]
+    public async Task NativeModalDismissalDuringPresentationPagePopIsReconciled()
+    {
+        var nativeOperations = new CountingNativeNavigationOperations();
+        var fixture = new PresenterFixture(nativeOperations: nativeOperations);
+        (NavigationPage root, Page sheetPage, Page sheetRoutePage) = await PresentSheetModalAsync(fixture);
+        await fixture.Presenter.PushAsync<TestPresentationPage>(
+            "setting",
+            new MauiRoutePresentationPageOptions { Animated = false });
+        Page presentationPage = Assert.Single(fixture.Factory.CreatedPresentationPages);
+        var reconciliation = new TaskCompletionSource<NavigationReconciliation>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Presenter.ReconciliationRequested += (_, args) => reconciliation.TrySetResult(args.Reconciliation);
+        nativeOperations.AfterStackChange = () => DismissModalNativelyAsync(fixture, root, sheetPage);
+
+        Assert.True(await fixture.Presenter.PopAsync(animated: false));
+
+        Assert.Empty(root.Navigation.ModalStack);
+        Assert.Equal(1, fixture.Factory.ReleaseCountFor(sheetRoutePage));
+        Assert.Equal(1, fixture.Factory.ReleaseCountFor(presentationPage));
+        await AssertSheetDismissalReconciledAsync(reconciliation.Task);
+        await fixture.Presenter.StartShutdown();
+    }
+
+    private static async Task<(NavigationPage Root, Page SheetPage, Page SheetRoutePage)> PresentSheetModalAsync(
+        PresenterFixture fixture)
+    {
+        var state = ModalState(
+            Stack("home", Entry("home")),
+            new ModalNode("sheet", Entry("sheet-modal"), Stack("sheet-stack", Entry("sheet"))));
+        await fixture.Presenter.ApplyAsync(new NavigationPlan(state), Context(new TestPageRoute("sheet")));
+        var root = Assert.IsType<NavigationPage>(fixture.Presenter.CurrentPage);
+        var sheetPage = Assert.IsType<NavigationPage>(Assert.Single(root.Navigation.ModalStack));
+        return (root, sheetPage, Assert.Single(sheetPage.Navigation.NavigationStack));
+    }
+
+    // Stands in for an iOS page-sheet swipe or Android Back landing while the presenter is mid-operation.
+    private static async Task DismissModalNativelyAsync(PresenterFixture fixture, Page host, Page modalPage)
+    {
+        await host.Navigation.PopModalAsync(animated: false);
+        fixture.Presenter.ScheduleModalDismissalReconciliation(modalPage);
+    }
+
+    private static async Task AssertSheetDismissalReconciledAsync(Task<NavigationReconciliation> reconciliation)
+    {
+        NavigationReconciliation dismissal = await reconciliation.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(NavigationReconciliationSource.ModalDismissed, dismissal.Source);
+        WindowNode window = Assert.IsType<WindowNode>(dismissal.TargetState.ActiveWindow);
+        Assert.Empty(window.Modals);
+        Assert.Equal(new[] { "home" }, Assert.IsType<StackNode>(window.Root).Entries.Select(entry => entry.Id));
     }
 
     [Fact]
@@ -2931,6 +3277,11 @@ public sealed class MauiNavigationPresenterLifecycleTests
         return new NavigationPlan(state);
     }
 
+    private static NavigationState ModalState(StackNode root, params ModalNode[] modals)
+    {
+        return new NavigationState([new WindowNode("main", root, modals)], "main");
+    }
+
     private static NavigationPlan Plan(WindowNode window)
     {
         return new NavigationPlan(new NavigationState(new[] { window }, window.Id));
@@ -2943,7 +3294,8 @@ public sealed class MauiNavigationPresenterLifecycleTests
         "Deactivated",
         "Stopped",
         "Resumed",
-        "Destroying"
+        "Destroying",
+        "ModalPopped"
     ];
 
     private static int EventHandlerCount(Window window, string eventName)
@@ -3052,10 +3404,18 @@ public sealed class MauiNavigationPresenterLifecycleTests
     {
         public bool Fail { get; set; }
 
-        public MauiPresentationVerificationMismatch? Verify(MauiPresentationVerificationContext context) =>
-            Fail
-                ? new MauiPresentationVerificationMismatch("$.root", "valid", "invalid")
-                : MauiPresentationVerifier.Instance.Verify(context);
+        // Clears Fail after the first rejected verification, so a rollback can verify cleanly.
+        public bool FailOnce { get; set; }
+
+        public MauiPresentationVerificationMismatch? Verify(MauiPresentationVerificationContext context)
+        {
+            if (!Fail)
+                return MauiPresentationVerifier.Instance.Verify(context);
+
+            if (FailOnce)
+                Fail = false;
+            return new MauiPresentationVerificationMismatch("$.root", "valid", "invalid");
+        }
     }
 
     private sealed class ControlledMainThreadDispatcher : IMauiMainThreadDispatcher
@@ -3135,19 +3495,39 @@ public sealed class MauiNavigationPresenterLifecycleTests
 
         public int ModalPushCount { get; private set; }
 
+        public Func<Task>? AfterStackChange { get; set; }
+
         public async Task PushAsync(NavigationPage navigationPage, Page page, bool animated)
         {
             StackPushCount++;
             await MauiNativeNavigationOperations.Instance.PushAsync(navigationPage, page, animated);
+            await RunAfterStackChangeAsync();
         }
 
-        public Task<Page?> PopAsync(NavigationPage navigationPage, bool animated) =>
-            MauiNativeNavigationOperations.Instance.PopAsync(navigationPage, animated);
+        public async Task<Page?> PopAsync(NavigationPage navigationPage, bool animated)
+        {
+            Page? removed = await MauiNativeNavigationOperations.Instance.PopAsync(navigationPage, animated);
+            await RunAfterStackChangeAsync();
+            return removed;
+        }
+
+        private async Task RunAfterStackChangeAsync()
+        {
+            if (AfterStackChange is { } afterStackChange)
+            {
+                AfterStackChange = null;
+                await afterStackChange();
+            }
+        }
+
+        public Func<Page, Page, Task>? AfterModalPush { get; set; }
 
         public async Task PushModalAsync(Page host, Page page, bool animated)
         {
             ModalPushCount++;
             await MauiNativeNavigationOperations.Instance.PushModalAsync(host, page, animated);
+            if (AfterModalPush is { } afterModalPush)
+                await afterModalPush(host, page);
         }
 
         public Task<Page?> PopModalAsync(Page host, bool animated) =>

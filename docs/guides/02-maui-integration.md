@@ -388,7 +388,8 @@ Custom toolbar commands should await `IMauiHostBackDispatcher.BackAsync()`.
 AppNav does not automatically replace MAUI platform handlers or gestures. A
 native pop, swipe, or modal dismissal that commits without going through this
 dispatcher is reconciled afterward and cannot be asynchronously vetoed
-retroactively.
+retroactively. One that commits while a navigation is being presented is folded
+into that navigation's result and reconciled once the navigation completes.
 
 ### Native presentation motion
 
