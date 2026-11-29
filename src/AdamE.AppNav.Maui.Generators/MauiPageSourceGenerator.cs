@@ -567,6 +567,8 @@ internal static class ConstantEmitter
                 return dbl.ToString("R", CultureInfo.InvariantCulture) + "d";
             case decimal dec:
                 return dec.ToString(CultureInfo.InvariantCulture) + "m";
+            case DateTime dateTime:
+                return "new global::System.DateTime(" + dateTime.Ticks.ToString(CultureInfo.InvariantCulture) + "L)";
             case long integer:
                 return integer.ToString(CultureInfo.InvariantCulture) + "L";
             case ulong integer:
