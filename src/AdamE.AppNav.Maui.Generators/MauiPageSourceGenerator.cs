@@ -638,11 +638,8 @@ internal static class MauiPageSourceEmitter
             if (parameter.Type.ToDisplayString() == "System.IServiceProvider")
                 return "services";
 
-            if (parameter.HasExplicitDefaultValue)
-                return ConstantEmitter.Emit(parameter.Type, parameter.ExplicitDefaultValue);
-
-            if (parameter.IsOptional)
-                return "default(" + SymbolFacts.TypeName(parameter.Type) + ")";
+            if (parameter.HasExplicitDefaultValue || parameter.IsOptional)
+                return EmitOptionalArgument(parameter);
 
             return "global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<" +
                    SymbolFacts.TypeName(parameter.Type) + ">(services)";
@@ -650,5 +647,27 @@ internal static class MauiPageSourceEmitter
 
         builder.AppendLine("            pages.MapPage<" + routeTypeName + ">(static (services, route) =>");
         builder.AppendLine("                new " + pageTypeName + "(" + arguments + "));");
+    }
+
+    private static string EmitOptionalArgument(IParameterSymbol parameter)
+    {
+        ITypeSymbol type = parameter.Type;
+        bool isDynamic = type.TypeKind == TypeKind.Dynamic;
+        string lookupType = isDynamic ? "object" : SymbolFacts.TypeName(type);
+        string fallback = parameter.HasExplicitDefaultValue
+            ? ConstantEmitter.Emit(type, parameter.ExplicitDefaultValue)
+            : "default(" + lookupType + ")";
+
+        // IServiceProvider returns object, so these types can only use their defaults.
+        if (type.IsRefLikeType || type.TypeKind is TypeKind.Pointer or TypeKind.FunctionPointer)
+            return fallback;
+
+        string argumentType = isDynamic
+            ? "object?"
+            : type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat
+                .AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier));
+        string service = "service" + parameter.Ordinal.ToString(CultureInfo.InvariantCulture);
+        return "services.GetService(typeof(" + lookupType + ")) is { } " + service +
+               " ? (" + argumentType + ")" + service + " : (" + argumentType + ")(" + fallback + ")";
     }
 }
