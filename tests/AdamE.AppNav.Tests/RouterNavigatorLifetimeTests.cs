@@ -36,6 +36,44 @@ public sealed class RouterNavigatorLifetimeTests
     }
 
     [Fact]
+    public async Task CancelledQueuedRefreshReleasesAdmissionWithoutReleasingTheHeldLock()
+    {
+        var timeout = TimeSpan.FromSeconds(5);
+        var presenter = new BlockingFirstPresenter();
+        var navigator = new RouterNavigator(
+            TestRoutes.CreateTable(),
+            TestNavigationPlanner.EchoStack(),
+            presenter);
+        Task<NavigationResult> navigation = navigator
+            .NavigateAsync(new TestRoutes.StoreRoute("northwind"))
+            .AsTask();
+        using var cancellation = new CancellationTokenSource();
+        Task<NavigationResult> nextNavigation;
+        try
+        {
+            await presenter.FirstApplyStarted.WaitAsync(timeout);
+            Task refresh = navigator.RefreshPresentationAsync(cancellation.Token).AsTask();
+            Assert.False(refresh.IsCompleted);
+
+            await cancellation.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => refresh.WaitAsync(timeout));
+
+            nextNavigation = navigator.NavigateAsync(new TestRoutes.StoreRoute("contoso")).AsTask();
+            Assert.False(nextNavigation.IsCompleted);
+            Assert.Equal(1, presenter.ApplyCount);
+        }
+        finally
+        {
+            presenter.ReleaseFirstApply();
+        }
+
+        await navigation.WaitAsync(timeout);
+        Assert.True((await nextNavigation.WaitAsync(timeout)).Presented);
+        await navigator.DisposeAsync().AsTask().WaitAsync(timeout);
+        Assert.Equal(2, presenter.ApplyCount);
+    }
+
+    [Fact]
     public async Task WorkThatReturnsAfterPresentationCommitStillCompletesDuringShutdown()
     {
         var presenter = new BlockingFirstPresenter(throwWhenCancellationObserved: false);

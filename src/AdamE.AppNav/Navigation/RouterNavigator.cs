@@ -109,27 +109,9 @@ internal sealed class RouterNavigator : IRouterNavigator
                 "send a lease only through the router configured with the registry that opened it.");
         }
 
-        RouterOperationContext? operationContext = null;
-        var operationAdmitted = false;
-        var lockTaken = false;
-        CancellationTokenSource? linkedCancellation = null;
-        try
-        {
-            operationContext = EnterOperationContext();
-            BeginOperation();
-            operationAdmitted = true;
-            CancellationToken operationCancellation = CreateOperationCancellation(
-                cancellationToken,
-                out linkedCancellation);
-            await _operationLock.EnterOperationAsync(operationCancellation).ConfigureAwait(false);
-            lockTaken = true;
-            operationCancellation.ThrowIfCancellationRequested();
-            return await NavigateCoreAsync(request, operationCancellation).ConfigureAwait(false);
-        }
-        finally
-        {
-            ExitOperation(operationContext, lockTaken, linkedCancellation, operationAdmitted);
-        }
+        return await RunAdmittedAsync(
+            operationCancellation => NavigateCoreAsync(request, operationCancellation),
+            cancellationToken).ConfigureAwait(false);
     }
 
     public async ValueTask<BackNavigationResult> BackAsync(
@@ -147,27 +129,9 @@ internal sealed class RouterNavigator : IRouterNavigator
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        RouterOperationContext? operationContext = null;
-        var operationAdmitted = false;
-        var lockTaken = false;
-        CancellationTokenSource? linkedCancellation = null;
-        try
-        {
-            operationContext = EnterOperationContext();
-            BeginOperation();
-            operationAdmitted = true;
-            CancellationToken operationCancellation = CreateOperationCancellation(
-                cancellationToken,
-                out linkedCancellation);
-            await _operationLock.EnterOperationAsync(operationCancellation).ConfigureAwait(false);
-            lockTaken = true;
-            operationCancellation.ThrowIfCancellationRequested();
-            return await BackCoreAsync(request, operationCancellation).ConfigureAwait(false);
-        }
-        finally
-        {
-            ExitOperation(operationContext, lockTaken, linkedCancellation, operationAdmitted);
-        }
+        return await RunAdmittedAsync(
+            operationCancellation => BackCoreAsync(request, operationCancellation),
+            cancellationToken).ConfigureAwait(false);
     }
 
     public async ValueTask<NavigationResult> ReconcileAsync(
@@ -201,6 +165,52 @@ internal sealed class RouterNavigator : IRouterNavigator
 
     public async ValueTask RefreshPresentationAsync(CancellationToken cancellationToken = default)
     {
+        await RunAdmittedAsync(RefreshPresentationCoreAsync, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask<ValueTuple> RefreshPresentationCoreAsync(CancellationToken operationCancellation)
+    {
+        // Read only AFTER admission: preceding navigation may still be committing while this request queues.
+        NavigationState state = CurrentState;
+        AppRoute route = History.Current?.Route ?? new RefreshedRoute();
+        RouterNavigationRequest request = History.Current?.Request
+            ?? RouterNavigationRequest.FromRoute(route, NavigationRequestSource.InAppCommand);
+        var operationId = Guid.NewGuid().ToString("N");
+        var plan = new NavigationPlan(state, NavigationPlanKind.Refresh, "Native host recreation");
+        using RouterNavigationActivityScope activity =
+            _diagnostics.StartActivity("Navigation.Refresh", operationId, plan.Kind.ToString());
+        var startedAt = Stopwatch.GetTimestamp();
+        _diagnostics.WritePresentationStarted(operationId, plan.Kind);
+        try
+        {
+            _entryLeases?.BeginPresentation();
+            RecordPresentationSettlement(state, plan.Kind, operationId);
+            await _presenter.ApplyAsync(plan,
+                new NavigationPresentationContext(request, route, state, operationId), operationCancellation)
+                .ConfigureAwait(false);
+            _diagnostics.WritePresentationCompleted(operationId, plan.Kind, startedAt);
+            activity.SetStatus(ActivityStatusCode.Ok);
+        }
+        catch (Exception exception) when (
+            !RouterNavigationDiagnostics.IsOperationCancellation(exception, operationCancellation))
+        {
+            activity.SetStatus(ActivityStatusCode.Error);
+            _diagnostics.WritePresentationFailure(operationId, plan.Kind, exception, startedAt);
+            throw;
+        }
+        finally
+        {
+            // A refresh commits nothing, so leases its presenter opened outside the state end with it.
+            _entryLeases?.EndPresentation(state);
+        }
+        // Refresh is neither navigation nor an observed host-state replacement. State/history stay identical.
+        return default;
+    }
+
+    private async ValueTask<TResult> RunAdmittedAsync<TResult>(
+        Func<CancellationToken, ValueTask<TResult>> operation,
+        CancellationToken cancellationToken)
+    {
         RouterOperationContext? operationContext = null;
         var operationAdmitted = false;
         var lockTaken = false;
@@ -210,44 +220,13 @@ internal sealed class RouterNavigator : IRouterNavigator
             operationContext = EnterOperationContext();
             BeginOperation();
             operationAdmitted = true;
-            CancellationToken operationCancellation = CreateOperationCancellation(cancellationToken, out linkedCancellation);
+            CancellationToken operationCancellation = CreateOperationCancellation(
+                cancellationToken,
+                out linkedCancellation);
             await _operationLock.EnterOperationAsync(operationCancellation).ConfigureAwait(false);
             lockTaken = true;
             operationCancellation.ThrowIfCancellationRequested();
-            // Read only AFTER admission: preceding navigation may still be committing while this request queues.
-            NavigationState state = CurrentState;
-            AppRoute route = History.Current?.Route ?? new RefreshedRoute();
-            RouterNavigationRequest request = History.Current?.Request
-                ?? RouterNavigationRequest.FromRoute(route, NavigationRequestSource.InAppCommand);
-            var operationId = Guid.NewGuid().ToString("N");
-            var plan = new NavigationPlan(state, NavigationPlanKind.Refresh, "Native host recreation");
-            using RouterNavigationActivityScope activity =
-                _diagnostics.StartActivity("Navigation.Refresh", operationId, plan.Kind.ToString());
-            var startedAt = Stopwatch.GetTimestamp();
-            _diagnostics.WritePresentationStarted(operationId, plan.Kind);
-            try
-            {
-                _entryLeases?.BeginPresentation();
-                RecordPresentationSettlement(state, plan.Kind, operationId);
-                await _presenter.ApplyAsync(plan,
-                    new NavigationPresentationContext(request, route, state, operationId), operationCancellation)
-                    .ConfigureAwait(false);
-                _diagnostics.WritePresentationCompleted(operationId, plan.Kind, startedAt);
-                activity.SetStatus(ActivityStatusCode.Ok);
-            }
-            catch (Exception exception) when (
-                !RouterNavigationDiagnostics.IsOperationCancellation(exception, operationCancellation))
-            {
-                activity.SetStatus(ActivityStatusCode.Error);
-                _diagnostics.WritePresentationFailure(operationId, plan.Kind, exception, startedAt);
-                throw;
-            }
-            finally
-            {
-                // A refresh commits nothing, so leases its presenter opened outside the state end with it.
-                _entryLeases?.EndPresentation(state);
-            }
-            // Refresh is neither navigation nor an observed host-state replacement. State/history stay identical.
+            return await operation(operationCancellation).ConfigureAwait(false);
         }
         finally
         {
