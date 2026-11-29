@@ -126,11 +126,17 @@ public sealed class MauiPageSourceGeneratorTests
             public sealed class ProbeService : IProbeService;
 
             [MauiRoutePage(typeof(ProbeRoute))]
-            public sealed class ProbePage(ProbeRoute route, IProbeService? service = null, int count = 7)
+            public sealed class ProbePage(
+                ProbeRoute route,
+                [System.Runtime.InteropServices.Optional, System.Runtime.CompilerServices.DateTimeConstant(123456789)]
+                System.DateTime since,
+                IProbeService? service = null,
+                int count = 7)
                 : ContentPage
             {
                 public IProbeService? Service { get; } = service;
                 public int Count { get; } = count;
+                public System.DateTime Since { get; } = since;
                 public ProbeRoute Route { get; } = route;
             }
             """;
@@ -171,6 +177,9 @@ public sealed class MauiPageSourceGeneratorTests
         Assert.Equal(0, pageType.GetProperty("Count")!.GetValue(injectedPage));
         Assert.Null(pageType.GetProperty("Service")!.GetValue(defaultPage));
         Assert.Equal(7, pageType.GetProperty("Count")!.GetValue(defaultPage));
+        var since = Assert.IsType<DateTime>(pageType.GetProperty("Since")!.GetValue(defaultPage));
+        Assert.Equal(123456789L, since.Ticks);
+        Assert.Equal(DateTimeKind.Unspecified, since.Kind);
     }
 
     [Fact]
