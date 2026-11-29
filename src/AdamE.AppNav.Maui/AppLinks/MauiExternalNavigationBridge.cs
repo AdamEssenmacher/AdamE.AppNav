@@ -46,7 +46,8 @@ internal static class MauiExternalNavigationBridge
 
     public static bool Submit(
         RouterNavigationRequest? request,
-        MauiExternalNavigationOptions? options = null)
+        MauiExternalNavigationOptions? options = null,
+        DateTimeOffset? now = null)
     {
         if (request is null)
             return false;
@@ -57,7 +58,7 @@ internal static class MauiExternalNavigationBridge
             lock (Gate)
             {
                 if (!TryGetCurrent(out current))
-                    return TryValidateAndBuffer(request, options);
+                    return TryValidateAndBuffer(request, options, now ?? DateTimeOffset.UtcNow);
             }
 
             MauiExternalNavigationBridgeDispatchResult result = current!.TryDispatchFromBridge(request);
@@ -73,7 +74,7 @@ internal static class MauiExternalNavigationBridge
                 }
 
                 if (!TryGetCurrent(out _))
-                    return TryValidateAndBuffer(request, options);
+                    return TryValidateAndBuffer(request, options, now ?? DateTimeOffset.UtcNow);
             }
         }
     }
@@ -120,14 +121,15 @@ internal static class MauiExternalNavigationBridge
 
     private static bool TryValidateAndBuffer(
         RouterNavigationRequest request,
-        MauiExternalNavigationOptions? options)
+        MauiExternalNavigationOptions? options,
+        DateTimeOffset now)
     {
         options ??= new MauiExternalNavigationOptions();
         try
         {
             if (!options.TryAccept(
                     request,
-                    DateTimeOffset.UtcNow,
+                    now,
                     out MauiExternalNavigationRejectionReason rejectionReason))
             {
                 RecordBootstrapDiagnostic(
@@ -148,6 +150,7 @@ internal static class MauiExternalNavigationBridge
             return false;
         }
 
+        PruneExpiredBootstrapRequests(options, now);
         return Buffer(request, options.MaximumPendingRequests);
     }
 
@@ -159,6 +162,26 @@ internal static class MauiExternalNavigationBridge
         _current = null;
         dispatcher = null;
         return false;
+    }
+
+    private static void PruneExpiredBootstrapRequests(MauiExternalNavigationOptions options, DateTimeOffset now)
+    {
+        int count = BootstrapPending.Count;
+        for (int index = 0; index < count; index++)
+        {
+            RouterNavigationRequest pending = BootstrapPending.Dequeue();
+            if (!options.IsPendingRequestExpired(pending, now))
+            {
+                BootstrapPending.Enqueue(pending);
+                continue;
+            }
+
+            BootstrapDeduped.Remove(pending);
+            RecordBootstrapDiagnostic(
+                NavigationDiagnosticEventKind.ExternalNavigationExpired,
+                nameof(MauiExternalNavigationRejectionReason.Expired),
+                BootstrapPending.Count);
+        }
     }
 
     private static bool Buffer(RouterNavigationRequest request, int maximumPendingRequests)
