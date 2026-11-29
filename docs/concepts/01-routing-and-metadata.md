@@ -119,8 +119,18 @@ Arrays and common list/read-only-list shapes support repeated query parameters.
 `OmitWhenNull` defaults to `true`.
 
 The built-in codecs cover strings, booleans, integral and floating-point
-numbers, decimals, and GUIDs. Register an enum or custom value codec explicitly
-with `RouteTableBuilder` when a route uses another value type.
+numbers, decimals, and GUIDs. Attributed routes register enum codecs
+automatically. For fluent routes, register them with
+`RouteTableBuilder.AddEnumValueCodec<TEnum>()`. Use `AddValueCodec<TValue>()`
+for custom values or to supply your own enum URI format before routes register
+the default enum codec.
+
+An ordinary enum URI value must be a single declared name, matched
+case-insensitively. A `[Flags]` enum also accepts comma-separated declared names
+with optional whitespace around commas. The codec preserves canonical numeric
+flags values that .NET already emits, such as zero for an unnamed empty set.
+Invalid URI values produce `route.value.invalid`, and formatting rejects enum
+values outside the codec's accepted set.
 
 ## Route-owned metadata
 
