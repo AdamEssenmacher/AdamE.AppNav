@@ -12,7 +12,9 @@ namespace AdamE.AppNav.Presentation;
 /// </param>
 /// <param name="TargetState">The logical state that matches the host after its change.</param>
 /// <param name="Source">The host-neutral origin of the change.</param>
-/// <param name="Route">The route to record in history, or <see langword="null"/> to use the presented route.</param>
+/// <param name="Route">
+/// An optional fallback route to report in the result and history when the resolved window has no presented route.
+/// </param>
 /// <param name="Reason">An optional diagnostic reason.</param>
 /// <remarks>
 /// Reconciliations wait behind any in-flight navigation. If another operation commits first, the router rejects the
@@ -27,6 +29,17 @@ public sealed record NavigationReconciliation(
     AppRoute? Route = null,
     string? Reason = null)
 {
+    /// <summary>
+    /// Gets the affected window ID. When omitted, the router uses the sole added, removed, or replaced window
+    /// in a multi-window reconciliation, or the target state's active window if it cannot identify a single change.
+    /// If the resolved window is absent from the target state, the router uses the fallback route.
+    /// </summary>
+    public string? WindowId
+    {
+        get;
+        init => field = NavigationIdentity.OptionalId(value, nameof(WindowId));
+    }
+
     public NavigationState BaseState
     {
         get;

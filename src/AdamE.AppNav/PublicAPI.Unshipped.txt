@@ -65,6 +65,8 @@ AdamE.AppNav.Presentation.NavigationReconciliation.BaseState.get -> AdamE.AppNav
 AdamE.AppNav.Presentation.NavigationReconciliation.BaseState.init -> void
 AdamE.AppNav.Presentation.NavigationReconciliation.Deconstruct(out AdamE.AppNav.State.NavigationState! BaseState, out AdamE.AppNav.State.NavigationState! TargetState, out AdamE.AppNav.Presentation.NavigationReconciliationSource Source, out AdamE.AppNav.AppRoute? Route, out string? Reason) -> void
 AdamE.AppNav.Presentation.NavigationReconciliation.NavigationReconciliation(AdamE.AppNav.State.NavigationState! BaseState, AdamE.AppNav.State.NavigationState! TargetState, AdamE.AppNav.Presentation.NavigationReconciliationSource Source, AdamE.AppNav.AppRoute? Route = null, string? Reason = null) -> void
+AdamE.AppNav.Presentation.NavigationReconciliation.WindowId.get -> string?
+AdamE.AppNav.Presentation.NavigationReconciliation.WindowId.init -> void
 *REMOVED*AdamE.AppNav.Presentation.NavigationReconciliation.Deconstruct(out AdamE.AppNav.State.NavigationState! TargetState, out AdamE.AppNav.Presentation.NavigationReconciliationSource Source, out AdamE.AppNav.AppRoute? Route, out string? Reason) -> void
 *REMOVED*AdamE.AppNav.Presentation.NavigationReconciliation.NavigationReconciliation(AdamE.AppNav.State.NavigationState! TargetState, AdamE.AppNav.Presentation.NavigationReconciliationSource Source, AdamE.AppNav.AppRoute? Route = null, string? Reason = null) -> void
 AdamE.AppNav.Leases.IRouteEntryLeaseHost

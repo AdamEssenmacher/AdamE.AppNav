@@ -1,4 +1,5 @@
 using AdamE.AppNav.Diagnostics;
+using AdamE.AppNav.History;
 using AdamE.AppNav.Navigation;
 using AdamE.AppNav.Plans;
 using AdamE.AppNav.Presentation;
@@ -85,6 +86,70 @@ public sealed class RouterNavigatorReconciliationBaseTests
         Assert.Single(navigator.History.Entries);
         Assert.Contains(NavigationDiagnosticEventKind.ReconciliationCompleted, events);
         Assert.DoesNotContain(NavigationDiagnosticEventKind.ReconciliationRejected, events);
+    }
+
+    [Theory]
+    [InlineData(true, null, "background")]
+    [InlineData(false, null, "background")]
+    [InlineData(false, "background", "background")]
+    [InlineData(false, "main", "main")]
+    public async Task ReconcileAsyncReportsTheRouteFromTheSpecifiedOrChangedWindow(
+        bool supplyRoute, string? windowId, string expectedWindowId)
+    {
+        var activeRoute = new TestRoutes.StoreRoute("northwind");
+        var backgroundRoute = new TestRoutes.CatalogRoute("contoso");
+        WindowNode active = TestNavigationState.Window("main", TestNavigationState.Stack("main-stack",
+            TestNavigationState.Entry("home", activeRoute)));
+        WindowNode backgroundBefore = TestNavigationState.Window("background", TestNavigationState.Stack(
+            "background-stack", TestNavigationState.Entry("catalog", backgroundRoute),
+            TestNavigationState.Entry("detail", new TestRoutes.StoreRoute("contoso"))));
+        WindowNode backgroundAfter = TestNavigationState.Window("background", TestNavigationState.Stack(
+            "background-stack", TestNavigationState.Entry("catalog", backgroundRoute)));
+        NavigationState before = TestNavigationState.State("main", active, backgroundBefore);
+        NavigationState after = before.ReplaceWindow(backgroundAfter);
+        var presenter = new RecordingNavigationPresenter();
+        await using var navigator = new RouterNavigator(TestRoutes.CreateTable(), TestNavigationPlanner.EchoStack(),
+            presenter, new RouterNavigatorOptions { InitialState = before });
+
+        NavigationResult result = await navigator.ReconcileAsync(new NavigationReconciliation(
+            before, after, NavigationReconciliationSource.HostBack, supplyRoute ? backgroundRoute : null)
+        {
+            WindowId = windowId
+        });
+
+        AppRoute expectedRoute = expectedWindowId == "main" ? activeRoute : backgroundRoute;
+        Assert.Same(after, result.State);
+        Assert.Same(active, result.State.ActiveWindow);
+        Assert.Same(backgroundAfter, result.State.FindWindow("background"));
+        Assert.Same(expectedRoute, result.Route);
+
+        NavigationHistoryEntry history = Assert.Single(navigator.History.Entries);
+        Assert.Same(expectedRoute, history.Route);
+        Assert.Equal(expectedWindowId, history.Request.WindowId);
+
+        NavigationPresentationContext context = Assert.Single(presenter.Contexts);
+        Assert.Same(expectedRoute, context.Route);
+        Assert.Equal(expectedWindowId, context.Request.WindowId);
+    }
+
+    [Fact]
+    public async Task ReconcileAsyncUsesFallbackRouteWhenTheChangedWindowWasRemoved()
+    {
+        AppRoute fallbackRoute = new TestRoutes.CatalogRoute("contoso");
+        WindowNode activeWindow = InitialState.ActiveWindow!;
+        WindowNode removedWindow = TestNavigationState.Window("background", TestNavigationState.Stack(
+            "background-stack", TestNavigationState.Entry("catalog", fallbackRoute)));
+        NavigationState before = TestNavigationState.State(activeWindow.Id, activeWindow, removedWindow);
+        await using var navigator = new RouterNavigator(TestRoutes.CreateTable(), TestNavigationPlanner.EchoStack(),
+            new RecordingNavigationPresenter(), new RouterNavigatorOptions { InitialState = before });
+
+        NavigationResult result = await navigator.ReconcileAsync(new NavigationReconciliation(
+            before, InitialState, NavigationReconciliationSource.HostBack, fallbackRoute));
+
+        Assert.Same(fallbackRoute, result.Route);
+        NavigationHistoryEntry history = Assert.Single(navigator.History.Entries);
+        Assert.Same(fallbackRoute, history.Route);
+        Assert.Equal(removedWindow.Id, history.Request.WindowId);
     }
 
     [Fact]
