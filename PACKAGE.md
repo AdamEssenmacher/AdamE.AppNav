@@ -21,7 +21,7 @@ identity.
 iOS 15+, and Mac Catalyst 17+ in this preview. The UIKit package targets iOS 15+
 and does not use MAUI; its native checks run on a current iOS simulator. The
 Android package targets Android 28+, depends on AndroidX Activity and not on
-MAUI; its native checks run on API 28 and current emulators.
+MAUI; its native checks run on Android API 28 and API 36 emulators.
 
 The preview does not support Windows MAUI, `Microsoft.Maui.Controls.Shell`,
 Shell routing, Prism navigation, mixed ownership of one navigation surface,

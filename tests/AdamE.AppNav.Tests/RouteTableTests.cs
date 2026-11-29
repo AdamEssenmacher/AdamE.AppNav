@@ -318,6 +318,29 @@ public sealed class RouteTableTests
     }
 
     [Theory]
+    [InlineData("/docs/{path}", "/docs/.", UriKind.Relative)]
+    [InlineData("/docs/{path}", "/docs/%2E%2E", UriKind.Relative)]
+    [InlineData("/docs/{path?}", "/docs/.%2e", UriKind.Relative)]
+    [InlineData("/docs/{*path}", "/docs/a/../b", UriKind.Relative)]
+    [InlineData("/docs/{*path}", "/docs/a%2F.%2fb", UriKind.Relative)]
+    [InlineData("/docs/{*path}", "https://app.example/docs/a%2F..%2Fb", UriKind.Absolute)]
+    [InlineData("/docs/{*path}", "myapp://app/docs/a%2F%2e%2E%2Fb", UriKind.Absolute)]
+    public void MatchRejectsDotSegments(string template, string path, UriKind uriKind)
+    {
+        var table = RouteTable.Create(routes => routes.Map(
+            template,
+            match => new DocsRoute(match.Path("path")),
+            format => format.PathParam("path", route => route.Path)));
+        var uri = new Uri(path, uriKind);
+
+        RouteMatchResult result = table.Match(uri);
+
+        Assert.False(result.IsSuccess);
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == "route.not_matched");
+        Assert.Null(RouteTemplate.Parse(template).Match(uri.IsAbsoluteUri ? uri.AbsolutePath : path));
+    }
+
+    [Theory]
     [InlineData(".")]
     [InlineData("..")]
     [InlineData("%2e")]
@@ -332,7 +355,9 @@ public sealed class RouteTableTests
     [Theory]
     [InlineData("/%2ewell-known/{path}", "v1.2")]
     [InlineData("/docs/{path}", "%2E%2E")]
+    [InlineData("/docs/{path}", "a/../b")]
     [InlineData("/docs/{*path}", ".well-known/.../v1.2")]
+    [InlineData("/docs/{*path}", "a/%2E%2E/b")]
     public void DottedNamesRoundTripThroughAbsoluteUris(string template, string path)
     {
         var table = RouteTable.Create(routes => routes.Map(

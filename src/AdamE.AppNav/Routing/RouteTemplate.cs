@@ -86,8 +86,16 @@ public sealed class RouteTemplate
         {
             if (templateSegment.IsCatchAll)
             {
+                string value = JoinRemainingSegments(pathSegments, pathIndex);
+                ReadOnlySpan<char> path = value.AsSpan();
+                foreach (Range component in path.Split('/'))
+                {
+                    if (IsDotSegment(path[component]))
+                        return null;
+                }
+
                 values ??= new Dictionary<string, string>(_parameters.Count, StringComparer.OrdinalIgnoreCase);
-                values[templateSegment.ParameterName!] = JoinRemainingSegments(pathSegments, pathIndex);
+                values[templateSegment.ParameterName!] = value;
                 pathIndex = pathSegments.Count;
                 break;
             }
@@ -104,7 +112,7 @@ public sealed class RouteTemplate
 
             if (templateSegment.ParameterName is not null)
             {
-                if (!_constraints.Satisfies(pathSegment, templateSegment.Constraint))
+                if (IsDotSegment(pathSegment) || !_constraints.Satisfies(pathSegment, templateSegment.Constraint))
                     return null;
 
                 values ??= new Dictionary<string, string>(_parameters.Count, StringComparer.OrdinalIgnoreCase);
@@ -183,12 +191,14 @@ public sealed class RouteTemplate
 
     private static string FormatParameterSegment(string parameterName, string value)
     {
-        if (value is "." or "..")
+        if (IsDotSegment(value))
             throw new InvalidOperationException(
                 $"Path parameter '{parameterName}' cannot contain the dot segment '{value}'.");
 
         return Uri.EscapeDataString(value);
     }
+
+    private static bool IsDotSegment(ReadOnlySpan<char> value) => value is "." or "..";
 
     internal bool IsOptionalParameter(string name)
     {
@@ -317,7 +327,7 @@ public sealed class RouteTemplate
         {
             TemplateSegment segment = segments[i];
 
-            if (segment.Literal is "." or "..")
+            if (IsDotSegment(segment.Literal))
                 throw new ArgumentException($"Route template '{template}' contains the literal dot segment '{segment.Literal}'.");
 
             if (segment.ParameterName is not null && !seenNames.Add(segment.ParameterName))

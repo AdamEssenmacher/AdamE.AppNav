@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the modal-open recreation regression on the Android device selected by ANDROID_SERIAL.
+# Run both modal-open recreation cases on the Android device selected by ANDROID_SERIAL.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -14,19 +14,27 @@ esac
 
 dotnet build "$project" -c Release -f net10.0-android -p:RuntimeIdentifier="$rid"
 "${adb[@]}" install -r "$project/bin/Release/net10.0-android/$rid/$package-Signed.apk"
-run="$(date +%s)-$$"
-"${adb[@]}" shell am start -S -W -n "$package/.RecreationActivity" --es run "$run"
-for ((attempt=0; attempt<60; attempt++)); do
-  report="$("${adb[@]}" logcat -d -s AppNavRecreation:I)"
-  if [[ "$report" == *"$run PASS "* ]]; then
-    grep -F "$run " <<<"$report"
-    exit 0
+for reuse in false true; do
+  run="$(date +%s)-$$-$reuse"
+  window_mode="replacement window"
+  if [[ "$reuse" == true ]]; then
+    window_mode="cached window"
   fi
-  if [[ "$report" == *"$run FAIL "* ]]; then
-    echo "$report" >&2
+  "${adb[@]}" shell am start -S -W -n "$package/.RecreationActivity" --es run "$run" --es reuseWindow "$reuse"
+  for ((attempt=0; attempt<60; attempt++)); do
+    report="$("${adb[@]}" logcat -d -s AppNavRecreation:I)"
+    if [[ "$report" == *"$run PASS $window_mode "* ]]; then
+      grep -F "$run " <<<"$report"
+      break
+    fi
+    if [[ "$report" == *"$run FAIL "* ]]; then
+      grep -F "$run " <<<"$report" >&2
+      exit 1
+    fi
+    sleep 1
+  done
+  if ((attempt == 60)); then
+    echo "Recreation produced no result for run $run." >&2
     exit 1
   fi
-  sleep 1
 done
-echo "Recreation produced no result for run $run." >&2
-exit 1

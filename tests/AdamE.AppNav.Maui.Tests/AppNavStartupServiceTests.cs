@@ -1102,6 +1102,8 @@ public sealed class AppNavStartupServiceTests
 
         public bool IsAwaitingReplacement(string windowId) => AwaitsReplacement;
 
+        public bool IsWaitingForWindowRecreation(Window window) => false;
+
         public int AttachCalls { get; private set; }
 
         public List<bool> AttachMainThreadChecks { get; } = [];
@@ -1124,6 +1126,8 @@ public sealed class AppNavStartupServiceTests
     private sealed class GatedWindowAttachment : IMauiWindowAttachment
     {
         public bool IsAwaitingReplacement(string windowId) => false;
+
+        public bool IsWaitingForWindowRecreation(Window window) => false;
 
         private readonly TaskCompletionSource _attachStarted =
             new(TaskCreationOptions.RunContinuationsAsynchronously);

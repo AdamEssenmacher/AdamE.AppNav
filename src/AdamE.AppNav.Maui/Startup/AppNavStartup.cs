@@ -111,9 +111,11 @@ internal sealed class AppNavStartupService : IAppNavStartupService
         ArgumentNullException.ThrowIfNull(window);
         ArgumentException.ThrowIfNullOrWhiteSpace(windowId);
 
-        // CreateWindow can call Start before MAUI has attached the Android activity. A restored
-        // modal needs the replacement window's native handler before its first push.
-        if (MainThread.IsMainThread && window.Handler is null && _windowAttachment.IsAwaitingReplacement(windowId))
+        // CreateWindow runs before MAUI installs the new native handler. A reused window may
+        // still reference the previous handler, so wait for its next Created event as well.
+        if (MainThread.IsMainThread &&
+            (_windowAttachment.IsWaitingForWindowRecreation(window) ||
+             (window.Handler is null && _windowAttachment.IsAwaitingReplacement(windowId))))
         {
             window.Created += OnCreated;
             return;
@@ -264,7 +266,7 @@ internal sealed class AppNavStartupService : IAppNavStartupService
         {
             attached = await TryAttachAsync(window, windowId, attached);
 
-            _diagnostics.Write(
+            _diagnostics.WriteWithException(
                 NavigationDiagnosticEventKind.StartupFailed,
                 operationId,
                 "AppNav startup failed.",
@@ -272,7 +274,8 @@ internal sealed class AppNavStartupService : IAppNavStartupService
                     windowId,
                     (NavigationDiagnosticDataKeys.StartupOutcome, AppNavStartupOutcome.Failed.ToString()),
                     (NavigationDiagnosticDataKeys.ExceptionType, ex.GetType().FullName),
-                    (NavigationDiagnosticDataKeys.ExceptionMessage, ex.Message)));
+                    (NavigationDiagnosticDataKeys.ExceptionMessage, ex.Message)),
+                ex);
 
             return new AppNavStartupResult(
                 AppNavStartupOutcome.Failed,
@@ -289,7 +292,7 @@ internal sealed class AppNavStartupService : IAppNavStartupService
         }
         catch (Exception ex)
         {
-            _diagnostics.Write(
+            _diagnostics.WriteWithException(
                 NavigationDiagnosticEventKind.StartupFailed,
                 Guid.NewGuid().ToString("N"),
                 "Scheduled AppNav startup failed.",
@@ -297,7 +300,8 @@ internal sealed class AppNavStartupService : IAppNavStartupService
                     windowId,
                     (NavigationDiagnosticDataKeys.StartupOutcome, AppNavStartupOutcome.Failed.ToString()),
                     (NavigationDiagnosticDataKeys.ExceptionType, ex.GetType().FullName),
-                    (NavigationDiagnosticDataKeys.ExceptionMessage, ex.Message)));
+                    (NavigationDiagnosticDataKeys.ExceptionMessage, ex.Message)),
+                ex);
         }
     }
 
@@ -345,7 +349,7 @@ internal sealed class AppNavStartupService : IAppNavStartupService
                     clearException);
             }
 
-            _diagnostics.Write(
+            _diagnostics.WriteWithException(
                 NavigationDiagnosticEventKind.StartupStarted,
                 operationId,
                 "Invalid deferred navigation request store was cleared; startup will continue.",
@@ -353,7 +357,8 @@ internal sealed class AppNavStartupService : IAppNavStartupService
                     windowId,
                     (NavigationDiagnosticDataKeys.StartupDeferredRequestPending, false),
                     (NavigationDiagnosticDataKeys.ExceptionType, ex.GetType().FullName),
-                    (NavigationDiagnosticDataKeys.ExceptionMessage, ex.Message)));
+                    (NavigationDiagnosticDataKeys.ExceptionMessage, ex.Message)),
+                ex);
 
             return false;
         }

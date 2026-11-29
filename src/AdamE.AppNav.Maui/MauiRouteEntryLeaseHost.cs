@@ -44,14 +44,16 @@ internal sealed class MauiRouteEntryLeaseHost(
 
     private void Write(NavigationDiagnosticEventKind kind, RouteEntryLeaseReleaseException failure)
     {
-        diagnostics?.Write(
+        Exception? cause = failure.InnerException;
+        diagnostics?.WriteWithException(
             kind,
             Guid.NewGuid().ToString("N"),
             failure.Message,
             new Dictionary<string, object?>
             {
-                [NavigationDiagnosticDataKeys.ExceptionType] = failure.InnerException?.GetType().FullName,
-                [NavigationDiagnosticDataKeys.ExceptionMessage] = failure.InnerException?.Message
-            });
+                [NavigationDiagnosticDataKeys.ExceptionType] = cause?.GetType().FullName,
+                [NavigationDiagnosticDataKeys.ExceptionMessage] = cause?.Message
+            },
+            cause ?? failure);
     }
 }

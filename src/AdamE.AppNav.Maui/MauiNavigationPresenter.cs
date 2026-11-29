@@ -33,6 +33,7 @@ internal sealed class MauiNavigationPresenter :
     private readonly IMauiMainThreadDispatcher _mainThreadDispatcher;
     private readonly ConditionalWeakTable<Page, MauiNativeTreeEpoch> _pageEpochs = new();
     private readonly ConditionalWeakTable<Window, MauiNativeTreeEpoch> _windowEpochs = new();
+    private readonly ConditionalWeakTable<Window, RetiredWindowLifetime> _retiredWindows = new();
     private readonly ConditionalWeakTable<Page, ReleasedPageMarker> _releasedPages = new();
     private readonly Lock _releaseGate = new();
     private readonly SemaphoreSlim _presentationOperationLock = new(1, 1);
@@ -141,6 +142,9 @@ internal sealed class MauiNavigationPresenter :
 
     public bool IsAwaitingReplacement(string windowId) =>
         !_nativeTreeEpoch.IsOpen && _lastState.FindWindow(windowId) is not null;
+
+    public bool IsWaitingForWindowRecreation(Window window) =>
+        _retiredWindows.TryGetValue(window, out var lifetime) && !lifetime.IsCreated;
 
     public Page? RootPage => CurrentPage;
 
@@ -518,8 +522,17 @@ internal sealed class MauiNavigationPresenter :
                 $"Presented navigation state window id '{presentedWindow.Id}' does not match the MAUI window id '{windowId}'.");
         }
 
-        if (_windowEpochs.TryGetValue(window, out var owner) && !owner.IsOpen)
-            throw new InvalidOperationException("A destroyed MAUI window cannot be attached again.");
+        if (_retiredWindows.TryGetValue(window, out var lifetime))
+        {
+            if (!lifetime.IsCreated)
+                throw new InvalidOperationException("Wait for the MAUI window to be created again before attaching it.");
+            if (_nativeTreeEpoch.IsOpen)
+                throw new InvalidOperationException("A recreated MAUI window cannot replace an active native tree.");
+
+            lifetime.StopObserving(window);
+            _retiredWindows.Remove(window);
+            ForgetWindow(window);
+        }
 
         if (!_nativeTreeEpoch.IsOpen)
         {
@@ -738,7 +751,10 @@ internal sealed class MauiNavigationPresenter :
     private void HandleWindowDestroying(object? sender, EventArgs e)
     {
         if (sender is Window window && ReferenceEquals(window, _attachedWindow))
+        {
+            _retiredWindows.Add(window, new RetiredWindowLifetime(window));
             SuspendWindow(window);
+        }
     }
 
     private void SuspendWindow(Window window)
@@ -1071,7 +1087,7 @@ internal sealed class MauiNavigationPresenter :
         }
         catch (Exception rollbackException)
         {
-            _diagnostics.Write(
+            _diagnostics.WriteWithException(
                 NavigationDiagnosticEventKind.PresentationRollbackFailed,
                 operationId,
                 "Presentation rollback failed.",
@@ -1079,7 +1095,8 @@ internal sealed class MauiNavigationPresenter :
                 {
                     [NavigationDiagnosticDataKeys.ExceptionType] = rollbackException.GetType().FullName,
                     [NavigationDiagnosticDataKeys.ExceptionMessage] = rollbackException.Message
-                });
+                },
+                rollbackException);
 
             if (_disposed || !_nativeTreeEpoch.IsOpen)
                 return;
@@ -2053,7 +2070,7 @@ internal sealed class MauiNavigationPresenter :
             }
             catch (Exception ex)
             {
-                _diagnostics.Write(
+                _diagnostics.WriteWithException(
                     NavigationDiagnosticEventKind.DiagnosticObserverFailed,
                     LifecycleOperationId(),
                     "A root-page observer failed.",
@@ -2062,6 +2079,7 @@ internal sealed class MauiNavigationPresenter :
                         [NavigationDiagnosticDataKeys.ExceptionType] = ex.GetType().FullName,
                         [NavigationDiagnosticDataKeys.ExceptionMessage] = ex.Message
                     },
+                    ex,
                     phase: NavigationDiagnosticPhase.Diagnostics);
             }
         }
@@ -2892,7 +2910,7 @@ internal sealed class MauiNavigationPresenter :
         }
         catch (Exception ex)
         {
-            _diagnostics.Write(
+            _diagnostics.WriteWithException(
                 NavigationDiagnosticEventKind.ReconciliationFailed,
                 LifecycleOperationId(),
                 "Queued native presentation cleanup failed.",
@@ -2901,6 +2919,7 @@ internal sealed class MauiNavigationPresenter :
                     [NavigationDiagnosticDataKeys.ExceptionType] = ex.GetType().FullName,
                     [NavigationDiagnosticDataKeys.ExceptionMessage] = ex.Message
                 },
+                ex,
                 phase: NavigationDiagnosticPhase.Reconciliation);
         }
         finally
@@ -2937,11 +2956,12 @@ internal sealed class MauiNavigationPresenter :
         if (page is not null)
             data[NavigationDiagnosticDataKeys.PageType] = page.GetType().FullName;
 
-        _diagnostics.Write(
+        _diagnostics.WriteWithException(
             NavigationDiagnosticEventKind.PresentationPageReleaseFailed,
             LifecycleOperationId(),
             "A page could not be fully released.",
-            data);
+            data,
+            exception);
     }
 
     private void ReconcileStackFromNative(string stackId, NavigationPage navigationPage)
@@ -3796,6 +3816,28 @@ internal sealed class MauiNavigationPresenter :
         return _windowEpochs.TryGetValue(window, out MauiNativeTreeEpoch? epoch) &&
                ReferenceEquals(epoch, _nativeTreeEpoch) &&
                epoch.Owns(window);
+    }
+
+    // A retired window may outlive its presenter. These event handlers only retain the marker.
+    private sealed class RetiredWindowLifetime
+    {
+        public RetiredWindowLifetime(Window window)
+        {
+            window.Created += HandleCreated;
+            window.Destroying += HandleDestroying;
+        }
+
+        public bool IsCreated { get; private set; }
+
+        public void StopObserving(Window window)
+        {
+            window.Created -= HandleCreated;
+            window.Destroying -= HandleDestroying;
+        }
+
+        private void HandleCreated(object? sender, EventArgs e) => IsCreated = true;
+
+        private void HandleDestroying(object? sender, EventArgs e) => IsCreated = false;
     }
 
     private sealed class MauiPresentationTransaction

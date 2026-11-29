@@ -42,6 +42,7 @@ public sealed class SceneDelegate : UIWindowSceneDelegate
     private NativeObservation? heldReading;
     private UIAlertController? pushAlert;
     private UILabel? fullScreenStatus;
+    private bool useCurrentContextCover;
     public override UIWindow? Window { get; set; }
 
     public override void WillConnect(UIScene scene, UISceneSession session, UISceneConnectionOptions connectionOptions)
@@ -54,6 +55,7 @@ public sealed class SceneDelegate : UIWindowSceneDelegate
         leases = new RouteEntryLeaseRegistry(new SwiftUIRouteEntryLeaseHost(OnFault, OnFault));
         presenter = ProbeRouter.CreatePresenter();
         homeBack = new HomeBackPolicy(NSProcessInfo.ProcessInfo.Arguments.Contains("--probe-guard-game"));
+        useCurrentContextCover = NSProcessInfo.ProcessInfo.Arguments.Contains("--probe-uikit-current-context");
         // The split probe shows Home beside the selected game's own stack.
         var split = NSProcessInfo.ProcessInfo.Arguments.Contains("--probe-split");
         var currentRouter = new ProbeRouter(presenter, leases, [homeBack], split: split);
@@ -73,7 +75,22 @@ public sealed class SceneDelegate : UIWindowSceneDelegate
         host = SwiftUINavigationHost.Attach<IShellViewModel>(currentPresenter, currentLeases,
             (entry, _) => OahuScreens.Mount<IPageViewModel>(new PageViewModel(entry.Id)),
             navigation => shell = new ShellViewModel(navigation, OnNativeTrace, OnCommand, HoldNativeReading), OnFault);
-        window.RootViewController = host.ViewController;
+        var hostingController = host.ViewController;
+        if (!useCurrentContextCover)
+        {
+            window.RootViewController = hostingController;
+            return;
+        }
+
+        var container = new UIViewController { DefinesPresentationContext = true };
+        container.AddChildViewController(hostingController);
+        var containerView = container.View!;
+        var hostingView = hostingController.View!;
+        hostingView.Frame = containerView.Bounds;
+        hostingView.AutoresizingMask = UIViewAutoresizing.FlexibleWidth | UIViewAutoresizing.FlexibleHeight;
+        containerView.AddSubview(hostingView);
+        hostingController.DidMoveToParentViewController(container);
+        window.RootViewController = container;
     }
 
     private void OnCommand(string command)
@@ -96,7 +113,7 @@ public sealed class SceneDelegate : UIWindowSceneDelegate
                     break;
                 case "show-uikit-full-screen":
                     if (host is { } fullScreenHost)
-                        ShowFullScreen(fullScreenHost.ViewController, current, token);
+                        ShowUIKitCover(fullScreenHost.ViewController, current, token);
                     break;
                 case "open-game-crossfade": Run(() => current.OpenGameAsync("game-crossfade", token)); break;
                 case "open-fade-sheet": Run(() => current.OpenFadeSheetAsync(token)); break;
@@ -121,6 +138,7 @@ public sealed class SceneDelegate : UIWindowSceneDelegate
                 case "switch-game-b": Run(() => current.SelectGameAsync("game-b", "", token)); break;
                 case "push-game-page": Run(() => current.PushGamePageAsync(token)); break;
                 case "push-home-page": Run(() => current.PushHomePageAsync(token)); break;
+                case "regroup-split": Run(() => current.RegroupSplitAsync(token)); break;
                 case "open-modal": Run(() => current.ModalAsync(token)); break;
                 case "push-review": Run(() => current.PushReviewAsync(token)); break;
                 case "allow-back": homeBack?.Allow(); break;
@@ -137,9 +155,11 @@ public sealed class SceneDelegate : UIWindowSceneDelegate
         });
     }
 
-    private void ShowFullScreen(UIViewController presenter, ProbeRouter current, CancellationToken token)
+    private void ShowUIKitCover(UIViewController hostingController, ProbeRouter current, CancellationToken token)
     {
-        var cover = new UIViewController { ModalPresentationStyle = UIModalPresentationStyle.FullScreen };
+        var style = useCurrentContextCover ? UIModalPresentationStyle.CurrentContext : UIModalPresentationStyle.FullScreen;
+        var presenter = useCurrentContextCover ? hostingController.ParentViewController! : hostingController;
+        var cover = new UIViewController { ModalPresentationStyle = style };
         var view = cover.View!;
         view.BackgroundColor = UIColor.SystemBackground;
         var status = new UILabel { AccessibilityIdentifier = "probe-uikit-cover-status", Lines = 0 };
@@ -170,7 +190,10 @@ public sealed class SceneDelegate : UIWindowSceneDelegate
         fullScreenStatus = status;
         presenter.PresentViewController(cover, true, () =>
         {
-            status.Text = presenter.ViewIfLoaded?.Window is null ? current.Status : "Presenter still attached";
+            var effectiveStyle = cover.PresentationController?.PresentationStyle;
+            status.Text = effectiveStyle != style ? $"Expected {style}, got {effectiveStyle}"
+                : hostingController.ViewIfLoaded?.Window is not null ? "Host still attached"
+                : current.Status;
         });
     }
 

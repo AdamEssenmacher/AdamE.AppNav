@@ -24,6 +24,7 @@ internal sealed class RecreationCheckApp(IAppNavStartupService startup, IRouterN
 {
     internal const string LogTag = "AppNavRecreation";
     private readonly TaskCompletionSource<Window> _replacement = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private Window? _cachedWindow;
     private bool _started;
 
     public static MauiApp Build()
@@ -50,17 +51,28 @@ internal sealed class RecreationCheckApp(IAppNavStartupService startup, IRouterN
 
     protected override Window CreateWindow(IActivationState? activationState)
     {
-        var window = new Window(new ContentPage());
-        window.Created += (_, _) =>
+        Window window;
+        if (_cachedWindow is not null)
         {
-            if (_started)
-                _replacement.TrySetResult(window);
-            else
+            window = _cachedWindow;
+        }
+        else
+        {
+            window = new Window(new ContentPage());
+            if (activationState?.State?.TryGetValue("reuseWindow", out var reuse) == true && reuse == "true")
+                _cachedWindow = window;
+
+            window.Created += (_, _) =>
             {
-                _started = true;
-                _ = RunAsync(window);
-            }
-        };
+                if (_started)
+                    _replacement.TrySetResult(window);
+                else
+                {
+                    _started = true;
+                    _ = RunAsync(window);
+                }
+            };
+        }
         startup.Start(window, "main");
         return window;
     }
@@ -80,9 +92,11 @@ internal sealed class RecreationCheckApp(IAppNavStartupService startup, IRouterN
             activity.Recreate();
 
             var replacement = await _replacement.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.Equal(_cachedWindow is not null, ReferenceEquals(window, replacement));
             Assert.True(activity.IsDestroyed);
             Assert.NotSame(activity, replacement.Handler!.PlatformView);
-            await WaitUntilAsync(() => replacement.Page?.Navigation.ModalStack.Count == 1);
+            await WaitUntilAsync(() => replacement.Page is NavigationPage rebuiltRoot &&
+                !ReferenceEquals(rebuiltRoot, oldRoot) && rebuiltRoot.Navigation.ModalStack.Count == 1);
             Assert.Equal(2, router.History.Entries.Count);
             var root = Assert.IsType<NavigationPage>(replacement.Page);
             Assert.NotSame(oldRoot, root);
@@ -91,7 +105,8 @@ internal sealed class RecreationCheckApp(IAppNavStartupService startup, IRouterN
             Assert.Equal("draft", Assert.IsType<Label>(Assert.IsType<ContentPage>(modal).Content).Text);
             Assert.Equal(new Editor("draft"), Assert.Single(router.CurrentState.ActiveWindow!.Modals).RouteEntry.Route);
             await WaitUntilVisibleAsync(modal);
-            Android.Util.Log.Info(LogTag, $"{run} PASS recreated activity shows the restored editor on a fresh root");
+            var windowMode = _cachedWindow is null ? "replacement window" : "cached window";
+            Android.Util.Log.Info(LogTag, $"{run} PASS {windowMode} shows the restored editor on a fresh root");
         }
         catch (Exception ex)
         {
