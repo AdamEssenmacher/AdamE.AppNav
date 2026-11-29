@@ -1634,6 +1634,66 @@ public sealed class AppNavSourceGeneratorTests
             diagnostic.GetMessage().Contains(expectedMessage, StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("{*path:int}")]
+    [InlineData("{*path?}")]
+    [InlineData("{path??}")]
+    [InlineData("{path?:int?}")]
+    [InlineData("{pa?th}")]
+    public void MalformedPathParametersReportInvalidTemplate(string segment)
+    {
+        string source = $$"""
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            namespace Commerce.Sample;
+
+            [AppNavRoute("/docs/{{segment}}")]
+            public sealed record DocsRoute(string? Path) : AppRoute;
+
+            public static class Routes
+            {
+                public static RouteTable Create() =>
+                    RouteTable.Create(routes => routes.MapRoute<DocsRoute>("/docs/{{segment}}"));
+            }
+            """;
+
+        GeneratorResult result = RunGenerator(source);
+        Assert.NotEmpty(result.GeneratorDiagnostics);
+        Assert.All(result.GeneratorDiagnostics, diagnostic =>
+        {
+            Assert.Equal("APPNAV001", diagnostic.Id);
+            Assert.Contains(segment, diagnostic.GetMessage());
+        });
+
+        Diagnostic fluentDiagnostic = Assert.Single(RunFluentAnalyzer(source));
+        Assert.Equal("APPNAV001", fluentDiagnostic.Id);
+        Assert.Contains(segment, fluentDiagnostic.GetMessage());
+    }
+
+    [Theory]
+    [InlineData("{*path}", "string")]
+    [InlineData("{path:int?}", "int")]
+    [InlineData("{path?:int}", "int")]
+    public void CatchAllAndConstrainedOptionalParametersGenerateRoutes(string segment, string valueType)
+    {
+        string source = $$"""
+            #nullable enable
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            namespace Commerce.Sample;
+
+            [AppNavRoute("/docs/{{segment}}")]
+            public sealed record DocsRoute({{valueType}}? Path) : AppRoute;
+            """;
+
+        GeneratorResult result = RunGenerator(source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        AssertCompileClean(result.Compilation);
+    }
+
     [Fact]
     public void MissingPathPropertyReportsDiagnostic()
     {

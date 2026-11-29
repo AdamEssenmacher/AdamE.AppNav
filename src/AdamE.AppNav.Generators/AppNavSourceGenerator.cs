@@ -1259,6 +1259,12 @@ internal sealed class ParsedRouteTemplate : IEquatable<ParsedRouteTemplate>
                     return false;
                 }
 
+                if (catchAllName.IndexOf(':') >= 0 || catchAllName.IndexOf('?') >= 0)
+                {
+                    error = $"Catch-all route segment '{segmentText}' cannot specify a constraint or an optional marker.";
+                    return false;
+                }
+
                 segment = TemplateSegment.CatchAll(catchAllName);
                 return true;
             }
@@ -1282,6 +1288,12 @@ internal sealed class ParsedRouteTemplate : IEquatable<ParsedRouteTemplate>
             if (string.IsNullOrWhiteSpace(name))
             {
                 error = "Route parameters must have a name.";
+                return false;
+            }
+
+            if (name.IndexOf('?') >= 0)
+            {
+                error = $"Route parameter name in segment '{segmentText}' cannot contain '?'.";
                 return false;
             }
 
