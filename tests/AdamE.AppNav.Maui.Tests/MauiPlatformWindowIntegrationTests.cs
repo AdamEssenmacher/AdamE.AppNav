@@ -5,6 +5,7 @@ using AdamE.AppNav.Maui.DependencyInjection;
 using AdamE.AppNav.Navigation;
 using AdamE.AppNav.Plans;
 using AdamE.AppNav.Planning;
+using AdamE.AppNav.Presentation;
 using AdamE.AppNav.Requests;
 using AdamE.AppNav.Routing;
 using AdamE.AppNav.State;
@@ -60,6 +61,87 @@ public sealed class MauiPlatformWindowIntegrationTests
     {
         return MainThread.InvokeOnMainThreadAsync(RunOnMainThreadAsync);
     }
+
+#if ANDROID
+    [Fact]
+    public Task RealAnimatedModalDismissalSurvivesFailedPresentation() =>
+        MainThread.InvokeOnMainThreadAsync(async () =>
+        {
+            var window = Assert.Single(Assert.IsAssignableFrom<Application>(Application.Current).Windows);
+            Page? originalPage = window.Page;
+            var factory = new InstrumentedRoutePageFactory();
+            var presenter = new MauiNavigationPresenter(factory);
+            var home = new RouteEntry("home", new PlatformHomeRoute());
+            var cart = new RouteEntry("cart", new PlatformDetailRoute("cart"));
+            var detail = new RouteEntry("detail", new PlatformDetailRoute("detail"));
+            var cartModal = new ModalNode("cart", cart);
+            NavigationState homeState = State([home]);
+            NavigationState original = State([home], cartModal);
+            Task<Page>? nativePop = null;
+            var reconciliations = new List<NavigationReconciliation>();
+            var reconciled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            presenter.ReconciliationRequested += (_, args) =>
+            {
+                reconciliations.Add(args.Reconciliation);
+                reconciled.TrySetResult();
+            };
+
+            try
+            {
+                await presenter.AttachWindowAsync(window);
+                await presenter.ApplyAsync(new NavigationPlan(homeState), Context(home.Route, NavigationState.Empty));
+                var root = Assert.IsType<NavigationPage>(window.Page);
+                await WaitForAndroidPageAsync(root);
+                await presenter.ApplyAsync(new NavigationPlan(original), Context(cart.Route, homeState));
+                Page cartPage = Assert.Single(window.Navigation.ModalStack);
+                await WaitForAndroidPageAsync(cartPage);
+
+                // Start a real pop after the presenter has snapshotted cart. Fail immediately while the
+                // Android dialog is animating out and MAUI has yet to raise Window.ModalPopped.
+                var failure = new InvalidOperationException("Injected presentation failure during Android modal pop.");
+                factory.BeforeCreatePageAsync = _ =>
+                {
+                    nativePop = window.Navigation.PopModalAsync(animated: true);
+                    Assert.False(nativePop.IsCompleted);
+                    Assert.Empty(window.Navigation.ModalStack);
+                    throw failure;
+                };
+                var observed = await Assert.ThrowsAsync<InvalidOperationException>(() => presenter.ApplyAsync(
+                    new NavigationPlan(State([home, detail], cartModal)),
+                    Context(detail.Route, original)).AsTask());
+                Assert.Same(failure, observed);
+                Assert.Same(cartPage, await nativePop!.WaitAsync(TimeSpan.FromSeconds(5)));
+                await reconciled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+                Assert.Same(root, window.Page);
+                Assert.Equal(home.Id, MauiPresentationMetadata.GetRouteEntryId(Assert.Single(root.Navigation.NavigationStack)));
+                Assert.Empty(window.Navigation.ModalStack);
+                var reconciliation = Assert.Single(reconciliations);
+                Assert.Equal(NavigationReconciliationSource.ModalDismissed, reconciliation.Source);
+                Assert.Empty(Assert.IsType<WindowNode>(reconciliation.TargetState.ActiveWindow).Modals);
+                Assert.Equal(1, factory.ReleaseCountFor(cartPage));
+            }
+            finally
+            {
+                await presenter.StartShutdown();
+                window.Page = originalPage;
+            }
+
+            static NavigationState State(RouteEntry[] entries, params ModalNode[] modals) =>
+                new([new WindowNode("main", new StackNode("main-stack", entries), modals)], "main");
+
+            static NavigationPresentationContext Context(AppRoute route, NavigationState current) =>
+                new(RouterNavigationRequest.FromRoute(route, NavigationRequestSource.Test),
+                    route, current, Guid.NewGuid().ToString("N"));
+        });
+
+    private static async Task WaitForAndroidPageAsync(Page page)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (page.Handler?.PlatformView is not Android.Views.View { IsAttachedToWindow: true, IsShown: true })
+            await Task.Delay(50, timeout.Token);
+    }
+#endif
 
     [Fact]
     public Task OffMainNavigationWhosePageCreatedHookReentersFailsPromptly()
