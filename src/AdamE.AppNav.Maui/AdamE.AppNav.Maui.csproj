@@ -51,6 +51,8 @@
 		         Link="Internal\OperationShutdown.cs" />
 		<Compile Include="..\AdamE.AppNav\Navigation\PresentedRouteTraversal.cs"
 		         Link="Navigation\PresentedRouteTraversal.cs" />
+		<Compile Include="..\AdamE.AppNav\Requests\NavigationRequestEquivalenceComparer.cs"
+		         Link="Requests\NavigationRequestEquivalenceComparer.cs" />
 	</ItemGroup>
 
 	<ItemGroup>

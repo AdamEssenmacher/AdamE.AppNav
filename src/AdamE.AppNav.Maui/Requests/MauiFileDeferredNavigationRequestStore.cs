@@ -20,7 +20,7 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly SemaphoreSlim _replayGate = new(1, 1);
     private readonly List<StoredDeferredNavigationRequest> _requests = [];
-    private readonly HashSet<RouterNavigationRequest> _deduped = new(MauiNavigationRequestEquivalenceComparer.Instance);
+    private readonly HashSet<RouterNavigationRequest> _deduped = new(NavigationRequestEquivalenceComparer.Instance);
     private readonly HashSet<Guid> _activeReplayRequestIds = [];
     private long _clearVersion;
     private bool _loaded;
@@ -80,7 +80,7 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
             if (_deduped.Contains(canonicalRequest))
             {
                 int existingIndex = _requests.FindIndex(entry =>
-                    MauiNavigationRequestEquivalenceComparer.Instance.Equals(entry.Request, canonicalRequest));
+                    NavigationRequestEquivalenceComparer.Instance.Equals(entry.Request, canonicalRequest));
                 System.Diagnostics.Debug.Assert(existingIndex >= 0);
                 StoredDeferredNavigationRequest existing = _requests[existingIndex];
                 if (_activeReplayRequestIds.Contains(existing.Id))
@@ -492,7 +492,7 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
         if (deduplicate)
         {
             // Keep the first fresh occurrence in queue order before applying the count limit.
-            var seen = new HashSet<RouterNavigationRequest>(MauiNavigationRequestEquivalenceComparer.Instance);
+            var seen = new HashSet<RouterNavigationRequest>(NavigationRequestEquivalenceComparer.Instance);
             fresh = fresh.Where(stored => seen.Add(stored.Request)).ToArray();
         }
 
@@ -586,67 +586,6 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
         int OverflowCount);
 
     private sealed record PersistResult(StoredDeferredNavigationRequest[] Requests);
-
-    private sealed class MauiNavigationRequestEquivalenceComparer : IEqualityComparer<RouterNavigationRequest>
-    {
-        public static MauiNavigationRequestEquivalenceComparer Instance { get; } = new();
-
-        public bool Equals(RouterNavigationRequest? x, RouterNavigationRequest? y)
-        {
-            if (ReferenceEquals(x, y))
-            {
-                return true;
-            }
-
-            if (x is null || y is null)
-            {
-                return false;
-            }
-
-            if (!Equals(x.Uri, y.Uri) ||
-                !Equals(x.Route, y.Route) ||
-                x.Source != y.Source ||
-                !StringComparer.Ordinal.Equals(x.WindowId, y.WindowId) ||
-                x.Disposition != y.Disposition ||
-                !Equals(x.Provenance, y.Provenance) ||
-                x.Metadata.Count != y.Metadata.Count)
-            {
-                return false;
-            }
-
-            foreach (var pair in x.Metadata)
-            {
-                if (!y.Metadata.TryGetValue(pair.Key, out var otherValue) ||
-                    !Equals(pair.Value, otherValue))
-                {
-                    return false;
-                }
-            }
-
-            return true;
-        }
-
-        public int GetHashCode(RouterNavigationRequest obj)
-        {
-            ArgumentNullException.ThrowIfNull(obj);
-
-            var hash = new HashCode();
-            hash.Add(obj.Uri);
-            hash.Add(obj.Route);
-            hash.Add(obj.Source);
-            hash.Add(obj.WindowId, StringComparer.Ordinal);
-            hash.Add(obj.Disposition);
-            hash.Add(obj.Provenance);
-            foreach (var pair in obj.Metadata.OrderBy(static pair => pair.Key, StringComparer.Ordinal))
-            {
-                hash.Add(pair.Key, StringComparer.Ordinal);
-                hash.Add(pair.Value?.GetType());
-                hash.Add(pair.Value);
-            }
-
-            return hash.ToHashCode();
-        }
-    }
 }
 
 internal interface IMauiDeferredNavigationFileOperations
