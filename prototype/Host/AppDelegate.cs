@@ -40,6 +40,9 @@ public sealed class SceneDelegate : UIWindowSceneDelegate
     private bool replaceDuringPush;
     private (long Epoch, long Revision)? replacedPresentation;
     private NativeObservation? heldReading;
+    private UIAlertController? pushAlert;
+    private UILabel? fullScreenStatus;
+    private bool useCurrentContextCover;
     public override UIWindow? Window { get; set; }
 
     public override void WillConnect(UIScene scene, UISceneSession session, UISceneConnectionOptions connectionOptions)
@@ -52,6 +55,7 @@ public sealed class SceneDelegate : UIWindowSceneDelegate
         leases = new RouteEntryLeaseRegistry(new SwiftUIRouteEntryLeaseHost(OnFault, OnFault));
         presenter = ProbeRouter.CreatePresenter();
         homeBack = new HomeBackPolicy(NSProcessInfo.ProcessInfo.Arguments.Contains("--probe-guard-game"));
+        useCurrentContextCover = NSProcessInfo.ProcessInfo.Arguments.Contains("--probe-uikit-current-context");
         // The split probe shows Home beside the selected game's own stack.
         var split = NSProcessInfo.ProcessInfo.Arguments.Contains("--probe-split");
         var currentRouter = new ProbeRouter(presenter, leases, [homeBack], split: split);
@@ -71,7 +75,22 @@ public sealed class SceneDelegate : UIWindowSceneDelegate
         host = SwiftUINavigationHost.Attach<IShellViewModel>(currentPresenter, currentLeases,
             (entry, _) => OahuScreens.Mount<IPageViewModel>(new PageViewModel(entry.Id)),
             navigation => shell = new ShellViewModel(navigation, OnNativeTrace, OnCommand, HoldNativeReading), OnFault);
-        window.RootViewController = host.ViewController;
+        var hostingController = host.ViewController;
+        if (!useCurrentContextCover)
+        {
+            window.RootViewController = hostingController;
+            return;
+        }
+
+        var container = new UIViewController { DefinesPresentationContext = true };
+        container.AddChildViewController(hostingController);
+        var containerView = container.View!;
+        var hostingView = hostingController.View!;
+        hostingView.Frame = containerView.Bounds;
+        hostingView.AutoresizingMask = UIViewAutoresizing.FlexibleWidth | UIViewAutoresizing.FlexibleHeight;
+        containerView.AddSubview(hostingView);
+        hostingController.DidMoveToParentViewController(container);
+        window.RootViewController = container;
     }
 
     private void OnCommand(string command)
@@ -84,6 +103,18 @@ public sealed class SceneDelegate : UIWindowSceneDelegate
             switch (command)
             {
                 case "open-game": Run(() => current.OpenGameAsync(token)); break;
+                case "push-behind-alert":
+                    if (host is not { } activeHost || pushAlert is not null)
+                        break;
+                    var alert = UIAlertController.Create("Host alert", current.Status, UIAlertControllerStyle.Alert);
+                    alert.AddAction(UIAlertAction.Create("Dismiss", UIAlertActionStyle.Default, _ => pushAlert = null));
+                    pushAlert = alert;
+                    activeHost.ViewController.PresentViewController(alert, true, () => Run(() => current.OpenGameAsync(token)));
+                    break;
+                case "show-uikit-full-screen":
+                    if (host is { } fullScreenHost)
+                        ShowUIKitCover(fullScreenHost.ViewController, current, token);
+                    break;
                 case "open-game-crossfade": Run(() => current.OpenGameAsync("game-crossfade", token)); break;
                 case "open-fade-sheet": Run(() => current.OpenFadeSheetAsync(token)); break;
                 case "replace-during-push":
@@ -107,6 +138,7 @@ public sealed class SceneDelegate : UIWindowSceneDelegate
                 case "switch-game-b": Run(() => current.SelectGameAsync("game-b", "", token)); break;
                 case "push-game-page": Run(() => current.PushGamePageAsync(token)); break;
                 case "push-home-page": Run(() => current.PushHomePageAsync(token)); break;
+                case "regroup-split": Run(() => current.RegroupSplitAsync(token)); break;
                 case "open-modal": Run(() => current.ModalAsync(token)); break;
                 case "push-review": Run(() => current.PushReviewAsync(token)); break;
                 case "allow-back": homeBack?.Allow(); break;
@@ -120,6 +152,48 @@ public sealed class SceneDelegate : UIWindowSceneDelegate
                     });
                 }); break;
             }
+        });
+    }
+
+    private void ShowUIKitCover(UIViewController hostingController, ProbeRouter current, CancellationToken token)
+    {
+        var style = useCurrentContextCover ? UIModalPresentationStyle.CurrentContext : UIModalPresentationStyle.FullScreen;
+        var presenter = useCurrentContextCover ? hostingController.ParentViewController! : hostingController;
+        var cover = new UIViewController { ModalPresentationStyle = style };
+        var view = cover.View!;
+        view.BackgroundColor = UIColor.SystemBackground;
+        var status = new UILabel { AccessibilityIdentifier = "probe-uikit-cover-status", Lines = 0 };
+        var link = UIButton.FromType(UIButtonType.System);
+        link.SetTitle("Open deep link", UIControlState.Normal);
+        link.AccessibilityIdentifier = "probe-uikit-cover-link";
+        var dismiss = UIButton.FromType(UIButtonType.System);
+        dismiss.SetTitle("Dismiss", UIControlState.Normal);
+        dismiss.AccessibilityIdentifier = "probe-dismiss-uikit-cover";
+        var controls = new UIStackView([status, link, dismiss])
+        {
+            Axis = UILayoutConstraintAxis.Vertical,
+            Spacing = 16,
+            TranslatesAutoresizingMaskIntoConstraints = false,
+        };
+        view.AddSubview(controls);
+        NSLayoutConstraint.ActivateConstraints([
+            controls.LeadingAnchor.ConstraintEqualTo(view.LayoutMarginsGuide.LeadingAnchor),
+            controls.TrailingAnchor.ConstraintEqualTo(view.LayoutMarginsGuide.TrailingAnchor),
+            controls.CenterYAnchor.ConstraintEqualTo(view.CenterYAnchor),
+        ]);
+        link.TouchUpInside += (_, _) => Run(() => current.DeepLinkAsync(token));
+        dismiss.TouchUpInside += (_, _) =>
+        {
+            fullScreenStatus = null;
+            presenter.DismissViewController(true, null);
+        };
+        fullScreenStatus = status;
+        presenter.PresentViewController(cover, true, () =>
+        {
+            var effectiveStyle = cover.PresentationController?.PresentationStyle;
+            status.Text = effectiveStyle != style ? $"Expected {style}, got {effectiveStyle}"
+                : hostingController.ViewIfLoaded?.Window is not null ? "Host still attached"
+                : current.Status;
         });
     }
 
@@ -189,6 +263,10 @@ public sealed class SceneDelegate : UIWindowSceneDelegate
         if (router is not { } current) return;
         Trace(current.Status);
         shell?.SetStatus(current.Status);
+        if (pushAlert is { } alert)
+            alert.Message = current.Status;
+        if (fullScreenStatus is { } status)
+            status.Text = current.Status;
     });
 
     private async void Run(Func<Task> operation)
@@ -219,6 +297,8 @@ public sealed class SceneDelegate : UIWindowSceneDelegate
         presenter = null;
         leases = null;
         heldReading = null;
+        pushAlert = null;
+        fullScreenStatus = null;
         replacedPresentation = null;
         replaceDuringPush = false;
         Window?.RootViewController = null;

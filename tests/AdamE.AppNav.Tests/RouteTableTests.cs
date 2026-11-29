@@ -298,6 +298,77 @@ public sealed class RouteTableTests
         Assert.Equal(new OptionalProductRoute(null), table.Match(new Uri("/products", UriKind.Relative)).Route);
     }
 
+    [Theory]
+    [InlineData("/docs/{path}/posts", ".")]
+    [InlineData("/docs/{path}/posts", "..")]
+    [InlineData("/docs/{path?}", "..")]
+    [InlineData("/docs/{*path}", "./first")]
+    [InlineData("/docs/{*path}", "a/../b")]
+    [InlineData("/docs/{*path}", "last/.")]
+    public void FormatRejectsDotSegments(string template, string path)
+    {
+        var table = RouteTable.Create(routes => routes.Map(
+            template,
+            match => new DocsRoute(match.Path("path")),
+            format => format.PathParam("path", route => route.Path)));
+        var route = new DocsRoute(path);
+
+        Assert.Throws<InvalidOperationException>(() => table.Format(route));
+        Assert.Throws<InvalidOperationException>(() => table.FormatUri(route, new Uri("myapp://app/")));
+    }
+
+    [Theory]
+    [InlineData("/docs/{path}", "/docs/.", UriKind.Relative)]
+    [InlineData("/docs/{path}", "/docs/%2E%2E", UriKind.Relative)]
+    [InlineData("/docs/{path?}", "/docs/.%2e", UriKind.Relative)]
+    [InlineData("/docs/{*path}", "/docs/a/../b", UriKind.Relative)]
+    [InlineData("/docs/{*path}", "/docs/a%2F.%2fb", UriKind.Relative)]
+    [InlineData("/docs/{*path}", "https://app.example/docs/a%2F..%2Fb", UriKind.Absolute)]
+    [InlineData("/docs/{*path}", "myapp://app/docs/a%2F%2e%2E%2Fb", UriKind.Absolute)]
+    public void MatchRejectsDotSegments(string template, string path, UriKind uriKind)
+    {
+        var table = RouteTable.Create(routes => routes.Map(
+            template,
+            match => new DocsRoute(match.Path("path")),
+            format => format.PathParam("path", route => route.Path)));
+        var uri = new Uri(path, uriKind);
+
+        RouteMatchResult result = table.Match(uri);
+
+        Assert.False(result.IsSuccess);
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == "route.not_matched");
+        Assert.Null(RouteTemplate.Parse(template).Match(uri.IsAbsoluteUri ? uri.AbsolutePath : path));
+    }
+
+    [Theory]
+    [InlineData(".")]
+    [InlineData("..")]
+    [InlineData("%2e")]
+    [InlineData("%2E%2e")]
+    [InlineData(".%2E")]
+    public void RegistrationRejectsLiteralDotSegments(string literal)
+    {
+        Assert.Throws<ArgumentException>(() => RouteTable.Create(routes => routes.Map(
+            $"/docs/{literal}/posts", _ => new DocsIndexRoute())));
+    }
+
+    [Theory]
+    [InlineData("/%2ewell-known/{path}", "v1.2")]
+    [InlineData("/docs/{path}", "%2E%2E")]
+    [InlineData("/docs/{path}", "a/../b")]
+    [InlineData("/docs/{*path}", ".well-known/.../v1.2")]
+    [InlineData("/docs/{*path}", "a/%2E%2E/b")]
+    public void DottedNamesRoundTripThroughAbsoluteUris(string template, string path)
+    {
+        var table = RouteTable.Create(routes => routes.Map(
+            template,
+            match => new DocsRoute(match.Path("path")),
+            format => format.PathParam("path", route => route.Path)));
+        var route = new DocsRoute(path);
+
+        Assert.Equal(route, table.Match(table.FormatUri(route, new Uri("myapp://app/"))).Route);
+    }
+
     [Fact]
     public void CatchAllPathParamsCaptureAndFormatRemainingPath()
     {
@@ -320,11 +391,13 @@ public sealed class RouteTableTests
             match => new SearchRoute(match.Query("tag"), match.QueryAll("tag")),
             format => format.QueryParam("tag", route => route.Tags)));
 
-        var result = table.Match(new Uri("/search?tag=blue&tag=green", UriKind.Relative));
+        var result = table.Match(new Uri("/search?tag=blue&TAG=green", UriKind.Relative));
         var route = Assert.IsType<SearchRoute>(result.Route);
 
         Assert.Equal("green", route.LastTag);
         Assert.Equal(new[] { "blue", "green" }, route.Tags);
+        var tags = Assert.IsAssignableFrom<ICollection<string>>(route.Tags);
+        Assert.Throws<NotSupportedException>(() => tags.Add("red"));
         Assert.Equal("/search?tag=blue&tag=green", table.Format(route));
     }
 
@@ -1132,6 +1205,21 @@ public sealed class RouteTableTests
     }
 
     [Fact]
+    public void TemplatesWithDifferentLiteralCasingMatchDistinctRoutes()
+    {
+        var table = RouteTable.Create(routes => routes
+            .MapRoute<TestRoutes.StoreRoute>("/Stores/{storeId}")
+            .MapRoute<TestRoutes.CatalogRoute>("/stores/{storeId}"));
+
+        Assert.Equal(new TestRoutes.StoreRoute("northwind"), table.Match(new Uri("/Stores/northwind", UriKind.Relative)).Route);
+        Assert.Equal(new TestRoutes.CatalogRoute("northwind"), table.Match(new Uri("/stores/northwind", UriKind.Relative)).Route);
+
+        RouteMatchResult unmatched = table.Match(new Uri("/STORES/northwind", UriKind.Relative));
+        Assert.False(unmatched.IsSuccess);
+        Assert.Equal("route.not_matched", Assert.Single(unmatched.Diagnostics).Code);
+    }
+
+    [Fact]
     public void DuplicateTemplatesAreRejected()
     {
         InvalidOperationException exception = Assert.Throws<InvalidOperationException>(() => RouteTable.Create(routes => routes
@@ -1249,6 +1337,7 @@ public sealed class RouteTableTests
     }
 
     [Theory]
+    [InlineData("int", "INT")]
     [InlineData("int", "long")]
     [InlineData("int", "decimal")]
     [InlineData("long", "decimal")]

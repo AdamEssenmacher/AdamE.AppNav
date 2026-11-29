@@ -1,4 +1,5 @@
 #nullable enable
+AdamE.AppNav.Diagnostics.NavigationDiagnostics.WriteWithException(AdamE.AppNav.Diagnostics.NavigationDiagnosticEventKind kind, string! operationId, string! message, System.Collections.Generic.IReadOnlyDictionary<string!, object?>? data, System.Exception? exception, Microsoft.Extensions.Logging.LogLevel? severity = null, AdamE.AppNav.Diagnostics.NavigationDiagnosticPhase? phase = null) -> void
 AdamE.AppNav.Navigation.IRouterNavigator.RefreshPresentationAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 AdamE.AppNav.Plans.NavigationPlanKind.Refresh = 3 -> AdamE.AppNav.Plans.NavigationPlanKind
 AdamE.AppNav.Navigation.AppNavigationConfigurationException
@@ -162,6 +163,8 @@ static AdamE.AppNav.Presentation.NavigationTopologySupport.operator ==(AdamE.App
 AdamE.AppNav.Presentation.NavigationTopology.OwnerEntryIdOf(AdamE.AppNav.State.ModalNode! modal) -> string?
 AdamE.AppNav.Presentation.NavigationTopologySupport.NavigationTopologySupport(int maxStackEntries) -> void
 AdamE.AppNav.Diagnostics.NavigationDiagnosticEventKind.PresentationSettlementFailed = 84 -> AdamE.AppNav.Diagnostics.NavigationDiagnosticEventKind
+AdamE.AppNav.Diagnostics.NavigationDiagnosticEventKind.DeferredRequestReplayFailed = 85 -> AdamE.AppNav.Diagnostics.NavigationDiagnosticEventKind
+AdamE.AppNav.Requests.DeferredNavigationRequestReplayer.DeferredNavigationRequestReplayer(AdamE.AppNav.Requests.IDeferredNavigationRequestStore! deferredRequests, AdamE.AppNav.Navigation.IRouterNavigator! navigator, Microsoft.Extensions.Logging.ILogger<AdamE.AppNav.Requests.DeferredNavigationRequestReplayer!>? logger, AdamE.AppNav.Diagnostics.NavigationDiagnostics? diagnostics) -> void
 AdamE.AppNav.Presentation.INavigationPresentationSettlement
 AdamE.AppNav.Presentation.INavigationPresentationSettlement.OnPresentationSettledAsync(AdamE.AppNav.State.NavigationState! state, string! operationId) -> System.Threading.Tasks.ValueTask
 AdamE.AppNav.State.SplitColumn

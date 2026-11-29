@@ -15,6 +15,13 @@ internal interface IMauiWindowAttachment
         Window window,
         string windowId,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Whether the destroyed host left logical presentation state for <paramref name="windowId"/>.
+    /// </summary>
+    bool IsAwaitingReplacement(string windowId);
+
+    bool IsWaitingForWindowRecreation(Window window);
 }
 
 internal interface IAppNavRuntime : IRouterNavigator
@@ -121,4 +128,8 @@ internal sealed class AppNavRuntime(
     {
         return presenter.AttachWindowAsync(window, windowId, cancellationToken);
     }
+
+    public bool IsAwaitingReplacement(string windowId) => presenter.IsAwaitingReplacement(windowId);
+
+    public bool IsWaitingForWindowRecreation(Window window) => presenter.IsWaitingForWindowRecreation(window);
 }

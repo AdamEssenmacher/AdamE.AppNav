@@ -8,6 +8,7 @@ using AdamE.AppNav.Routing;
 using AdamE.AppNav.State;
 using BenchmarkDotNet.Attributes;
 using BenchmarkDotNet.Running;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace AdamE.AppNav.Benchmarks;
 
@@ -29,6 +30,10 @@ internal static class Program
 [MemoryDiagnoser]
 public class RouteMatchingBenchmarks : RouteBenchmarkBase
 {
+    private static readonly Uri SingleQueryTargetUri = new("/routes/target/items/42?tag=blue", UriKind.Relative);
+    private static readonly Uri RepeatedQueryTargetUri =
+        new("/routes/target/items/42?tag=blue&TAG=dark+green&sort=name", UriKind.Relative);
+
     [Benchmark]
     public RouteMatchResult MatchExplicit_LastRoute()
     {
@@ -39,6 +44,18 @@ public class RouteMatchingBenchmarks : RouteBenchmarkBase
     public RouteMatchResult MatchConvention_LastRoute()
     {
         return ConventionRoutes.Match(TargetUri);
+    }
+
+    [Benchmark]
+    public RouteMatchResult MatchExplicit_LastRouteWithSingleQuery()
+    {
+        return ExplicitRoutes.Match(SingleQueryTargetUri);
+    }
+
+    [Benchmark]
+    public RouteMatchResult MatchExplicit_LastRouteWithRepeatedQuery()
+    {
+        return ExplicitRoutes.Match(RepeatedQueryTargetUri);
     }
 }
 
@@ -371,7 +388,15 @@ internal static class AllocationBudgetRunner
         foreach (AllocationScenario scenario in CreateScenarios())
         {
             long allocated = MeasureMedianAllocatedBytesPerOperation(scenario);
-            long budget = Math.Max((long)Math.Ceiling(allocated * 1.20), allocated + 1024);
+            if (scenario.PinnedBudget is long pinnedBudget && allocated > pinnedBudget)
+            {
+                Console.Error.WriteLine(
+                    $"{scenario.Name}: {allocated:N0} B/op exceeds pinned budget {pinnedBudget:N0}. Allocation budgets were not written.");
+                return 1;
+            }
+
+            long budget = scenario.PinnedBudget
+                ?? Math.Max((long)Math.Ceiling(allocated * 1.20), allocated + 1024);
             budgets[scenario.Name] = budget;
             Console.WriteLine($"{scenario.Name}: {allocated:N0} B/op -> budget {budget:N0}");
         }
@@ -452,6 +477,15 @@ internal static class AllocationBudgetRunner
             yield return new AllocationScenario(
                 $"RouteMatchingBenchmarks.MatchConvention_LastRoute/{routeCount}",
                 () => matching.MatchConvention_LastRoute());
+            // Keep these caps below the allocation cost of the previous query parser.
+            yield return new AllocationScenario(
+                $"RouteMatchingBenchmarks.MatchExplicit_LastRouteWithSingleQuery/{routeCount}",
+                () => matching.MatchExplicit_LastRouteWithSingleQuery(),
+                PinnedBudget: 1664);
+            yield return new AllocationScenario(
+                $"RouteMatchingBenchmarks.MatchExplicit_LastRouteWithRepeatedQuery/{routeCount}",
+                () => matching.MatchExplicit_LastRouteWithRepeatedQuery(),
+                PinnedBudget: 2232);
 
             var formatting = new RouteFormattingBenchmarks();
             formatting.SetupForBudget(routeCount);
@@ -486,6 +520,24 @@ internal static class AllocationBudgetRunner
                 $"DeferredSerializationBenchmarks.JsonRoundTripSnapshot/{routeCount}",
                 () => deferred.JsonRoundTripSnapshot());
         }
+
+        foreach (bool useNullLogger in new[] { false, true })
+        {
+            using var router = new RouterDiagnosticsBudgetFixture(useNullLogger ? NullLogger.Instance : null);
+            string logger = useNullLogger ? "NullLogger" : "NoLogger";
+
+            // Pin these caps below the cost of eager diagnostics, including after budget regeneration.
+            yield return new AllocationScenario(
+                $"RouterDiagnostics.BackWithPolicy/{logger}", router.Back,
+                PinnedBudget: 2800, Prepare: router.PrepareBack);
+            router.PrepareReconciliation();
+            yield return new AllocationScenario(
+                $"RouterDiagnostics.Reconcile/{logger}", router.Reconcile,
+                PinnedBudget: 1920, IncludeWorkerThreads: true);
+            yield return new AllocationScenario(
+                $"RouterDiagnostics.Refresh/{logger}", router.Refresh,
+                PinnedBudget: 600);
+        }
     }
 
     private static long MeasureMedianAllocatedBytesPerOperation(AllocationScenario scenario)
@@ -502,7 +554,10 @@ internal static class AllocationBudgetRunner
     private static void WarmScenario(AllocationScenario scenario)
     {
         for (var i = 0; i < OperationsPerBatch; i++)
+        {
+            scenario.Prepare?.Invoke();
             _sink = scenario.Invoke();
+        }
     }
 
     private static long MeasureBatch(AllocationScenario scenario)
@@ -511,15 +566,36 @@ internal static class AllocationBudgetRunner
         GC.WaitForPendingFinalizers();
         GC.Collect();
 
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < OperationsPerBatch; i++)
-            _sink = scenario.Invoke();
-
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        long allocated = 0;
+        if (scenario.Prepare is { } prepare)
+        {
+            for (var i = 0; i < OperationsPerBatch; i++)
+            {
+                prepare();
+                long before = ReadAllocatedBytes();
+                _sink = scenario.Invoke();
+                allocated += ReadAllocatedBytes() - before;
+            }
+        }
+        else
+        {
+            long before = ReadAllocatedBytes();
+            for (var i = 0; i < OperationsPerBatch; i++)
+                _sink = scenario.Invoke();
+            allocated = ReadAllocatedBytes() - before;
+        }
         return (long)Math.Ceiling(allocated / (double)OperationsPerBatch);
+
+        // Reconciliation yields to the thread pool even when the router is uncontended.
+        long ReadAllocatedBytes() => scenario.IncludeWorkerThreads
+            ? GC.GetTotalAllocatedBytes(precise: true)
+            : GC.GetAllocatedBytesForCurrentThread();
     }
 
     private sealed record AllocationScenario(
         string Name,
-        Func<object?> Invoke);
+        Func<object?> Invoke,
+        long? PinnedBudget = null,
+        Action? Prepare = null,
+        bool IncludeWorkerThreads = false);
 }

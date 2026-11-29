@@ -40,12 +40,8 @@ struct StackSample: Equatable {
     var depth: Int
     /// The entry each controller was last seen showing, bottom first. Nil where it was never witnessed.
     var identities: [String?]
-    /// The top is the navigation controller's visible view controller.
-    var isVisible = true
     /// The top's view is in the sampled window.
     var isInWindow = true
-    /// The centre of the navigation controller hit-tests to its own view.
-    var isHittable = true
     /// The navigation controller or its top has a transition coordinator.
     var isTransitioning = false
 }
@@ -59,6 +55,10 @@ struct NativeSample {
     var isTransitioning = false
     /// Every configured page marker attached to the window, as its stack and entry.
     var mounted: [MountedPage] = []
+    /// An AppNav sheet or cover appeared and has yet to finish dismissing.
+    var isAppNavModalPresented = false
+    /// The simulator probe is holding settlement while native gestures still run.
+    var holdsSettlement = false
     /// The split's layout, or nil when the window has no split controller.
     var split: SplitSample?
 }
@@ -106,13 +106,14 @@ struct SurfaceState {
         let hasPolicy: Bool
     }
 
-    // `sourceKey` is the stack holding the source. It differs from `key` only for a sheet root,
-    // whose source is the top of the branch it covers.
+    // Sheet roots and cross-column selections have a source in a different stack.
     struct PushOrigin: Equatable {
         let key: StackKey
         let sourceKey: StackKey
         let source: NavigationEntry
         let context: NavigationTransitionContext
+
+        var crossesIntoSecondaryColumn: Bool { key.isSecondary && sourceKey != key }
     }
 
     private struct Authority: Equatable {
@@ -160,6 +161,8 @@ struct SurfaceState {
     /// The value of NavigationSplitView's `preferredCompactColumn`. SwiftUI writes it too, sometimes while the column
     /// it names is not on top, so it is never a reading. See `setCompactColumn`.
     private(set) var compactColumn = NavigationSplitColumn.primary
+    // A held frame can still show the previous column while SwiftUI applies a shell write.
+    private var unconfirmedCompactColumn: NavigationSplitColumn?
     /// A secondary column the staged revision closes. The detail column keeps rendering it until the revision settles,
     /// so a collapsed window pops the page rather than a placeholder.
     private(set) var departingSecondary: NavigationBranchProjection?
@@ -185,6 +188,7 @@ struct SurfaceState {
     private var secondarySeenOnTop = false
     /// The column on top of a collapsed split on the last frame, or nil when it is not collapsed.
     private(set) var collapsedTop: NavigationSplitColumn?
+    private var collapsedTopInCurrentLayout = false
 
     private var undo: Undo?
     private var undoCount = 0
@@ -210,6 +214,10 @@ struct SurfaceState {
     var applying: Bool {
         if case .applying = phase { return true }
         return false
+    }
+
+    var needsActiveSampling: Bool {
+        applying || interaction != nil || held != nil || undo != nil || candidate != nil || needsGestureVerification
     }
 
     // MARK: Staging
@@ -279,12 +287,17 @@ struct SurfaceState {
             departingSecondary = nil
         }
         // A different split is a new NavigationSplitView, which starts from the binding with nothing on its stacks. The
-        // old split's layout and top say nothing about it, and there is no stray column left to pop.
-        if let split = next.split, target?.split?.id != split.id { forgetSplitLayout() }
+        // old split's layout and top say nothing about it, and there is no stray column left to pop. Its columns mount
+        // already in place, so nothing zooms into its secondary column: a kept zoom would decorate that root with a
+        // zoom dismissal, which keeps the edge swipe from starting.
+        if let split = next.split, target?.split?.id != split.id {
+            forgetSplitLayout()
+            pushOrigins = pushOrigins.filter { _, origin in !origin.crossesIntoSecondaryColumn }
+        }
         // While collapsed, SwiftUI can leave the binding on the primary column with the secondary root still on top.
         // It then neither pops that column for a staged primary column, nor shows a different secondary column, so
         // UIKit pops it first, as a native Back would.
-        let strayOnTop = compactColumn == .primary && heldCollapsed == true && collapsedTop == .secondary
+        let strayOnTop = compactColumn == .primary && collapsedTopInCurrentLayout && collapsedTop == .secondary
         let previousSecondary = target?.split?.secondary
         // A different secondary column has not been seen on top yet, so no Back can have closed it.
         if previousSecondary?.id != next.split?.secondary?.id ||
@@ -294,7 +307,8 @@ struct SurfaceState {
         adoptCompactColumn(authority.compactColumn)
         pendingCompactColumn = nil
         nativePop = nil
-        if strayOnTop, let split = next.split {
+        // A stage that wrote the secondary binding superseded the primary write.
+        if strayOnTop, compactColumn == .primary, let split = next.split {
             if split.compactColumn == .primary {
                 nativePop = NativePop(animated: animation != .none)
                 out.traces.append("rev=\(next.revision) closes the collapsed secondary column the binding already left; popping it natively")
@@ -328,8 +342,7 @@ struct SurfaceState {
         nativePop = nil
         guard let pending = pendingCompactColumn else { return }
         pendingCompactColumn = nil
-        guard target?.split?.compactColumn == pending, compactColumn != pending else { return }
-        compactColumn = pending
+        guard target?.split?.compactColumn == pending, writeCompactColumn(pending) else { return }
         if out.install == nil { out.install = InstallAnimation.none }
     }
 
@@ -337,8 +350,16 @@ struct SurfaceState {
     // second time. The binding keeps its value then, even when SwiftUI changed it while the column stayed on top.
     private mutating func adoptCompactColumn(_ desired: NavigationSplitColumn?) {
         guard let desired else { return }
-        if heldCollapsed == true, collapsedTop == desired { return }
+        if collapsedTopInCurrentLayout, collapsedTop == desired, unconfirmedCompactColumn == nil { return }
+        writeCompactColumn(desired)
+    }
+
+    @discardableResult
+    private mutating func writeCompactColumn(_ desired: NavigationSplitColumn) -> Bool {
+        guard compactColumn != desired else { return false }
         compactColumn = desired
+        unconfirmedCompactColumn = desired
+        return true
     }
 
     /// The app's transaction policy returned no animation for the staged revision, so its push can't be taken back.
@@ -804,7 +825,7 @@ struct SurfaceState {
         }
         if let pending = undo, quiet {
             restore(pending, &out)
-        } else {
+        } else if !applying || !sample.holdsSettlement {
             qualified = witness(sample, &out)
         }
         if !qualified { candidate = nil }
@@ -814,7 +835,7 @@ struct SurfaceState {
         // An applying revision always ends: it settles, or the native side sits still without showing it
         // for `stallLimit` and the shell stops waiting.
         if case .applying(let quietSince) = phase {
-            if qualified || !quiet {
+            if qualified || !quiet || sample.holdsSettlement {
                 phase = .applying(quietSince: nil)
             } else if let quietSince {
                 if sample.time - quietSince >= stallLimit { abandon("the native stack never showed it", &out) }
@@ -841,13 +862,16 @@ struct SurfaceState {
             return
         }
         splitLayoutHeld = layout == splitLayout
-        if layout != splitLayout { secondarySeenOnTop = false }
+        if layout != splitLayout {
+            secondarySeenOnTop = false
+            collapsedTopInCurrentLayout = false
+        }
         splitLayout = sample.split
         diagnostics.splitCollapsed = target?.split == nil ? nil : sample.split?.isCollapsed
         if splitLayoutHeld, sample.split?.isCollapsed == false {
             // Unfolded, the selected row is on screen beside its game, so Back from the game no longer zooms into it.
             // SwiftUI still hides the row's cover while the zoomed game shows.
-            pushOrigins = pushOrigins.filter { _, origin in !(origin.key.isSecondary && origin.sourceKey != origin.key) }
+            pushOrigins = pushOrigins.filter { _, origin in !origin.crossesIntoSecondaryColumn }
         }
         // The top column of a collapsed split is read on held layouts only; a passing layout keeps the last one.
         guard splitLayoutHeld else { return }
@@ -857,7 +881,12 @@ struct SurfaceState {
             return
         }
         if let top = sample.tops.first(where: { $0.key == .branch(primary.id) || $0.key.isSecondary }) {
-            collapsedTop = top.key.isSecondary ? .secondary : .primary
+            let column: NavigationSplitColumn = top.key.isSecondary ? .secondary : .primary
+            collapsedTop = column
+            collapsedTopInCurrentLayout = true
+            if unconfirmedCompactColumn == column, !sample.isTransitioning, !top.isTransitioning {
+                unconfirmedCompactColumn = nil
+            }
             if top.key.isSecondary, !top.isTransitioning { secondarySeenOnTop = true }
         }
     }
@@ -868,6 +897,8 @@ struct SurfaceState {
         splitLayoutHeld = false
         heldCollapsed = nil
         collapsedTop = nil
+        collapsedTopInCurrentLayout = false
+        unconfirmedCompactColumn = nil
         secondarySeenOnTop = false
         diagnostics.splitCollapsed = nil
     }
@@ -877,8 +908,7 @@ struct SurfaceState {
     // screen, so the shell does it on a quiet frame.
     private mutating func repairCompactColumn(quiet: Bool, _ out: inout SurfaceOutcome) {
         guard let split = target?.split, let layout = splitLayout, !layout.isCollapsed, splitLayoutHeld, quiet,
-              undo == nil, takenBack == nil, compactColumn != split.compactColumn else { return }
-        compactColumn = split.compactColumn
+              undo == nil, takenBack == nil, writeCompactColumn(split.compactColumn) else { return }
         diagnostics.compactColumnRepairs += 1
         if out.install == nil { out.install = InstallAnimation.none }
         out.traces.append("restored the compact column \(split.compactColumn.rawValue) while both columns show rev=\(target?.revision ?? 0)")
@@ -912,7 +942,7 @@ struct SurfaceState {
         if applying && sample.time >= nextDiagnostic {
             nextDiagnostic = sample.time + 2
             let tops = sample.tops.map { top in
-                "\(top.key):\(top.top.id):depth=\(top.depth):visible=\(top.isVisible):hit=\(top.isHittable):transition=\(top.isTransitioning)"
+                "\(top.key):\(top.top.id):depth=\(top.depth):inWindow=\(top.isInWindow):transition=\(top.isTransitioning)"
             }.joined(separator: ";")
             out.traces.append("waiting rev=\(target.revision) branch=\(selectedBranch) modal=\(selectedModal?.id ?? "-") attached=\(sample.markerKeys.count) tops=[\(tops)]")
         }
@@ -929,12 +959,12 @@ struct SurfaceState {
         if let currentModal {
             let key = StackKey.modal(currentModal.id)
             guard modalMarkers.allSatisfy({ $0 == key }),
-                  let visible = sample.tops.first(where: { $0.key == key && $0.isHittable })
+                  let top = sample.tops.first(where: { $0.key == key })
             else { return false }
-            modalTop = visible
+            modalTop = top
         } else {
-            // The old sheet must leave before the uncovered branch can be acknowledged.
-            guard modalMarkers.isEmpty, branchTop?.isHittable ?? true else { return false }
+            // Wait for AppNav's presenter to finish dismissing even after its pages have unmounted.
+            guard modalMarkers.isEmpty, !sample.isAppNavModalPresented else { return false }
             modalTop = nil
         }
 
@@ -952,8 +982,7 @@ struct SurfaceState {
 
         let branchEntries: [String]
         if let branch, let branchTop {
-            guard let entries = read(branchTop, desired: desired(branch.entries, key: .branch(branch.id)),
-                                     covered: modalTop != nil)
+            guard let entries = read(branchTop, desired: desired(branch.entries, key: .branch(branch.id)))
             else { return false }
             if isWaitingForTab(branchTop.key), entries.count < branch.entries.count {
                 // There is no independent witness for a selection followed by a premature pop.
@@ -1005,13 +1034,11 @@ struct SurfaceState {
         if let currentModal {
             let key = StackKey.modal(currentModal.id)
             guard modalMarkers.allSatisfy({ $0 == key }),
-                  let visible = sample.tops.first(where: { $0.key == key && $0.isHittable })
+                  let top = sample.tops.first(where: { $0.key == key })
             else { return false }
-            modalTop = visible
+            modalTop = top
         } else {
-            // The old sheet must leave before the columns can be acknowledged. An overlaid column is dimmed, so one
-            // hittable column is enough.
-            guard modalMarkers.isEmpty, columnTops.isEmpty || columnTops.contains(where: \.isHittable) else { return false }
+            guard modalMarkers.isEmpty, !sample.isAppNavModalPresented else { return false }
             modalTop = nil
         }
         if applying, let top = modalTop ?? columnTops.last, stagedTops.last != top.top.id { stagedTops.append(top.top.id) }
@@ -1024,13 +1051,12 @@ struct SurfaceState {
         }
         takenBackKept = false
 
-        let covered = modalTop != nil
         let primaryEntries = [primaryRoot] + (paths[primaryKey] ?? [])
         var primaryIDs: [String]
         var secondaryIDs: [String]
         var compact: NavigationSplitColumn
         if layout.isCollapsed {
-            guard columnTops.count == 1, let top = columnTops.first, covered || top.isVisible, top.isInWindow
+            guard columnTops.count == 1, let top = columnTops.first, top.isInWindow
             else { return false }
             if let secondary, let secondaryKey, top.key == secondaryKey {
                 let secondaryEntries = [secondary.entries[0]] + (paths[secondaryKey] ?? [])
@@ -1050,8 +1076,7 @@ struct SurfaceState {
                     guard secondarySeenOnTop else {
                         // This layout never showed the column, so no Back closed it: a fold, say, before the binding
                         // was repaired. Show the column again rather than report a Back the user never made.
-                        if compactColumn != .secondary {
-                            compactColumn = .secondary
+                        if writeCompactColumn(.secondary) {
                             diagnostics.compactColumnRepairs += 1
                             out.install = InstallAnimation.none
                             out.traces.append("showing the collapsed secondary column again rev=\(target.revision)")
@@ -1067,7 +1092,7 @@ struct SurfaceState {
             }
         } else {
             if let top = columnTops.first(where: { $0.key == primaryKey }), top.isInWindow {
-                guard let entries = read(top, desired: primary.entries, covered: covered) else { return false }
+                guard let entries = read(top, desired: primary.entries) else { return false }
                 primaryIDs = entries
             } else {
                 guard applying ? primary.entries == primaryEntries : primary.entries.starts(with: primaryEntries)
@@ -1076,7 +1101,7 @@ struct SurfaceState {
             }
             if let secondary, let secondaryKey {
                 guard let top = columnTops.first(where: { $0.key == secondaryKey }),
-                      let entries = read(top, desired: desired(secondary.entries, key: secondaryKey), covered: covered)
+                      let entries = read(top, desired: desired(secondary.entries, key: secondaryKey))
                 else { return false }
                 secondaryIDs = entries
             } else {
@@ -1107,10 +1132,9 @@ struct SurfaceState {
         return true
     }
 
-    private func read(_ top: StackSample, desired: [NavigationEntry], covered: Bool = false) -> [String]? {
-        // UIKit reports the presented sheet as the underlying navigation controller's visible controller.
-        // Its own top still needs to be mounted in the same window and match the retained path.
-        guard let root = desired.first, covered || top.isVisible, top.isInWindow else { return nil }
+    private func read(_ top: StackSample, desired: [NavigationEntry]) -> [String]? {
+        // A presentation can cover the stack while UIKit still holds the expected top in the window.
+        guard let root = desired.first, top.isInWindow else { return nil }
         // SwiftUI creates hidden destinations lazily. Verify controller count, mounted top,
         // and every controller identity that could previously be witnessed.
         let entries = [root] + (paths[top.key] ?? [])
@@ -1124,13 +1148,19 @@ struct SurfaceState {
 
     // A reading counts once two consecutive frames agree on it.
     private mutating func settle(_ reading: NavigationReading, _ out: inout SurfaceOutcome) {
-        guard reading != lastReading || needsGestureVerification else { return }
+        guard reading != lastReading || needsGestureVerification else {
+            candidate = nil
+            return
+        }
         guard candidate == reading else { candidate = reading; return }
         if needsGestureVerification {
             diagnostics.gestureReading = reading
             needsGestureVerification = false
         }
-        guard reading != lastReading else { return }
+        guard reading != lastReading else {
+            candidate = nil
+            return
+        }
         if let taken = takenBack {
             guard reading == taken.shorter else { return }
             // The page was on screen, so AppNav records the push and then a native Back. Both are reported from
@@ -1177,7 +1207,7 @@ struct SurfaceState {
             // A collapsed window already showing the secondary root on top would push it a second time.
             guard compactColumn != .secondary,
                   !(heldCollapsed == true && collapsedTop == .secondary) else { return }
-            compactColumn = .secondary
+            writeCompactColumn(.secondary)
             if installs { out.install = InstallAnimation.none }
             return
         }

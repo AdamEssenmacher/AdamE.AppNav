@@ -78,7 +78,7 @@ internal sealed class MauiHostBackDispatcher(
         }
         catch (Exception ex)
         {
-            diagnostics.Write(
+            diagnostics.WriteWithException(
                 NavigationDiagnosticEventKind.BackFailed,
                 Guid.NewGuid().ToString("N"),
                 "Queued MAUI host Back failed.",
@@ -87,6 +87,7 @@ internal sealed class MauiHostBackDispatcher(
                     [NavigationDiagnosticDataKeys.ExceptionType] = ex.GetType().FullName,
                     [NavigationDiagnosticDataKeys.ExceptionMessage] = ex.Message
                 },
+                ex,
                 LogLevel.Error);
         }
         finally

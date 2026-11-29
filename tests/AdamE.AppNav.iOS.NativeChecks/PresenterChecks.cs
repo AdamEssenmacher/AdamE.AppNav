@@ -1,5 +1,10 @@
+using AdamE.AppNav.Navigation;
 using AdamE.AppNav.Plans;
+using AdamE.AppNav.Policies;
+using AdamE.AppNav.Requests;
+using AdamE.AppNav.Routing;
 using AdamE.AppNav.State;
+using CoreAnimation;
 using ObjCRuntime;
 using static AdamE.AppNav.iOS.NativeChecks.Checks;
 
@@ -12,10 +17,14 @@ internal static class PresenterChecks
     public static IEnumerable<(string Name, Func<UIWindow, CancellationToken, Task> Check)> All =>
     [
         ("empty-startup-refresh", EmptyStartupRefreshAsync),
+        ("key-overlay-navigation-and-refresh", KeyOverlayNavigationAndRefreshAsync),
+        ("hidden-window-refresh", HiddenWindowRefreshAsync),
+        ("hidden-window-frame-target", HiddenWindowFrameTargetAsync),
         ("modal-host-events", ModalHostEventsAsync),
         ("failed-pop-record-refresh", FailedPopRecordRefreshAsync),
         ("modal-loan-retirement", ModalLoanRetirementAsync),
         ("healthy-presentation", HealthyPresentationAsync),
+        ("page-currency-main-thread", PageCurrencyMainThreadAsync),
         ("presentation-retirement-failure", PresentationRetirementFailureAsync),
         ("factory-cleanup-failure", FactoryCleanupFailureAsync),
         ("stack-preparation", StackPreparationAsync),
@@ -44,6 +53,145 @@ internal static class PresenterChecks
         await ApplyAsync(presenter, NavigationState.Empty, NavigationState.Empty, token, NavigationPlanKind.Refresh)
             .WaitAsync(TimeSpan.FromSeconds(5), token);
         Require(hidden.Hidden && hidden.RootViewController is null, "Empty refresh revealed or populated the window.");
+    }
+
+    private static async Task KeyOverlayNavigationAndRefreshAsync(UIWindow hostWindow, CancellationToken token)
+    {
+        UIWindowScene scene = hostWindow.WindowScene
+                              ?? throw new InvalidOperationException("The check window has no scene.");
+        using var window = new UIWindow(scene);
+        using var restoreHost = new ActionDisposable(() =>
+        {
+            window.Hidden = true;
+            hostWindow.MakeKeyWindow();
+        });
+        var root = new UIViewController();
+        var sheet = new UIViewController { ModalPresentationStyle = UIModalPresentationStyle.PageSheet };
+        await using var presenter = Presenter(window, entry => Page(entry.Id == "overlay-root" ? root : sheet));
+        await using var router = RouterNavigatorFactory.Create(
+            new RouteTableBuilder().Build(), new OverlayPlanner(), presenter);
+        using var overlayController = new UIViewController
+        {
+            View = new UIView { BackgroundColor = UIColor.Clear, Opaque = false }
+        };
+        using var overlay = new UIWindow(scene)
+        {
+            RootViewController = overlayController,
+            WindowLevel = UIWindowLevel.Alert,
+            Opaque = false
+        };
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+
+        await NavigateAsync(false);
+        overlay.MakeKeyAndVisible();
+        try
+        {
+            Require(OverlayIsKey(), "The overlay did not take key status from the visible presenter window.");
+            await NavigateAsync(true);
+            Require(OverlayIsKey(), "Navigation changed the overlay's key status or hid a window.");
+            Require(
+                ReferenceEquals(root.PresentedViewController, sheet)
+                && ReferenceEquals(sheet.View?.Window, window)
+                && router.CurrentState.ActiveWindow?.Modals.SingleOrDefault()?.RouteEntry.Id == "overlay-sheet",
+                "Navigation did not present and commit the sheet while the overlay was key.");
+
+            var presentationDelegate = sheet.PresentationController?.WeakDelegate?.Handle ?? NativeHandle.Zero;
+            await router.RefreshPresentationAsync(deadline.Token);
+            Require(OverlayIsKey(), "Refresh changed the overlay's key status or hid a window.");
+            Require(
+                ReferenceEquals(root.PresentedViewController, sheet)
+                && (sheet.PresentationController?.WeakDelegate?.Handle ?? NativeHandle.Zero) == presentationDelegate,
+                "Refresh replaced the accepted sheet or its delegate.");
+        }
+        finally
+        {
+            overlay.Hidden = true;
+            window.MakeKeyWindow();
+        }
+
+        async Task NavigateAsync(bool showSheet) =>
+            _ = await router.NavigateAsync(
+                RouterNavigationRequest.FromRoute(new OverlayRoute(showSheet), NavigationRequestSource.Test),
+                deadline.Token);
+
+        bool OverlayIsKey() => overlay.IsKeyWindow && !overlay.Hidden && !window.IsKeyWindow && !window.Hidden;
+    }
+
+    private static async Task HiddenWindowRefreshAsync(UIWindow hostWindow, CancellationToken token)
+    {
+        using var window = new UIWindow(
+            hostWindow.WindowScene ?? throw new InvalidOperationException("The check window has no scene."));
+        using var restoreHost = new ActionDisposable(() =>
+        {
+            window.Hidden = true;
+            hostWindow.MakeKeyWindow();
+        });
+        var root = new UIViewController();
+        await using var presenter = Presenter(window, _ => Page(root));
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        NavigationState state = Shows("hidden-root");
+        await ApplyAsync(presenter, state, NavigationState.Empty, deadline.Token);
+
+        var frames = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int ticks = 0;
+        using var observer = CADisplayLink.Create(() =>
+        {
+            // Give an ungated presenter time to set and reach its frame target and resume the refresh.
+            if (++ticks == 4)
+                frames.TrySetResult();
+        });
+        window.Hidden = true;
+        var refresh = ApplyAsync(presenter, state, state, deadline.Token, NavigationPlanKind.Refresh);
+        bool waitedWhileHidden;
+        try
+        {
+            observer.AddToRunLoop(NSRunLoop.Main, NSRunLoopMode.Common);
+            await Task.WhenAny(refresh, frames.Task).WaitAsync(deadline.Token);
+            waitedWhileHidden = !refresh.IsCompleted && window.Hidden;
+        }
+        finally
+        {
+            observer.Invalidate();
+            window.MakeKeyAndVisible();
+        }
+
+        await refresh;
+        Require(waitedWhileHidden, "Refresh did not stay pending across display ticks while its window was hidden.");
+        Require(ReferenceEquals(window.RootViewController, root), "Refresh replaced the accepted root.");
+    }
+
+    private static Task HiddenWindowFrameTargetAsync(UIWindow hostWindow, CancellationToken token)
+    {
+        using var window = new UIWindow(
+            hostWindow.WindowScene ?? throw new InvalidOperationException("The check window has no scene."));
+        var done = new TaskCompletionSource();
+        var acknowledgment = new UIKitNavigationPresenter.DisplayedFrameAcknowledgement(window, done);
+
+        window.Hidden = false;
+        acknowledgment.Tick(1, 2);
+        window.Hidden = true;
+        acknowledgment.Tick(2, 3);
+        Require(!done.Task.IsCompleted, "A hidden tick acknowledged a frame.");
+
+        window.Hidden = false;
+        acknowledgment.Tick(3, 4);
+        Require(!done.Task.IsCompleted, "The first visible tick accepted the old frame target.");
+        acknowledgment.Tick(4, 5);
+        Require(done.Task.IsCompletedSuccessfully, "The fresh frame target was not acknowledged.");
+        return Task.CompletedTask;
+    }
+
+    private sealed record OverlayRoute(bool ShowSheet) : AppRoute;
+
+    private sealed class OverlayPlanner : IAppNavigationPlanner
+    {
+        public ValueTask<NavigationPlan> CreatePlanAsync(
+            NavigationPlanningContext context,
+            CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult(new NavigationPlan(
+                Shows("overlay-root", ((OverlayRoute)context.Route).ShowSheet ? "overlay-sheet" : null)));
     }
 
     private static async Task ModalHostEventsAsync(UIWindow window, CancellationToken token)
@@ -206,6 +354,26 @@ internal static class PresenterChecks
                 window.RootViewController = null;
             }
         }
+    }
+
+    private static async Task PageCurrencyMainThreadAsync(UIWindow window, CancellationToken token)
+    {
+        var root = new ProbeController();
+        int mainCalls = 0;
+        int backgroundCalls = 0;
+        await using UIKitNavigationPresenter presenter = Presenter(window, _ => Page(root, () =>
+        {
+            if (NSThread.IsMain)
+                Interlocked.Increment(ref mainCalls);
+            else
+                Interlocked.Increment(ref backgroundCalls);
+            return true;
+        }));
+
+        await Task.Run(() => ApplyAsync(presenter, Shows("root"), NavigationState.Empty, token), token);
+
+        Require(mainCalls > 0 && backgroundCalls == 0, "IsCurrent must run on the main thread for every check.");
+        Require(ReferenceEquals(window.RootViewController, root), "Background apply did not mount the root.");
     }
 
     private static async Task HealthyPresentationAsync(UIWindow window, CancellationToken token)

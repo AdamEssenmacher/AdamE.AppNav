@@ -8,6 +8,9 @@ final class NavigationTests: XCTestCase {
         if name.contains("testFullScreenModal") {
             app.launchArguments.append("--probe-full-screen")
         }
+        if name.contains("testSheetSwipeDuringReviewPush") {
+            app.launchArguments.append("--probe-hold-review-settlement")
+        }
         if name.contains("testReplaceHostDuringGamePush") {
             app.launchArguments.append("--probe-replace-host")
         }
@@ -32,6 +35,15 @@ final class NavigationTests: XCTestCase {
         if name.contains("testSplitSelectionTakenBack") {
             app.launchArguments.append("--probe-hold-game-settlement")
         }
+        if name.contains("testHostPresentation") {
+            app.launchArguments.append("--probe-host-presentation")
+        }
+        if name.contains("testHostPresentationUIKitCurrentContext") {
+            app.launchArguments.append("--probe-uikit-current-context")
+        }
+        if name.contains("testCenterOverlay") {
+            app.launchArguments.append("--probe-center-overlay")
+        }
         app.launch()
     }
 
@@ -40,6 +52,68 @@ final class NavigationTests: XCTestCase {
     private let returned = "home[home,home-detail] history=3 [InAppCommand@home[home,home-detail];InAppCommand@home[home,home-detail,game];HostReconciliation@home[home,home-detail]]"
     private let deep = "catalog[catalog,group,item,detail] history=2 [InAppCommand@home[home,home-detail];AppLink@catalog[catalog,group,item,detail]]"
     private let popped = "catalog[catalog,group] history=3 [InAppCommand@home[home,home-detail];AppLink@catalog[catalog,group,item,detail];HostReconciliation@catalog[catalog,group]]"
+
+    func testCenterOverlayAllowsPushToCommit() {
+        awaitLabel("probe-status") { $0 == self.home }
+        let overlay = app.buttons["probe-toggle-center-overlay"]
+        overlay.tap()
+        XCTAssertEqual(overlay.label, "Hide center overlay")
+        app.buttons["probe-push-behind-overlay"].tap()
+        XCTAssertTrue(app.staticTexts["page-game"].waitForExistence(timeout: 5))
+
+        awaitLabel("probe-status", timeout: 5) { $0 == self.game }
+        XCTAssertEqual(overlay.label, "Hide center overlay")
+        overlay.tap()
+        XCTAssertTrue(app.staticTexts["page-game"].exists)
+    }
+
+    func testHostPresentationAlertAllowsPushToCommit() {
+        awaitLabel("probe-status") { $0 == self.home }
+        app.buttons["probe-push-behind-alert"].tap()
+
+        let alert = app.alerts["Host alert"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.staticTexts[game].waitForExistence(timeout: 5))
+        alert.buttons["Dismiss"].tap()
+        awaitLabel("probe-status") { $0 == self.game }
+        XCTAssertTrue(app.staticTexts["page-game"].exists)
+    }
+
+    func testHostPresentationFullScreenCoverAllowsDeepLinkToCommit() {
+        awaitLabel("probe-status") { $0 == self.home }
+        app.buttons["probe-show-host-cover"].tap()
+        awaitLabel("probe-cover-status") { $0 == self.home }
+        app.buttons["probe-cover-link"].tap()
+        awaitLabel("probe-cover-status", timeout: 5) { $0 == self.deep }
+
+        app.buttons["probe-dismiss-host-cover"].tap()
+        awaitLabel("probe-status") { $0 == self.deep }
+        XCTAssertTrue(app.staticTexts["page-detail"].exists)
+    }
+
+    func testHostPresentationUIKitFullScreenDefersDeepLinkUntilDismissal() {
+        verifyUIKitCoverDefersDeepLinkUntilDismissal()
+    }
+
+    func testHostPresentationUIKitCurrentContextDefersDeepLinkUntilDismissal() {
+        verifyUIKitCoverDefersDeepLinkUntilDismissal()
+    }
+
+    private func verifyUIKitCoverDefersDeepLinkUntilDismissal() {
+        awaitLabel("probe-status") { $0 == self.home }
+        app.buttons["probe-show-uikit-cover"].tap()
+        awaitLabel("probe-uikit-cover-status") { $0 == self.home }
+        app.buttons["probe-uikit-cover-link"].tap()
+
+        let status = app.staticTexts["probe-uikit-cover-status"]
+        let changed = expectation(for: NSPredicate(format: "label != %@", home), evaluatedWith: status)
+        changed.isInverted = true
+        // Keep UIKit's presenter detached past the managed acknowledgement timeout.
+        wait(for: [changed], timeout: 11)
+        app.buttons["probe-dismiss-uikit-cover"].tap()
+        awaitLabel("probe-status") { $0 == self.deep }
+        XCTAssertTrue(app.staticTexts["page-detail"].exists)
+    }
 
     func testHomeGameZoomCancelAndReturn() {
         verifyGameCancelAndReturn(openButton: "probe-open-game")
@@ -330,6 +404,29 @@ final class NavigationTests: XCTestCase {
         awaitLabel("probe-status") {
             $0 == "home[home,home-detail] history=3 [InAppCommand@home[home,home-detail];InAppCommand@home[home,home-detail];HostReconciliation@home[home,home-detail]]"
         }
+    }
+
+    func testSheetSwipeDuringReviewPush() {
+        awaitLabel("probe-status") { $0 == self.home }
+        openModal()
+        app.navigationBars["review"].buttons.firstMatch.tap()
+        app.buttons["probe-push-review"].tap()
+
+        let release = app.buttons["probe-release-review"]
+        XCTAssertTrue(release.waitForExistence(timeout: 10))
+        let bar = app.navigationBars["review-again"]
+        let start = bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9))
+        start.press(forDuration: 0.05, thenDragTo: end)
+        XCTAssertTrue(release.isHittable)
+        awaitModalCommit(3)
+        release.tap()
+        awaitModalCommit(4)
+
+        // The same drag now dismisses the settled sheet and AppNav records the native navigation.
+        start.press(forDuration: 0.05, thenDragTo: end)
+        awaitLabel("probe-status") { $0.hasPrefix("home[home,home-detail] history=5 ") && $0.hasSuffix("HostReconciliation@home[home,home-detail]]") }
+        awaitLabel("probe-native") { $0.hasSuffix("home [home,home-detail]") }
     }
 
     func testManagedPushInsideSettledSheet() {
@@ -706,6 +803,27 @@ final class NavigationTests: XCTestCase {
         back.tap()
         awaitLabel("probe-status") { $0.hasPrefix("split[home]@primary history=5 ") && $0.hasSuffix("back=Completed") }
         awaitLabel("probe-native") { $0 == "rev=4 home-stack [home] + [] @primary" }
+        XCTAssertTrue(app.buttons["probe-select-game-a"].waitForExistence(timeout: 5))
+    }
+
+    // Replacing the split with a new id over SwiftUI's stray compact column builds a new NavigationSplitView. It must
+    // start on the staged game, not Home, and one Back still reaches Home.
+    func testSplitNewSplitIdKeepsGameAfterPop() throws {
+        try requireSplit("collapsed")
+        awaitLabel("probe-status") { $0 == self.splitHome }
+        app.buttons["probe-select-game-a"].tap()
+        awaitLabel("probe-native") { $0 == "rev=2 home-stack [home] + [game-a] @secondary" }
+        app.buttons["probe-push-game-page"].tap()
+        awaitLabel("probe-native") { $0 == "rev=3 home-stack [home] + [game-a,game-a-page-1] @secondary" }
+        edgeSwipe(to: 0.9)
+        awaitLabel("probe-native") { $0 == "rev=3 home-stack [home] + [game-a] @secondary" }
+        app.buttons["probe-regroup-split"].tap()
+        awaitLabel("probe-status", matching: status(5, "split[home]+game-a-stack[game-a]@secondary"))
+        awaitLabel("probe-native") { $0 == "rev=4 home-stack [home] + [game-a] @secondary" }
+        XCTAssertTrue(app.staticTexts["page-game-a"].exists)
+        // The new view mounted the game in place, so it carries no zoom and the edge swipe goes Back.
+        edgeSwipe(to: 0.9)
+        awaitLabel("probe-status", matching: status(6, "split[home]@primary"))
         XCTAssertTrue(app.buttons["probe-select-game-a"].waitForExistence(timeout: 5))
     }
 }

@@ -70,11 +70,15 @@ internal sealed class RouterRequestResolver(
             effectiveRequest = policyResult.Request;
             if (!policyResult.Restarted)
             {
-                RouterNavigationRequest finalizedRequest = effectiveRequest with
+                if (resolvedRoute.Metadata is { Count: > 0 } routeMetadata)
                 {
-                    Metadata = MergeMetadata(resolvedRoute.Metadata, effectiveRequest.Metadata)
-                };
-                return new ResolvedNavigationRequest(finalizedRequest, route, resolvedRoute.Definition);
+                    effectiveRequest = effectiveRequest with
+                    {
+                        Metadata = MergeMetadata(routeMetadata, effectiveRequest.Metadata)
+                    };
+                }
+
+                return new ResolvedNavigationRequest(effectiveRequest, route, resolvedRoute.Definition);
             }
         }
     }
@@ -94,13 +98,13 @@ internal sealed class RouterRequestResolver(
 
             string transformerName = transformer.GetType().Name;
             string? transformerType = transformer.GetType().FullName;
-            var timer = Stopwatch.StartNew();
-            _diagnostics.Write(
+            var startedAt = Stopwatch.GetTimestamp();
+            _diagnostics.WriteLazy(
                 NavigationDiagnosticEventKind.RequestTransformStarted,
                 operationId,
-                transformerName,
-                RouterNavigationDiagnostics.Data(
-                    (NavigationDiagnosticDataKeys.RequestTransformerType, transformerType)));
+                (transformerName, transformerType),
+                static state => (state.transformerName, RouterNavigationDiagnostics.Data(
+                    (NavigationDiagnosticDataKeys.RequestTransformerType, state.transformerType))));
 
             try
             {
@@ -118,13 +122,12 @@ internal sealed class RouterRequestResolver(
                 RequestTargetKey candidateTarget = RequestTargetKey.From(candidateRequest);
                 effectiveRequest = candidateRequest;
 
-                _diagnostics.Write(
+                _diagnostics.WriteLazy(
                     NavigationDiagnosticEventKind.RequestTransformCompleted,
                     operationId,
-                    transformerName,
-                    RouterNavigationDiagnostics.Duration(
-                        timer,
-                        (NavigationDiagnosticDataKeys.RequestTransformerType, transformerType)));
+                    (transformerName, transformerType, startedAt),
+                    static state => (state.transformerName, RouterNavigationDiagnostics.Duration(
+                        state.startedAt, (NavigationDiagnosticDataKeys.RequestTransformerType, state.transformerType))));
 
                 if (candidateTarget == previousTarget)
                     continue;
@@ -149,7 +152,7 @@ internal sealed class RouterRequestResolver(
                     operationId,
                     transformerName,
                     ex,
-                    timer,
+                    startedAt,
                     (NavigationDiagnosticDataKeys.RequestTransformerType, transformerType));
                 throw;
             }
@@ -174,12 +177,13 @@ internal sealed class RouterRequestResolver(
 
             string policyName = policy.GetType().Name;
             string? policyType = policy.GetType().FullName;
-            var timer = Stopwatch.StartNew();
-            _diagnostics.Write(
+            var startedAt = Stopwatch.GetTimestamp();
+            _diagnostics.WriteLazy(
                 NavigationDiagnosticEventKind.RequestPolicyStarted,
                 operationId,
-                policyName,
-                RouterNavigationDiagnostics.Data((NavigationDiagnosticDataKeys.PolicyType, policyType)));
+                (policyName, policyType),
+                static state => (state.policyName, RouterNavigationDiagnostics.Data(
+                    (NavigationDiagnosticDataKeys.PolicyType, state.policyType))));
 
             try
             {
@@ -202,12 +206,12 @@ internal sealed class RouterRequestResolver(
                 RequestTargetKey candidateTarget = RequestTargetKey.From(candidateRequest);
                 effectiveRequest = candidateRequest;
 
-                _diagnostics.Write(
+                _diagnostics.WriteLazy(
                     NavigationDiagnosticEventKind.RequestPolicyCompleted,
                     operationId,
-                    policyName,
-                    RouterNavigationDiagnostics.Duration(timer,
-                        (NavigationDiagnosticDataKeys.PolicyType, policyType)));
+                    (policyName, policyType, startedAt),
+                    static state => (state.policyName, RouterNavigationDiagnostics.Duration(
+                        state.startedAt, (NavigationDiagnosticDataKeys.PolicyType, state.policyType))));
 
                 if (candidateTarget == previousTarget)
                     continue;
@@ -232,7 +236,7 @@ internal sealed class RouterRequestResolver(
                     operationId,
                     policyName,
                     ex,
-                    timer,
+                    startedAt,
                     (NavigationDiagnosticDataKeys.PolicyType, policyType));
                 throw;
             }
@@ -255,7 +259,6 @@ internal sealed class RouterRequestResolver(
     {
         redirects.Add(candidateRequest);
         int redirectCount = redirects.Count;
-        string redirectTrace = RouterNavigationDiagnostics.BuildRedirectTrace(initialRequest, redirects);
 
         if (redirectCount > maxRedirects)
         {
@@ -269,7 +272,8 @@ internal sealed class RouterRequestResolver(
                 previousRequest,
                 candidateRequest,
                 redirectCount,
-                redirectTrace,
+                initialRequest,
+                redirects,
                 message,
                 phase);
             throw new RouteRedirectLoopException(initialRequest, candidateRequest, redirects, message);
@@ -285,26 +289,29 @@ internal sealed class RouterRequestResolver(
                 previousRequest,
                 candidateRequest,
                 redirectCount,
-                redirectTrace,
+                initialRequest,
+                redirects,
                 message,
                 phase);
             throw new RouteRedirectLoopException(initialRequest, candidateRequest, redirects, message);
         }
 
         Activity.Current?.SetTag("navigation.redirect_count", redirectCount);
-        _diagnostics.Write(
+        _diagnostics.WriteLazy(
             NavigationDiagnosticEventKind.RequestRedirected,
             operationId,
-            componentName,
-            RouterNavigationDiagnostics.RequestData(
-                candidateRequest,
-                (componentTypeKey, componentType),
-                (NavigationDiagnosticDataKeys.RedirectCount, redirectCount),
+            (componentName, candidateRequest, componentTypeKey, componentType, redirectCount, previousRequest,
+                initialRequest, redirects),
+            static state => (state.componentName, RouterNavigationDiagnostics.RequestData(
+                state.candidateRequest,
+                (state.componentTypeKey, state.componentType),
+                (NavigationDiagnosticDataKeys.RedirectCount, state.redirectCount),
                 (NavigationDiagnosticDataKeys.RedirectFrom,
-                    RouterNavigationDiagnostics.DescribeRedirectTarget(previousRequest)),
+                    RouterNavigationDiagnostics.DescribeRedirectTarget(state.previousRequest)),
                 (NavigationDiagnosticDataKeys.RedirectTo,
-                    RouterNavigationDiagnostics.DescribeRedirectTarget(candidateRequest)),
-                (NavigationDiagnosticDataKeys.RedirectTrace, redirectTrace)),
+                    RouterNavigationDiagnostics.DescribeRedirectTarget(state.candidateRequest)),
+                (NavigationDiagnosticDataKeys.RedirectTrace,
+                    RouterNavigationDiagnostics.BuildRedirectTrace(state.initialRequest, state.redirects)))),
             phase);
     }
 
@@ -319,15 +326,19 @@ internal sealed class RouterRequestResolver(
         if (request.Uri is null)
             throw new InvalidOperationException("RouterNavigationRequest must contain either a Uri or an AppRoute.");
 
-        var timer = Stopwatch.StartNew();
-        _diagnostics.Write(
+        var startedAt = Stopwatch.GetTimestamp();
+        _diagnostics.WriteLazy(
             NavigationDiagnosticEventKind.RouteMatchingStarted,
             operationId,
-            request.Uri.ToString(),
-            RouterNavigationDiagnostics.RequestData(
-                request,
-                (NavigationDiagnosticDataKeys.Uri, request.Uri.ToString()),
-                (NavigationDiagnosticDataKeys.RequestSource, request.Source.ToString())));
+            (request, request.Uri),
+            static state =>
+            {
+                string uri = state.Uri.ToString();
+                return (uri, RouterNavigationDiagnostics.RequestData(
+                    state.request,
+                    (NavigationDiagnosticDataKeys.Uri, uri),
+                    (NavigationDiagnosticDataKeys.RequestSource, state.request.Source.ToString())));
+            });
 
         try
         {
@@ -335,16 +346,17 @@ internal sealed class RouterRequestResolver(
             if (!match.IsSuccess || match.Route is null)
             {
                 RouteDiagnostic? diagnostic = match.Diagnostics.Count > 0 ? match.Diagnostics[0] : null;
-                _diagnostics.Write(
+                _diagnostics.WriteLazy(
                     NavigationDiagnosticEventKind.RouteNotMatched,
                     operationId,
-                    request.Uri.ToString(),
-                    RouterNavigationDiagnostics.RouteFailureData(timer, request, diagnostic));
+                    (request, request.Uri, startedAt, diagnostic),
+                    static state => (state.Uri.ToString(),
+                        RouterNavigationDiagnostics.RouteFailureData(state.startedAt, state.request, state.diagnostic)));
 
                 if (diagnostic?.Code != "route.not_matched" || fallbackRouteFactory is null)
                     throw new RouteNotMatchedException(request.Uri, match.Diagnostics);
 
-                var fallbackTimer = Stopwatch.StartNew();
+                var fallbackStartedAt = Stopwatch.GetTimestamp();
                 AppRoute? fallbackRoute = fallbackRouteFactory(new NavigationFallbackContext(
                     request,
                     match.Diagnostics,
@@ -355,17 +367,21 @@ internal sealed class RouterRequestResolver(
                     throw new RouteNotMatchedException(request.Uri, match.Diagnostics);
 
                 Activity.Current?.SetTag("navigation.route_type", fallbackRoute.GetType().FullName);
-                _diagnostics.Write(
+                _diagnostics.WriteLazy(
                     NavigationDiagnosticEventKind.RouteFallbackSelected,
                     operationId,
-                    fallbackRoute.GetType().Name,
-                    RouterNavigationDiagnostics.Duration(
-                        fallbackTimer,
-                        request,
-                        (NavigationDiagnosticDataKeys.Uri, request.Uri.ToString()),
-                        (NavigationDiagnosticDataKeys.RouteDiagnosticCode, diagnostic.Code),
-                        (NavigationDiagnosticDataKeys.RouteDiagnosticMessage, diagnostic.Message),
-                        (NavigationDiagnosticDataKeys.RouteType, fallbackRoute.GetType().FullName)));
+                    (request, request.Uri, fallbackRoute, fallbackStartedAt, diagnostic),
+                    static state =>
+                    {
+                        Type routeType = state.fallbackRoute.GetType();
+                        return (routeType.Name, RouterNavigationDiagnostics.Duration(
+                            state.fallbackStartedAt,
+                            state.request,
+                            (NavigationDiagnosticDataKeys.Uri, state.Uri.ToString()),
+                            (NavigationDiagnosticDataKeys.RouteDiagnosticCode, state.diagnostic.Code),
+                            (NavigationDiagnosticDataKeys.RouteDiagnosticMessage, state.diagnostic.Message),
+                            (NavigationDiagnosticDataKeys.RouteType, routeType.FullName)));
+                    });
 
                 return new ResolvedRoute(fallbackRoute, null);
             }
@@ -373,16 +389,20 @@ internal sealed class RouterRequestResolver(
             Activity.Current?.SetTag("navigation.route_type", match.Route.GetType().FullName);
             string? routeTemplate = match.Definition?.Template.Value;
             Activity.Current?.SetTag("navigation.route_template", routeTemplate);
-            _diagnostics.Write(
+            _diagnostics.WriteLazy(
                 NavigationDiagnosticEventKind.RouteMatched,
                 operationId,
-                match.Route.GetType().Name,
-                RouterNavigationDiagnostics.Duration(
-                    timer,
-                    request,
-                    (NavigationDiagnosticDataKeys.Uri, request.Uri.ToString()),
-                    (NavigationDiagnosticDataKeys.RouteType, match.Route.GetType().FullName),
-                    (NavigationDiagnosticDataKeys.RouteTemplate, routeTemplate)));
+                (request, request.Uri, match.Route, routeTemplate, startedAt),
+                static state =>
+                {
+                    Type routeType = state.Route.GetType();
+                    return (routeType.Name, RouterNavigationDiagnostics.Duration(
+                        state.startedAt,
+                        state.request,
+                        (NavigationDiagnosticDataKeys.Uri, state.Uri.ToString()),
+                        (NavigationDiagnosticDataKeys.RouteType, routeType.FullName),
+                        (NavigationDiagnosticDataKeys.RouteTemplate, state.routeTemplate)));
+                });
             return new ResolvedRoute(match.Route, match.Definition, match.Metadata);
         }
         catch (Exception ex) when (ex is not RouteNotMatchedException)
@@ -392,24 +412,17 @@ internal sealed class RouterRequestResolver(
                 operationId,
                 request.Uri.ToString(),
                 ex,
-                timer,
+                startedAt,
                 (NavigationDiagnosticDataKeys.Uri, request.Uri.ToString()));
             throw;
         }
     }
 
     private static Dictionary<string, object?> MergeMetadata(
-        IReadOnlyDictionary<string, object?>? lowerPriority,
-        IReadOnlyDictionary<string, object?>? higherPriority)
+        IReadOnlyDictionary<string, object?> lowerPriority,
+        IReadOnlyDictionary<string, object?> higherPriority)
     {
-        var merged = new Dictionary<string, object?>(StringComparer.Ordinal);
-        if (lowerPriority is not null)
-            foreach (KeyValuePair<string, object?> pair in lowerPriority)
-                merged[pair.Key] = pair.Value;
-
-        if (higherPriority is null)
-            return merged;
-
+        var merged = new Dictionary<string, object?>(lowerPriority, StringComparer.Ordinal);
         foreach (KeyValuePair<string, object?> pair in higherPriority)
             merged[pair.Key] = pair.Value;
 

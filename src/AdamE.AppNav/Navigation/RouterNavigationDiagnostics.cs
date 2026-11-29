@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using AdamE.AppNav.Diagnostics;
+using AdamE.AppNav.Plans;
 using AdamE.AppNav.Requests;
 using AdamE.AppNav.Routing;
 
@@ -23,6 +24,34 @@ internal sealed class RouterNavigationDiagnostics(
         NavigationDiagnosticPhase? phase = null)
     {
         _diagnostics.Write(kind, operationId, message, data, phase: phase);
+    }
+
+    public void WriteLazy<TState>(
+        NavigationDiagnosticEventKind kind,
+        string operationId,
+        TState state,
+        Func<TState, (string Message, IReadOnlyDictionary<string, object?>? Data)?> createPayload,
+        NavigationDiagnosticPhase? phase = null)
+    {
+        _diagnostics.WriteLazy(kind, operationId, state, createPayload, phase: phase);
+    }
+
+    public void WritePresentationStarted(string operationId, NavigationPlanKind planKind)
+    {
+        WriteLazy(NavigationDiagnosticEventKind.PresentationStarted, operationId, planKind, static kind =>
+        {
+            string name = kind.ToString();
+            return (name, Data((NavigationDiagnosticDataKeys.PlanKind, name)));
+        });
+    }
+
+    public void WritePresentationCompleted(string operationId, NavigationPlanKind planKind, long startedAt)
+    {
+        WriteLazy(NavigationDiagnosticEventKind.PresentationCompleted, operationId, (planKind, startedAt), static state =>
+        {
+            string name = state.planKind.ToString();
+            return (name, Duration(state.startedAt, (NavigationDiagnosticDataKeys.PlanKind, name)));
+        });
     }
 
     public RouterNavigationActivityScope StartActivity(
@@ -71,38 +100,40 @@ internal sealed class RouterNavigationDiagnostics(
         string operationId,
         string message,
         Exception exception,
-        Stopwatch timer,
-        params (string Key, object? Value)[] data)
+        long startedAt,
+        (string Key, object? Value)? data = null)
     {
         RouterNavigationActivityScope.TrySetCurrentTag(
             "navigation.failure.type",
             exception.GetType().FullName);
-        _diagnostics.Write(kind, operationId, message, FailureData(exception, timer, data));
+        _diagnostics.WriteLazy(kind, operationId, (message, exception, startedAt, data),
+            static state => (state.message, FailureData(state.exception, state.startedAt, state.data)),
+            exception: exception);
     }
 
     public static IReadOnlyDictionary<string, object?> Duration(
-        Stopwatch timer,
+        long startedAt,
         params (string Key, object? Value)[] data)
     {
-        timer.Stop();
+        double durationMs = Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds;
         Dictionary<string, object?> result = Data(data);
-        result[NavigationDiagnosticDataKeys.DurationMs] = timer.Elapsed.TotalMilliseconds;
+        result[NavigationDiagnosticDataKeys.DurationMs] = durationMs;
         return result;
     }
 
     public static IReadOnlyDictionary<string, object?> Duration(
-        Stopwatch timer,
+        long startedAt,
         RouterNavigationRequest request,
         params (string Key, object? Value)[] data)
     {
-        timer.Stop();
+        double durationMs = Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds;
         Dictionary<string, object?> result = RequestData(request, data);
-        result[NavigationDiagnosticDataKeys.DurationMs] = timer.Elapsed.TotalMilliseconds;
+        result[NavigationDiagnosticDataKeys.DurationMs] = durationMs;
         return result;
     }
 
     public static IReadOnlyDictionary<string, object?> RouteFailureData(
-        Stopwatch timer,
+        long startedAt,
         RouterNavigationRequest request,
         RouteDiagnostic? diagnostic)
     {
@@ -112,7 +143,7 @@ internal sealed class RouterNavigationDiagnostics(
         };
 
         if (diagnostic is null)
-            return Duration(timer, request, data.ToArray());
+            return Duration(startedAt, request, data.ToArray());
 
         data.Add((NavigationDiagnosticDataKeys.RouteDiagnosticCode, diagnostic.Code));
         data.Add((NavigationDiagnosticDataKeys.RouteDiagnosticMessage, diagnostic.Message));
@@ -131,7 +162,7 @@ internal sealed class RouterNavigationDiagnostics(
             data.Add((normalizedKey, value));
         }
 
-        return Duration(timer, request, data.ToArray());
+        return Duration(startedAt, request, data.ToArray());
     }
 
     public void WriteRedirectLoopDetected(
@@ -141,22 +172,24 @@ internal sealed class RouterNavigationDiagnostics(
         RouterNavigationRequest redirectFrom,
         RouterNavigationRequest redirectTo,
         int redirectCount,
-        string redirectTrace,
+        RouterNavigationRequest initialRequest,
+        IReadOnlyList<RouterNavigationRequest> redirects,
         string message,
         NavigationDiagnosticPhase phase)
     {
         RouterNavigationActivityScope.TrySetCurrentTag("navigation.redirect_count", redirectCount);
-        _diagnostics.Write(
+        WriteLazy(
             NavigationDiagnosticEventKind.RequestRedirectLoopDetected,
             operationId,
-            message,
-            Data(
-                (componentTypeKey, componentType),
-                (NavigationDiagnosticDataKeys.RedirectCount, redirectCount),
-                (NavigationDiagnosticDataKeys.RedirectFrom, DescribeRedirectTarget(redirectFrom)),
-                (NavigationDiagnosticDataKeys.RedirectTo, DescribeRedirectTarget(redirectTo)),
-                (NavigationDiagnosticDataKeys.RedirectTrace, redirectTrace)),
-            phase: phase);
+            (message, componentTypeKey, componentType, redirectCount, redirectFrom, redirectTo, initialRequest,
+                redirects),
+            static state => (state.message, Data(
+                (state.componentTypeKey, state.componentType),
+                (NavigationDiagnosticDataKeys.RedirectCount, state.redirectCount),
+                (NavigationDiagnosticDataKeys.RedirectFrom, DescribeRedirectTarget(state.redirectFrom)),
+                (NavigationDiagnosticDataKeys.RedirectTo, DescribeRedirectTarget(state.redirectTo)),
+                (NavigationDiagnosticDataKeys.RedirectTrace, BuildRedirectTrace(state.initialRequest, state.redirects)))),
+            phase);
     }
 
     public static string BuildRedirectTrace(
@@ -208,12 +241,14 @@ internal sealed class RouterNavigationDiagnostics(
 
     private static Dictionary<string, object?> FailureData(
         Exception exception,
-        Stopwatch timer,
-        params (string Key, object? Value)[] data)
+        long startedAt,
+        (string Key, object? Value)? data)
     {
-        timer.Stop();
-        Dictionary<string, object?> result = Data(data);
-        result[NavigationDiagnosticDataKeys.DurationMs] = timer.Elapsed.TotalMilliseconds;
+        var result = new Dictionary<string, object?>(StringComparer.Ordinal);
+        if (data is { } field)
+            result[field.Key] = field.Value;
+
+        result[NavigationDiagnosticDataKeys.DurationMs] = Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds;
         result[NavigationDiagnosticDataKeys.ExceptionType] = exception.GetType().FullName;
         result[NavigationDiagnosticDataKeys.ExceptionMessage] = exception.Message;
 
