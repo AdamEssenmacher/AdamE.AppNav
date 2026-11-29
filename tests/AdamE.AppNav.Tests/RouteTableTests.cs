@@ -221,11 +221,13 @@ public sealed class RouteTableTests
         Assert.Equal("/stores/northwind/catalog/widgets", table.Format(new CatalogCategoryRoute("northwind", "widgets")));
     }
 
-    [Fact]
-    public void ConstrainedOptionalPathParamsCanBeOmittedOrPresent()
+    [Theory]
+    [InlineData("/products/{productId:int?}")]
+    [InlineData("/products/{productId?:int}")]
+    public void ConstrainedOptionalPathParamsCanBeOmittedOrPresent(string template)
     {
         var table = RouteTable.Create(routes => routes.Map(
-            "/products/{productId:int?}",
+            template,
             match => new OptionalProductRoute(match.PathOptional<int>("productId")),
             format => format.PathParam("productId", route => route.ProductId)));
 
@@ -423,6 +425,7 @@ public sealed class RouteTableTests
             match => new DocsRoute(match.Path("path")),
             format => format.PathParam("path", route => route.Path)));
 
+        Assert.Equal(new DocsRoute(""), table.Match(new Uri("/docs", UriKind.Relative)).Route);
         var result = table.Match(new Uri("/docs/guides/install", UriKind.Relative));
 
         Assert.Equal(new DocsRoute("guides/install"), result.Route);
@@ -1788,6 +1791,20 @@ public sealed class RouteTableTests
             template,
             _ => new NewProductRoute(),
             format => format.PathParam("id", _ => "value").PathParam("path", _ => "value").PathParam("category", _ => "value"))));
+    }
+
+    [Theory]
+    [InlineData("{*path:int}")]
+    [InlineData("{*path?}")]
+    [InlineData("{path??}")]
+    [InlineData("{path?:int?}")]
+    [InlineData("{pa?th}")]
+    public void RegistrationRejectsMalformedPathParameters(string segment)
+    {
+        var exception = Assert.Throws<ArgumentException>(() => RouteTable.Create(routes => routes.Map(
+            $"/docs/{segment}", _ => new DocsIndexRoute())));
+
+        Assert.Contains(segment, exception.Message);
     }
 
     private sealed record CatalogCategoryRoute(string StoreId, string? Category) : AppRoute;
