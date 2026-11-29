@@ -208,6 +208,37 @@ public sealed class MauiRoutePageFactoryTests
     }
 
     [Fact]
+    public Task AttachedRoutePageFromServicesIsRejectedWithoutReleasingIt() =>
+        MainThread.InvokeOnMainThreadAsync(async () =>
+        {
+            var bindingContext = new object();
+            var shared = new ScopedRoutePage { BindingContext = bindingContext };
+            var externalHost = new NavigationPage(shared);
+            var tracker = new LifecycleTracker();
+            var services = new ServiceCollection();
+            services.AddSingleton(shared);
+            services.AddSingleton(tracker);
+            services.AddScoped<ScopedMarker>();
+            services.AddScoped<IMauiRoutePageLifecycleHook, RecordingLifecycleHook>();
+            using var provider = services.BuildServiceProvider();
+            var options = new MauiRoutePresentationOptions { UseScopedPages = true };
+            options.Pages.MapPageFromServices<TestPageRoute, ScopedRoutePage>();
+            RouteEntryLeaseRegistry leases = TestEntryLeases.Create();
+            var factory = TestEntryLeases.Factory(provider, options, leases);
+
+            Assert.Same(externalHost, shared.Parent);
+            var exception = await Assert.ThrowsAsync<AppNavigationConfigurationException>(() =>
+                factory.CreatePageAsync(Entry("attached")).AsTask());
+            await TestEntryLeases.RetireAndReleaseAsync(leases, "attached");
+            await factory.ReleaseOutstandingPagesAsync();
+
+            Assert.Contains("already attached", exception.Message);
+            Assert.Same(externalHost, shared.Parent);
+            Assert.Same(bindingContext, shared.BindingContext);
+            Assert.Empty(tracker.Events);
+        });
+
+    [Fact]
     public async Task ReleasingOutstandingPagesDetachesEveryArtifactAtShutdown()
     {
         using var provider = new ServiceCollection().BuildServiceProvider();

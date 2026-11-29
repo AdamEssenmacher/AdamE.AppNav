@@ -134,17 +134,23 @@ internal sealed class MauiRoutePageFactory : IMauiRoutePageFactory
         try
         {
             IServiceProvider services = ServicesFor(lease, out pageScope);
-            if (_options.Pages.TryCreatePage(services, entry, out page))
+            if (_options.Pages.TryCreatePage(services, entry, out Page resolvedPage))
             {
-                if (GetPageHandle(page) is not null)
+                if (GetPageHandle(resolvedPage) is not null)
                 {
-                    // Never release the live page this resolution returned again.
-                    page = null;
                     throw new AppNavigationConfigurationException(
                         $"The page factory for route type '{entry.Route.GetType().FullName}' returned a page that is " +
                         "already presented. Route pages must be new instances; register them as transient.");
                 }
 
+                if (resolvedPage.Parent is not null)
+                {
+                    throw new AppNavigationConfigurationException(
+                        $"The page factory for route type '{entry.Route.GetType().FullName}' returned a page that is " +
+                        "already attached to a visual tree. Route pages must be new instances; register them as transient.");
+                }
+
+                page = resolvedPage;
                 var hooks = services.GetServices<IMauiRoutePageLifecycleHook>().ToArray();
                 if (generation != _treeGeneration)
                     throw new MauiNativeTreeInvalidatedException();
