@@ -138,6 +138,62 @@ public sealed class RouterNavigatorPresentationTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SettlementCannotStartOrJoinRouterDisposal(bool shutdownStarted)
+    {
+        var presenter = new SettlingPresenter();
+        var navigator = new RouterNavigator(TestRoutes.CreateTable(), TestNavigationPlanner.EchoStack(), presenter);
+        var otherNavigator = new RouterNavigator(
+            TestRoutes.CreateTable(), TestNavigationPlanner.EchoStack(), new SettlingPresenter());
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checkDisposal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checkedDisposal = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checkAfterSettlement = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? disposeFromCapturedContext = null;
+        var timeout = TimeSpan.FromSeconds(5);
+
+        presenter.Settle = async (_, _) =>
+        {
+            disposeFromCapturedContext = Task.Run(async () =>
+            {
+                await checkAfterSettlement.Task.WaitAsync(timeout);
+                await navigator.DisposeAsync();
+            });
+            entered.SetResult();
+            await checkDisposal.Task.WaitAsync(timeout);
+            await otherNavigator.DisposeAsync().AsTask().WaitAsync(timeout);
+            checkedDisposal.SetResult(Record.Exception(() => { _ = navigator.DisposeAsync(); }));
+        };
+
+        try
+        {
+            await navigator.NavigateAsync(new TestRoutes.StoreRoute("first")).AsTask().WaitAsync(timeout);
+            await entered.Task.WaitAsync(timeout);
+            Task? shutdown = shutdownStarted ? navigator.DisposeAsync().AsTask() : null;
+            checkDisposal.SetResult();
+
+            var exception = Assert.IsType<InvalidOperationException>(await checkedDisposal.Task.WaitAsync(timeout));
+            Assert.Contains("DisposeAsync", exception.Message, StringComparison.Ordinal);
+            if (!shutdownStarted)
+            {
+                presenter.Settle = null;
+                Assert.True((await navigator.NavigateAsync(new TestRoutes.StoreRoute("later"))
+                    .AsTask().WaitAsync(timeout)).Presented);
+            }
+
+            await (shutdown ?? navigator.DisposeAsync().AsTask()).WaitAsync(timeout);
+        }
+        finally
+        {
+            checkDisposal.TrySetResult();
+            checkAfterSettlement.TrySetResult();
+            if (disposeFromCapturedContext is { } disposal)
+                await disposal.WaitAsync(timeout);
+        }
+    }
+
     private sealed class SettlingPresenter : INavigationPresenter, INavigationPresentationSettlement
     {
         public List<string> AppliedOperations { get; } = [];
@@ -265,8 +321,12 @@ public sealed class RouterNavigatorPresentationTests
         Assert.Equal(rewrittenState, navigator.History.Current.State);
     }
 
-    [Fact]
-    public async Task ReconciliationPresenterFailureDoesNotCommitStateOrHistory()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ReconciliationPresenterFailureDoesNotCommitStateOrHistory(
+        bool presenterRequested, bool throwsCancellationWithoutShutdown)
     {
         var initialState = TestNavigationState.State(
             "main",
@@ -275,13 +335,13 @@ public sealed class RouterNavigatorPresentationTests
                 TestNavigationState.Stack(
                     "stack",
                     TestNavigationState.Entry("home", new TestRoutes.StoreRoute("northwind")))));
-        var presenter = new RecordingNavigationPresenter
-        {
-            ThrowOnApply = new InvalidOperationException("Presentation failed.")
-        };
+        Exception failure = throwsCancellationWithoutShutdown
+            ? new OperationCanceledException("Presenter canceled without navigator shutdown.")
+            : new InvalidOperationException("Presentation failed.");
+        var presenter = new RecordingNavigationPresenter { ThrowOnApply = failure };
         var diagnostics = new NavigationDiagnostics();
-        var events = new List<NavigationDiagnosticEventKind>();
-        diagnostics.EventWritten += (_, diagnosticEvent) => events.Add(diagnosticEvent.Kind);
+        var events = new List<NavigationDiagnosticEvent>();
+        diagnostics.EventWritten += (_, diagnosticEvent) => events.Add(diagnosticEvent);
         var navigator = new RouterNavigator(
             TestRoutes.CreateTable(),
             TestNavigationPlanner.EchoStack(),
@@ -299,19 +359,35 @@ public sealed class RouterNavigatorPresentationTests
                     "stack",
                     TestNavigationState.Entry("catalog", new TestRoutes.CatalogRoute("northwind")))));
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => navigator.ReconcileAsync(new NavigationReconciliation(
+        var reconciliation = new NavigationReconciliation(
             navigator.CurrentState,
             reconciledState,
             NavigationReconciliationSource.HostBack,
             new TestRoutes.CatalogRoute("northwind"),
-            "test reconciliation")).AsTask());
+            "test reconciliation");
+        Task operation;
+        if (presenterRequested)
+        {
+            presenter.RequestReconciliation(reconciliation);
+            operation = navigator.WhenReconciliationIdleAsync();
+        }
+        else
+        {
+            operation = navigator.ReconcileAsync(reconciliation).AsTask();
+        }
+
+        Exception? thrown = await Record.ExceptionAsync(() => operation.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Same(failure, thrown);
 
         Assert.Equal(1, presenter.ApplyCount);
         Assert.Equal(initialState, navigator.CurrentState);
         Assert.Empty(navigator.History.Entries);
-        Assert.Contains(NavigationDiagnosticEventKind.PresentationFailed, events);
-        Assert.Contains(NavigationDiagnosticEventKind.ReconciliationFailed, events);
-        Assert.DoesNotContain(NavigationDiagnosticEventKind.PresentationCompleted, events);
-        Assert.DoesNotContain(NavigationDiagnosticEventKind.ReconciliationCompleted, events);
+        NavigationDiagnosticEvent presentationFailure =
+            Assert.Single(events, e => e.Kind == NavigationDiagnosticEventKind.PresentationFailed);
+        NavigationDiagnosticEvent reconciliationFailure =
+            Assert.Single(events, e => e.Kind == NavigationDiagnosticEventKind.ReconciliationFailed);
+        Assert.Equal(presentationFailure.OperationId, reconciliationFailure.OperationId);
+        Assert.DoesNotContain(events, e => e.Kind == NavigationDiagnosticEventKind.PresentationCompleted);
+        Assert.DoesNotContain(events, e => e.Kind == NavigationDiagnosticEventKind.ReconciliationCompleted);
     }
 }

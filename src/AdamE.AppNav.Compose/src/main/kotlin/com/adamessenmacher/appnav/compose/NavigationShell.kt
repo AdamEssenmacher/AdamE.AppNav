@@ -36,7 +36,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -51,8 +50,8 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation3.runtime.NavEntry
+import androidx.navigation3.runtime.NavEntryDecorator
 import androidx.navigation3.runtime.rememberDecoratedNavEntries
-import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.scene.SceneInfo
 import androidx.navigation3.scene.SinglePaneSceneStrategy
 import androidx.navigation3.scene.rememberNavigationEventState
@@ -231,7 +230,13 @@ public fun AppNavNavigationShell(
     // An exiting scene can still render an entry removed by a local Back or staged target.
     // Keep one movable provider per retained occurrence, including ones eligible for rollback.
     val retainedEntryContent = stagedEntryState.retainedKeys.associateWith { stateKey ->
-        key(stateKey) { remember(branchEntryStates) { BranchEntryContent(branchEntryStates, stateKey) } }
+        key(stateKey) {
+            remember(branchEntryStates) {
+                movableContentOf<@Composable () -> Unit> { body ->
+                    branchEntryStates.SaveableStateProvider(stateKey, body)
+                }
+            }
+        }
     }
     SideEffect {
         entryHistory.apply(stagedEntryState, branchEntryStates::removeState)
@@ -532,7 +537,7 @@ private data class StackRender(
     val entries: List<MountedEntry>,
     val primaryCount: Int = entries.size,
     val compactColumn: NavigationSplitColumn? = null,
-    val branchEntryContent: Map<String, BranchEntryContent>? = null,
+    val branchEntryContent: Map<String, EntryContent>? = null,
 ) {
     val isSplit: Boolean get() = compactColumn != null
     val primary: List<MountedEntry> get() = entries.take(primaryCount)
@@ -569,16 +574,12 @@ private data class StackRender(
 
 private class LayoutLatch(var twoPanes: Boolean)
 
+private typealias EntryContent = @Composable (@Composable () -> Unit) -> Unit
+
 private class SceneRenderHistory {
     var shownRevision: Long? = null
     var settledStack: StackRender? = null
     var isStillSettled: () -> Boolean = { false }
-}
-
-private class BranchEntryContent(holder: SaveableStateHolder, stateKey: Long) {
-    val show = movableContentOf<@Composable () -> Unit> { content ->
-        holder.SaveableStateProvider(stateKey, content)
-    }
 }
 
 @Composable
@@ -594,20 +595,54 @@ private fun MountedStack(
     rootsHaveNoUp: Boolean = false,
     onSettled: (StackRender) -> Unit,
 ) {
-    var lastReset by rememberSaveable { mutableLongStateOf(0) }
+    val branchEntryContent = stack.branchEntryContent
+    val entryStates = if (branchEntryContent == null) rememberSaveableStateHolder() else null
     val history = remember { SceneRenderHistory() }
+    var lastReset by remember { mutableLongStateOf(0) }
     val newRevision = history.shownRevision?.let { it != stack.revision } == true
     val resetScene = newRevision && presentation.resetsOrigins &&
         (history.settledStack?.copy(revision = stack.revision) != stack || !history.isStillSettled())
     val epoch = if (resetScene) stack.revision else lastReset
+
+    val retainedContents = remember { mutableMapOf<String, EntryContent>() }
+    val entryContents = if (entryStates != null) remember(stack.entries) {
+        stack.entries.associate { entry ->
+            val entryId = entry.entryId
+            val content = retainedContents[entryId] ?: movableContentOf<@Composable () -> Unit> { body ->
+                entryStates.SaveableStateProvider(entryId, body)
+            }
+            entryId to content
+        }
+    } else checkNotNull(branchEntryContent)
+    val currentEntryIds by rememberUpdatedState(entryContents.keys)
+    val removeEntryState = if (entryStates != null) remember(entryStates) {
+        NavEntryDecorator<MountedEntry>(onPop = { key ->
+            // An outgoing scene can report a pop after a replacement scene has reclaimed the entry.
+            if (key is String && key !in currentEntryIds) {
+                retainedContents.remove(key)
+                entryStates.removeState(key)
+            }
+        }) { it.Content() }
+    } else null
     SideEffect {
+        if (entryStates != null) {
+            // A popped entry can still be composing its provider while its exit animation runs.
+            // Keep the same movable content available until Nav3 reports that the entry has left.
+            retainedContents.putAll(entryContents)
+            if (resetScene) {
+                // Replacing the entire scene also retires entries that Nav3 never sees as popped.
+                for (entryId in retainedContents.keys - entryContents.keys) {
+                    retainedContents.remove(entryId)
+                    entryStates.removeState(entryId)
+                }
+            }
+        }
         history.shownRevision = stack.revision
         lastReset = epoch
     }
-    // Rebuild a changed maintenance scene without using obsolete animation metadata.
     key(epoch) {
         StackScene(stack, presentation, animations, origins, allowBackPreview, onBack, unavailableContent,
-            twoPanes, rootsHaveNoUp) { seen, isStillSettled ->
+            twoPanes, rootsHaveNoUp, entryContents, removeEntryState) { seen, isStillSettled ->
             history.settledStack = seen
             history.isStillSettled = isStillSettled
             onSettled(seen)
@@ -626,9 +661,10 @@ private fun StackScene(
     unavailableContent: @Composable (MountedEntry) -> Unit,
     twoPanes: Boolean,
     rootsHaveNoUp: Boolean,
+    entryContents: Map<String, EntryContent>,
+    removeEntryState: NavEntryDecorator<MountedEntry>?,
     onSettled: (StackRender, () -> Boolean) -> Unit,
 ) {
-    val branchEntryContent = stack.branchEntryContent
     val currentStack by rememberUpdatedState(stack)
     val currentTwoPanes by rememberUpdatedState(twoPanes)
     val currentRootsHaveNoUp by rememberUpdatedState(rootsHaveNoUp)
@@ -640,10 +676,9 @@ private fun StackScene(
         val composed = remember { mutableStateMapOf<MountedEntry, Int>() }
         var backCancellations by remember { mutableLongStateOf(0L) }
         val navigationState = remember { mutableStateOf<NavigationEventState<SceneInfo<MountedEntry>>?>(null) }
-        val undecorated = remember(stack.entries, stack.primaryCount, stack.compactColumn, branchEntryContent, presentation, animations) {
+        val undecorated = remember(stack.entries, stack.primaryCount, stack.compactColumn, entryContents, presentation, animations) {
             stack.entries.mapIndexed { index, entry ->
                 val column = stack.columnOf(index)
-                val savedContent = branchEntryContent?.getValue(entry.entryId)
                 val metadata = animations.metadataFor(entry, presentation) + (AppNavMountedEntry to entry) +
                     listOfNotNull(column?.let { AppNavSplitColumn to it })
                 NavEntry(entry, contentKey = entry.entryId, metadata = layoutGuarded(metadata)) {
@@ -674,11 +709,11 @@ private fun StackScene(
                         // The stack this entry was built in, so an entry animating out keeps its value.
                         isNavigationRoot = currentRootsHaveNoUp && stack.isNavigationRoot(index, currentTwoPanes),
                     )
-                    CompositionLocalProvider(LocalNavigationEntryScope provides scope) {
-                        val content: @Composable () -> Unit = {
+                    // Keep settlement effects in the scene. Only move the mounted UI and its registry.
+                    entryContents.getValue(entry.entryId).invoke {
+                        CompositionLocalProvider(LocalNavigationEntryScope provides scope) {
                             if (entry.mount == 0L) currentUnavailable(entry) else OahuMount(entry.mount)
                         }
-                        if (savedContent == null) content() else savedContent.show(content)
                     }
                     // The visible top settles the stack; in two panes that is the detail pane's entry.
                     if (entry == expected.visible(currentTwoPanes).lastOrNull()) {
@@ -699,10 +734,10 @@ private fun StackScene(
                 }
             }
         }
-        val decorators = if (branchEntryContent == null) {
-            listOf(rememberSaveableStateHolderNavEntryDecorator<MountedEntry>())
-        } else emptyList()
-        val entries = rememberDecoratedNavEntries(undecorated, decorators)
+        val entries = rememberDecoratedNavEntries(
+            entries = undecorated,
+            entryDecorators = listOfNotNull(removeEntryState),
+        )
         val compactColumn = stack.compactColumn
         val strategies = remember(compactColumn, twoPanes) {
             listOfNotNull(

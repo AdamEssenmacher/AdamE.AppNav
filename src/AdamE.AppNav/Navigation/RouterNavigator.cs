@@ -288,6 +288,14 @@ internal sealed class RouterNavigator : IRouterNavigator
                 "Await disposal after the operation has completed.");
         }
 
+        if (ShutdownCallbackScope.IsActiveFor(this) ||
+            (_entryLeases is not null && ShutdownCallbackScope.IsActiveFor(_entryLeases)))
+        {
+            throw new InvalidOperationException(
+                "DisposeAsync cannot be called from a presentation settlement or lease callback on the same RouterNavigator. " +
+                "Await disposal after the callback has completed.");
+        }
+
         Task shutdown = StartShutdown();
         return shutdown.IsCompletedSuccessfully ? ValueTask.CompletedTask : new ValueTask(shutdown);
     }
@@ -663,13 +671,16 @@ internal sealed class RouterNavigator : IRouterNavigator
             }
             catch (Exception ex)
             {
-                _diagnostics.WriteFailure(
-                    NavigationDiagnosticEventKind.PresentationFailed,
-                    operationId,
-                    plan.Kind.ToString(),
-                    ex,
-                    presentationStartedAt,
-                    (NavigationDiagnosticDataKeys.PlanKind, plan.Kind.ToString()));
+                if (!IsReconciliationShutdownCancellation(ex, cancellationToken))
+                {
+                    _diagnostics.WriteFailure(
+                        NavigationDiagnosticEventKind.PresentationFailed,
+                        operationId,
+                        plan.Kind.ToString(),
+                        ex,
+                        presentationStartedAt,
+                        (NavigationDiagnosticDataKeys.PlanKind, plan.Kind.ToString()));
+                }
                 _entryLeases?.Abandon(CurrentState);
                 throw;
             }
@@ -694,7 +705,7 @@ internal sealed class RouterNavigator : IRouterNavigator
             activity.SetStatus(ActivityStatusCode.Ok);
             return new NavigationResult(finalRoute, plan, CurrentState, false);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!IsReconciliationShutdownCancellation(ex, cancellationToken))
         {
             activity.SetStatus(ActivityStatusCode.Error);
             _diagnostics.WriteFailure(NavigationDiagnosticEventKind.ReconciliationFailed, operationId,
@@ -702,6 +713,11 @@ internal sealed class RouterNavigator : IRouterNavigator
             throw;
         }
     }
+
+    private bool IsReconciliationShutdownCancellation(Exception exception, CancellationToken operationToken) =>
+        exception is OperationCanceledException &&
+        operationToken.IsCancellationRequested &&
+        _shutdownCancellation.IsCancellationRequested;
 
     private void RecordPresentationSettlement(NavigationState state, NavigationPlanKind kind, string operationId)
     {
@@ -718,6 +734,7 @@ internal sealed class RouterNavigator : IRouterNavigator
         var startedAt = Stopwatch.GetTimestamp();
         try
         {
+            using var callback = new ShutdownCallbackScope(this);
             await settlement.OnPresentationSettledAsync(state, operationId).ConfigureAwait(false);
         }
         catch (Exception exception)
@@ -743,32 +760,12 @@ internal sealed class RouterNavigator : IRouterNavigator
                 RouterOperationGate.Reservation reservation = _operationLock.ReserveReconciliation();
                 _reconciliationQueue = _reconciliationQueue
                     .ContinueWith(
-                        static async (_, state) =>
+                        static (_, state) =>
                         {
                             (RouterNavigator navigator, NavigationReconciliation nextReconciliation,
                                 RouterOperationGate.Reservation nextReservation) =
                                 ((RouterNavigator, NavigationReconciliation, RouterOperationGate.Reservation))state!;
-                            var lockTaken = false;
-                            RouterOperationContext? operationContext = null;
-                            try
-                            {
-                                await nextReservation.EnterAsync(
-                                    navigator._shutdownCancellation.Token).ConfigureAwait(false);
-                                lockTaken = true;
-                                navigator._shutdownCancellation.Token.ThrowIfCancellationRequested();
-                                operationContext = navigator.EnterOperationContext();
-                                await navigator.ReconcileAdmittedAsync(
-                                    nextReconciliation,
-                                    navigator._shutdownCancellation.Token).ConfigureAwait(false);
-                            }
-                            finally
-                            {
-                                navigator.ExitOperation(
-                                    operationContext,
-                                    lockTaken,
-                                    linkedCancellation: null,
-                                    operationAdmitted: true);
-                            }
+                            return navigator.RunQueuedReconciliationAsync(nextReconciliation, nextReservation);
                         },
                         (this, reconciliation, reservation),
                         CancellationToken.None,
@@ -784,28 +781,46 @@ internal sealed class RouterNavigator : IRouterNavigator
             throw;
         }
 
-        _ = ObserveQueuedReconciliationAsync(task);
+        _ = task.ContinueWith(
+            static failed => _ = failed.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 
-    private async Task ObserveQueuedReconciliationAsync(Task task)
+    private async Task RunQueuedReconciliationAsync(
+        NavigationReconciliation reconciliation,
+        RouterOperationGate.Reservation reservation)
     {
+        CancellationToken shutdownToken = _shutdownCancellation.Token;
+        var lockTaken = false;
+        RouterOperationContext? operationContext = null;
         try
         {
-            await task.ConfigureAwait(false);
+            try
+            {
+                await reservation.EnterAsync(shutdownToken).ConfigureAwait(false);
+                lockTaken = true;
+                shutdownToken.ThrowIfCancellationRequested();
+                operationContext = EnterOperationContext();
+                await ReconcileAdmittedAsync(reconciliation, shutdownToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                ExitOperation(operationContext, lockTaken, linkedCancellation: null, operationAdmitted: true);
+            }
         }
-        catch (StaleNavigationReconciliationException)
+        catch (Exception ex) when (operationContext is null &&
+            !IsReconciliationShutdownCancellation(ex, shutdownToken))
         {
-            // The rejection was already reported as ReconciliationRejected; it is not a failure.
-        }
-        catch (Exception ex)
-        {
-            var operationId = Guid.NewGuid().ToString("N");
+            // Once the operation context is entered, the reconciliation reports its own outcome.
             _diagnostics.WriteFailure(
                 NavigationDiagnosticEventKind.ReconciliationFailed,
-                operationId,
+                Guid.NewGuid().ToString("N"),
                 "Queued presenter reconciliation failed.",
                 ex,
                 Stopwatch.GetTimestamp());
+            throw;
         }
     }
 

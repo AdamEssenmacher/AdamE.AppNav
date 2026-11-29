@@ -903,11 +903,25 @@ internal static class RouteModelFactory
                 isMaybeNull = true;
         }
 
-        // Reflection reads nullability from the declaration of a generic constructor parameter.
-        // Defer to the binder when a type substitution is involved.
-        return isMaybeNull ||
-            parameter.OriginalDefinition.Type is ITypeParameterSymbol ||
-            parameter.NullableAnnotation == NullableAnnotation.Annotated;
+        if (isMaybeNull)
+            return true;
+
+        // Reflection reads T from the generic declaration, even for a closed route type.
+        var declaration = parameter.OriginalDefinition;
+        if (declaration.Type is ITypeParameterSymbol typeParameter)
+        {
+            if (declaration.NullableAnnotation != NullableAnnotation.NotAnnotated)
+                return declaration.NullableAnnotation == NullableAnnotation.Annotated;
+
+            if (typeParameter.HasReferenceTypeConstraint)
+                return typeParameter.ReferenceTypeConstraintNullableAnnotation != NullableAnnotation.NotAnnotated;
+
+            // Reflection treats a bare T with a base or interface constraint as non-nullable,
+            // including when the constraint itself is nullable.
+            return !typeParameter.HasNotNullConstraint && typeParameter.ConstraintTypes.IsEmpty;
+        }
+
+        return parameter.NullableAnnotation == NullableAnnotation.Annotated;
     }
 
     private static IReadOnlyList<ConstructorArgument> BindConstructorParameters(
@@ -1683,7 +1697,7 @@ internal static class RouteValueSourceEmitter
         return kind switch
         {
             QueryCollectionKind.List => "new global::System.Collections.Generic.List<" +
-                                        SymbolFacts.FormatterTypeName(elementType) + ">(" + select + ")",
+                                        SymbolFacts.TypeNameWithNullability(elementType) + ">(" + select + ")",
             _ => "global::System.Linq.Enumerable.ToArray(" + select + ")"
         };
     }
@@ -1740,80 +1754,6 @@ internal static class RouteValueSourceEmitter
         None,
         Array,
         List
-    }
-}
-
-internal static class ConstantEmitter
-{
-    public static string Emit(ITypeSymbol type, object? value)
-    {
-        if (value is null)
-            return type.IsValueType ? "default(" + SymbolFacts.TypeName(type) + ")" : "null";
-
-        ITypeSymbol valueType = type is INamedTypeSymbol named &&
-                                named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
-            ? named.TypeArguments[0]
-            : type;
-
-        if (valueType.TypeKind == TypeKind.Enum)
-        {
-            string enumTypeName = SymbolFacts.TypeName(valueType);
-            var enumType = (INamedTypeSymbol)valueType;
-            if (enumType.EnumUnderlyingType?.SpecialType is SpecialType.System_UInt64)
-            {
-                return "(" + enumTypeName + ")" +
-                       Convert.ToUInt64(value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture) +
-                       "UL";
-            }
-
-            string literal = Convert.ToInt64(value, CultureInfo.InvariantCulture)
-                .ToString(CultureInfo.InvariantCulture);
-
-            if (enumType.EnumUnderlyingType?.SpecialType is SpecialType.System_Byte or
-                SpecialType.System_UInt16 or
-                SpecialType.System_UInt32)
-            {
-                return "(" + enumTypeName + ")" + literal;
-            }
-
-            return "(" + enumTypeName + ")(" + literal + ")";
-        }
-
-        switch (value)
-        {
-            case string text:
-                return SymbolDisplay.FormatLiteral(text, quote: true);
-            case char ch:
-                return SymbolDisplay.FormatLiteral(ch, quote: true);
-            case bool boolean:
-                return boolean ? "true" : "false";
-            case float single:
-                if (float.IsNaN(single))
-                    return "global::System.Single.NaN";
-                if (float.IsPositiveInfinity(single))
-                    return "global::System.Single.PositiveInfinity";
-                if (float.IsNegativeInfinity(single))
-                    return "global::System.Single.NegativeInfinity";
-
-                return single.ToString("R", CultureInfo.InvariantCulture) + "f";
-            case double dbl:
-                if (double.IsNaN(dbl))
-                    return "global::System.Double.NaN";
-                if (double.IsPositiveInfinity(dbl))
-                    return "global::System.Double.PositiveInfinity";
-                if (double.IsNegativeInfinity(dbl))
-                    return "global::System.Double.NegativeInfinity";
-
-                return dbl.ToString("R", CultureInfo.InvariantCulture) + "d";
-            case decimal dec:
-                return dec.ToString(CultureInfo.InvariantCulture) + "m";
-            case long integer:
-                return integer.ToString(CultureInfo.InvariantCulture) + "L";
-            case ulong integer:
-                return integer.ToString(CultureInfo.InvariantCulture) + "UL";
-            default:
-                return Convert.ToString(value, CultureInfo.InvariantCulture) ?? "default(" + SymbolFacts.TypeName(type) + ")";
-        }
     }
 }
 
@@ -1978,7 +1918,27 @@ internal static class AppNavSourceEmitter
             }
         }
 
-        string arguments = string.Join(", ", route.ConstructorArguments.Select(EmitConstructorArgument));
+        // Give each expression the selected parameter type before overload resolution.
+        var argumentNames = new string[route.ConstructorArguments.Count];
+        for (var i = 0; i < route.ConstructorArguments.Count; i++)
+        {
+            ConstructorArgument argument = route.ConstructorArguments[i];
+            ITypeSymbol type = argument.Parameter.Type;
+            // The generated file enables nullable annotations, but oblivious parameters can accept null.
+            if (type.IsReferenceType && argument.Parameter.NullableAnnotation == NullableAnnotation.None)
+                type = type.WithNullableAnnotation(NullableAnnotation.Annotated);
+
+            // A dynamic argument would defer constructor overload resolution to runtime.
+            string parameterType = type.TypeKind == TypeKind.Dynamic
+                ? (type.NullableAnnotation == NullableAnnotation.Annotated ? "object?" : "object")
+                : SymbolFacts.TypeNameWithNullability(type);
+            string name = "appNavArgument" + i;
+            builder.AppendLine("                    " + parameterType + " " + name + " = " +
+                               EmitConstructorArgument(argument, i) + ";");
+            argumentNames[i] = name;
+        }
+
+        string arguments = string.Join(", ", argumentNames);
         builder.AppendLine("                    return new " + routeTypeName + "(" + arguments + ");");
         builder.AppendLine("                },");
         builder.AppendLine("                static format =>");
@@ -1988,7 +1948,7 @@ internal static class AppNavSourceEmitter
         {
             IPropertySymbol property = route.PathProperties[parameter.Name];
             builder.AppendLine("                    format.PathParam<" +
-                               SymbolFacts.FormatterTypeName(property.Type) + ">(" +
+                               SymbolFacts.TypeNameWithNullability(property.Type) + ">(" +
                                SymbolDisplay.FormatLiteral(parameter.Name, quote: true) +
                                ", static route => route." + SymbolFacts.Identifier(property.Name) + ");");
         }
@@ -1996,7 +1956,7 @@ internal static class AppNavSourceEmitter
         foreach (QueryBinding queryBinding in route.QueryBindings)
         {
             builder.AppendLine("                    format.QueryParam<" +
-                               SymbolFacts.FormatterTypeName(queryBinding.Property.Type) + ">(" +
+                               SymbolFacts.TypeNameWithNullability(queryBinding.Property.Type) + ">(" +
                                SymbolDisplay.FormatLiteral(queryBinding.QueryName, quote: true) +
                                ", static route => route." + SymbolFacts.Identifier(queryBinding.Property.Name) +
                                ", omitWhenNull: " + BoolLiteral(queryBinding.OmitWhenNull) + ");");
