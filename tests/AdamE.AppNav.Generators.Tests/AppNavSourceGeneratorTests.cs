@@ -944,13 +944,24 @@ public sealed class AppNavSourceGeneratorTests
     }
 
     [Theory]
+    [InlineData("int", "INT")]
+    [InlineData("int", "long")]
+    [InlineData("long", "int")]
+    [InlineData("int", "decimal")]
+    [InlineData("decimal", "int")]
+    [InlineData("long", "decimal")]
+    [InlineData("decimal", "long")]
+    [InlineData("bool", "alpha")]
+    [InlineData("alpha", "bool")]
+    [InlineData("alpha", "guid")]
+    [InlineData("guid", "alpha")]
     [InlineData("int", "guid")]
     [InlineData("guid", "int")]
     [InlineData("long", "guid")]
     [InlineData("guid", "long")]
     [InlineData("decimal", "guid")]
     [InlineData("guid", "decimal")]
-    public void NumericAndGuidRouteConstraintsReportAmbiguity(string leftConstraint, string rightConstraint)
+    public void OverlappingRouteConstraintsReportAmbiguity(string leftConstraint, string rightConstraint)
     {
         string source = CreateConstrainedRoutePairSource(leftConstraint, rightConstraint);
 
@@ -974,6 +985,15 @@ public sealed class AppNavSourceGeneratorTests
     [Theory]
     [InlineData("int", "alpha")]
     [InlineData("alpha", "int")]
+    [InlineData("long", "alpha")]
+    [InlineData("alpha", "long")]
+    [InlineData("decimal", "alpha")]
+    [InlineData("alpha", "decimal")]
+    [InlineData("int", "bool")]
+    [InlineData("bool", "int")]
+    [InlineData("long", "bool")]
+    [InlineData("bool", "long")]
+    [InlineData("INT", "BoOl")]
     [InlineData("decimal", "bool")]
     [InlineData("bool", "decimal")]
     [InlineData("guid", "bool")]
