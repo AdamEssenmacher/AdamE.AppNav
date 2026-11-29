@@ -796,6 +796,65 @@ public sealed class MauiPresentationTransactionTests
     }
 
     [Fact]
+    public Task FailedRootReplacementPopsModalBeforeRestoringPreviousRoot() =>
+        AssertReplacementRootModalCleanupAsync(failFirstPop: false);
+
+    [Fact]
+    public Task FailedRootReplacementRetriesModalPopBeforeRebuildingPreviousState() =>
+        AssertReplacementRootModalCleanupAsync(failFirstPop: true);
+
+    private static async Task AssertReplacementRootModalCleanupAsync(bool failFirstPop)
+    {
+        var nativeOperations = new FaultingNativeOperations();
+        var factory = new InstrumentedRoutePageFactory();
+        var presenter = new MauiNavigationPresenter(factory, nativeOperations: nativeOperations);
+        var window = new Window(new ContentPage());
+        await presenter.AttachWindowAsync(window);
+        NavigationState previousState = StackStateWithHost("login-stack", "login");
+        await presenter.ApplyAsync(new NavigationPlan(previousState), Context("login", NavigationState.Empty));
+        Page previousRoot = Assert.IsType<NavigationPage>(window.Page);
+
+        Page? pushHost = null;
+        nativeOperations.BeforeModalPush = host => pushHost = host;
+        var modalPops = new List<(Page Modal, Page? WindowPage, int ReleaseCount)>();
+        window.ModalPopped += (_, args) =>
+            modalPops.Add((args.Modal, window.Page, factory.ReleaseCountFor(args.Modal)));
+
+        nativeOperations.FaultAfterMutation = NativeMutation.PushModal;
+        nativeOperations.PopModalFailuresRemaining = failFirstPop ? 1 : 0;
+        try
+        {
+            InvalidOperationException failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                presenter.ApplyAsync(
+                    new NavigationPlan(ModalState("failed")),
+                    Context("failed", previousState)).AsTask());
+
+            Assert.Equal("Injected PushModal failure after mutation.", failure.Message);
+            Assert.NotNull(pushHost);
+            Assert.NotSame(previousRoot, pushHost);
+            Page modal = Assert.Single(factory.CreatedPages, page =>
+                MauiPresentationMetadata.GetRouteEntryId(page) == "failed-entry");
+            var pop = Assert.Single(modalPops, pop => ReferenceEquals(pop.Modal, modal));
+            Assert.Same(pushHost, pop.WindowPage);
+            Assert.Equal(0, pop.ReleaseCount);
+            Assert.Equal(1, factory.ReleaseCountFor(modal));
+            Assert.Equal(0, nativeOperations.PopModalFailuresRemaining);
+            Assert.Same(presenter.CurrentPage, window.Page);
+            if (failFirstPop)
+                Assert.NotSame(previousRoot, window.Page);
+            else
+                Assert.Same(previousRoot, window.Page);
+            Assert.Equal("login", MauiPresentationMetadata.GetRouteEntryId(
+                Assert.IsType<NavigationPage>(window.Page).CurrentPage));
+            Assert.Empty(window.Navigation.ModalStack);
+        }
+        finally
+        {
+            await presenter.StartShutdown();
+        }
+    }
+
+    [Fact]
     public async Task RollbackFailureRestoresModalsThroughTheAttachedRoot()
     {
         var nativeOperations = new FaultingNativeOperations();
