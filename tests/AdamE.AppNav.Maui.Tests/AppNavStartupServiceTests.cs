@@ -14,6 +14,7 @@ using AdamE.AppNav.Requests;
 using AdamE.AppNav.Routing;
 using AdamE.AppNav.State;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Maui;
 using Microsoft.Maui.ApplicationModel;
 using Microsoft.Maui.Controls;
 
@@ -23,6 +24,45 @@ namespace AdamE.AppNav.Maui.Tests;
 public sealed class AppNavStartupServiceTests
 {
     private static readonly Uri BaseUri = new("https://example.com/");
+
+    [Theory]
+    [InlineData(false, false, true)] // Fresh replacement without a handler.
+    [InlineData(true, true, true)] // Cached window with its previous handler.
+    [InlineData(true, false, false)] // Replacement with a handler that is ready.
+    public Task Start_AttachesAtTheExpectedWindowLifecycleEvent(
+        bool hasHandler,
+        bool waitingForRecreation,
+        bool defersUntilCreated)
+    {
+        return MainThread.InvokeOnMainThreadAsync(() =>
+        {
+            var navigator = new RecordingRouterNavigator();
+            using var services = new ServiceCollection()
+                .AddSingleton<IRouterNavigator>(navigator)
+                .BuildServiceProvider();
+            using var dispatcher = new MauiExternalNavigationDispatcher(services, NavigationDiagnostics.None);
+            var attachment = new RecordingWindowAttachment
+            {
+                AwaitsReplacement = true,
+                WaitsForRecreation = waitingForRecreation
+            };
+            var startup = new AppNavStartupService(
+                navigator,
+                attachment,
+                dispatcher,
+                new AppNavStartupOptions { AppLinkGracePeriod = TimeSpan.Zero },
+                services);
+            var window = new Window { Handler = hasHandler ? new StubWindowHandler() : null };
+
+            startup.Start(window, "main");
+
+            Assert.Equal(defersUntilCreated ? 0 : 1, attachment.AttachCalls);
+
+            ((IWindow)window).Created();
+
+            Assert.Equal(1, attachment.AttachCalls);
+        });
+    }
 
     [Fact]
     public async Task StartAsync_FallbackNavigation_UsesInjectedRouterNavigator()
@@ -1100,9 +1140,11 @@ public sealed class AppNavStartupServiceTests
     {
         public bool AwaitsReplacement { get; set; }
 
+        public bool WaitsForRecreation { get; set; }
+
         public bool IsAwaitingReplacement(string windowId) => AwaitsReplacement;
 
-        public bool IsWaitingForWindowRecreation(Window window) => false;
+        public bool IsWaitingForWindowRecreation(Window window) => WaitsForRecreation;
 
         public int AttachCalls { get; private set; }
 
@@ -1121,6 +1163,25 @@ public sealed class AppNavStartupServiceTests
             onAttach?.Invoke();
             return ValueTask.CompletedTask;
         }
+    }
+
+    private sealed class StubWindowHandler : IElementHandler
+    {
+        public object? PlatformView => null;
+
+        public IElement? VirtualView { get; private set; }
+
+        public IMauiContext? MauiContext => null;
+
+        public void SetMauiContext(IMauiContext mauiContext) { }
+
+        public void SetVirtualView(IElement view) => VirtualView = view;
+
+        public void UpdateValue(string property) { }
+
+        public void Invoke(string command, object? args = null) { }
+
+        public void DisconnectHandler() { }
     }
 
     private sealed class GatedWindowAttachment : IMauiWindowAttachment
