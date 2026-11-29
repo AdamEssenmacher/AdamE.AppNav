@@ -86,16 +86,16 @@ public sealed class RouteTemplate
         {
             if (templateSegment.IsCatchAll)
             {
-                string value = JoinRemainingSegments(pathSegments, pathIndex);
-                ReadOnlySpan<char> path = value.AsSpan();
-                foreach (Range component in path.Split('/'))
+                for (int i = pathIndex; i < pathSegments.Count; i++)
                 {
-                    if (IsDotSegment(path[component]))
+                    string capturedSegment = pathSegments[i];
+                    // The formatted catch-all treats every slash in its value as a separator.
+                    if (capturedSegment.Contains('/') || IsDotSegment(capturedSegment))
                         return null;
                 }
 
                 values ??= new Dictionary<string, string>(_parameters.Count, StringComparer.OrdinalIgnoreCase);
-                values[templateSegment.ParameterName!] = value;
+                values[templateSegment.ParameterName!] = JoinRemainingSegments(pathSegments, pathIndex);
                 pathIndex = pathSegments.Count;
                 break;
             }
