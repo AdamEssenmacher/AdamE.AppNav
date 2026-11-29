@@ -70,9 +70,9 @@ When MAUI destroys the attached window, AppNav drops its native pages. It keeps
 the committed routes, logical modals, and live route-entry scopes. Navigation
 during the gap updates the logical state. An in-flight navigation also commits
 logically when window destruction interrupts native presentation. Caller
-cancellation, shutdown, and other presentation failures still prevent commit
-if they occur before the logical commit point. Starting the replacement window
-rebuilds fresh pages and restores logical modals after attaching the new root.
+cancellation, shutdown, and presentation failures other than cancellation still
+prevent commit before the logical commit point. Starting the replacement
+window rebuilds fresh pages and restores logical modals after attaching the new root.
 Route-owned presentation pages are transient and must be opened again.
 
 Destruction skips page-release hooks on abandoned pages. Keep resources that

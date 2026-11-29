@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Reflection;
 using AdamE.AppNav.Diagnostics;
+using AdamE.AppNav.Maui.DependencyInjection;
 using AdamE.AppNav.Navigation;
 using AdamE.AppNav.Plans;
 using AdamE.AppNav.Policies;
@@ -1164,6 +1165,38 @@ public sealed class MauiPresentationTransactionTests
         AssertNavigationAcrossWindowDestructionAsync();
 
     [UIFact]
+    public async Task LinkedPageHookCancellationDuringWindowDestructionCommitsNavigation()
+    {
+        var hook = new LinkedCancellationPageHook();
+        var services = new ServiceCollection();
+        services.AddSingleton<IMauiRoutePageLifecycleHook>(hook);
+        services.AddAppNav<ModalPlanner>(
+            RouteTable.Create(builder => builder.MapRoute<TestRoute>("/tests/{id}")),
+            pages => pages.MapPage<TestRoute>((_, route) => new ContentPage { Title = route.Id }));
+        await using var provider = services.BuildServiceProvider();
+        var presenter = provider.GetRequiredService<MauiNavigationPresenter>();
+        var navigator = provider.GetRequiredService<IRouterNavigator>();
+        var oldWindow = new Window();
+        await navigator.NavigateAsync(new TestRoute("home"));
+        await presenter.AttachWindowAsync(oldWindow);
+        ((Microsoft.Maui.IWindow)oldWindow).Created();
+
+        Task<NavigationResult> navigation = navigator.NavigateAsync(new TestRoute("editor")).AsTask();
+        await hook.Started.WaitAsync(TimeSpan.FromSeconds(5));
+        ((Microsoft.Maui.IWindow)oldWindow).Destroying();
+
+        Assert.Equal(new TestRoute("editor"), (await navigation.WaitAsync(TimeSpan.FromSeconds(5))).Route);
+        Assert.Equal(2, navigator.History.Entries.Count);
+        Assert.Equal(new TestRoute("editor"),
+            Assert.Single(navigator.CurrentState.ActiveWindow!.Modals).RouteEntry.Route);
+
+        var replacement = new Window();
+        await presenter.AttachWindowAsync(replacement);
+        var root = Assert.IsType<NavigationPage>(replacement.Page);
+        Assert.Equal("editor", Assert.Single(root.Navigation.ModalStack).Title);
+    }
+
+    [UIFact]
     public Task CallerCancellationDuringWindowDestructionPreventsCommit() =>
         AssertNavigationAcrossWindowDestructionAsync(cancelRequest: true);
 
@@ -1486,6 +1519,35 @@ public sealed class MauiPresentationTransactionTests
             };
             return ValueTask.FromResult(new NavigationPlan(StackState(entryIds)));
         }
+    }
+
+    private sealed class LinkedCancellationPageHook : IMauiRoutePageLifecycleHook
+    {
+        private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task Started => _started.Task;
+
+        public async ValueTask OnPageCreatedAsync(
+            Page page,
+            RouteEntry entry,
+            CancellationToken cancellationToken = default)
+        {
+            if (entry.Id != "editor-entry" || _started.Task.IsCompleted)
+                return;
+
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            _started.SetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, linked.Token).WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        public ValueTask OnPageUpdatedAsync(
+            Page page,
+            RouteEntry entry,
+            MauiRoutePageUpdateContext context,
+            CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+
+        public ValueTask OnPageReleasedAsync(Page page, CancellationToken cancellationToken = default) =>
+            ValueTask.CompletedTask;
     }
 
     private sealed class ModalPlanner : IAppNavigationPlanner

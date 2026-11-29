@@ -923,12 +923,12 @@ internal sealed class MauiNavigationPresenter :
         }
         catch (Exception presentationException)
         {
+            // Hooks can report cancellation with a derived token or with no token.
+            // Check whether native presentation was canceled instead of comparing exception tokens.
             bool interruptedByWindowDestruction = ReferenceEquals(_activeTransaction, transaction) &&
                 !epoch.IsOpen &&
                 (presentationException is MauiNativeTreeInvalidatedException ||
-                 presentationException is OperationCanceledException canceled &&
-                 nativeCancellation.IsCancellationRequested &&
-                 canceled.CancellationToken == nativeCancellation);
+                 presentationException is OperationCanceledException && nativeCancellation.IsCancellationRequested);
             _activeTransaction = null;
             _activePresentationOperation = null;
             try
