@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using AdamE.AppNav.Diagnostics;
 using AdamE.AppNav.Navigation;
 using AdamE.AppNav.Plans;
 using AdamE.AppNav.Policies;
@@ -56,18 +58,29 @@ public sealed class RouterNavigatorLifetimeTests
         await navigator.DisposeAsync();
     }
 
-    [Fact]
-    public async Task DisposeAsyncWaitsForAdmittedNavigationAndQueuedReconciliation()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DisposeAsyncCancelsPresenterReconciliationWithoutFailureDiagnostics(bool reconciliationIsApplying)
     {
+        var timeout = TimeSpan.FromSeconds(5);
         var presenter = new BlockingFirstPresenter();
+        var diagnostics = new NavigationDiagnostics();
+        var events = new ConcurrentQueue<NavigationDiagnosticEvent>();
+        diagnostics.EventWritten += (_, diagnosticEvent) => events.Enqueue(diagnosticEvent);
         var navigator = new RouterNavigator(
             TestRoutes.CreateTable(),
             TestNavigationPlanner.EchoStack(),
-            presenter);
-        Task<NavigationResult> navigation = navigator
-            .NavigateAsync(new TestRoutes.StoreRoute("northwind"))
-            .AsTask();
-        await presenter.FirstApplyStarted;
+            presenter,
+            new RouterNavigatorOptions { Diagnostics = diagnostics });
+
+        Task<NavigationResult>? navigation = null;
+        if (!reconciliationIsApplying)
+        {
+            navigation = navigator.NavigateAsync(new TestRoutes.StoreRoute("northwind")).AsTask();
+            await presenter.FirstApplyStarted.WaitAsync(timeout);
+        }
+
         NavigationState reconciledState = TestNavigationState.State(
             "main",
             TestNavigationState.Window(
@@ -80,18 +93,37 @@ public sealed class RouterNavigatorLifetimeTests
             reconciledState,
             NavigationReconciliationSource.HostBack,
             new TestRoutes.CatalogRoute("northwind")));
+        Task reconciliation = navigator.WhenReconciliationIdleAsync();
+        if (reconciliationIsApplying)
+            await presenter.FirstApplyStarted.WaitAsync(timeout);
 
         Task shutdown = navigator.DisposeAsync().AsTask();
-        Assert.False(shutdown.IsCompleted);
-        Assert.Equal(0, presenter.HandlerCount);
+        try
+        {
+            Assert.False(shutdown.IsCompleted);
+            Assert.Equal(0, presenter.HandlerCount);
 
-        presenter.ReleaseFirstApply();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => navigation);
-        await shutdown;
+            // With navigation still holding the gate, shutdown must withdraw the waiting reconciliation.
+            if (!reconciliationIsApplying)
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reconciliation.WaitAsync(timeout));
+        }
+        finally
+        {
+            presenter.ReleaseFirstApply();
+        }
+
+        if (reconciliationIsApplying)
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reconciliation.WaitAsync(timeout));
+        if (navigation is not null)
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => navigation.WaitAsync(timeout));
+        await shutdown.WaitAsync(timeout);
 
         Assert.Equal(1, presenter.ApplyCount);
         Assert.Same(NavigationState.Empty, navigator.CurrentState);
         Assert.Null(navigator.History.Current);
+        Assert.DoesNotContain(events, e => e.Kind == NavigationDiagnosticEventKind.ReconciliationFailed);
+        Assert.DoesNotContain(events, e => e.Kind == NavigationDiagnosticEventKind.PresentationFailed &&
+            Equals(e.Data[NavigationDiagnosticDataKeys.PlanKind], NavigationPlanKind.Reconcile.ToString()));
     }
 
     [Fact]
