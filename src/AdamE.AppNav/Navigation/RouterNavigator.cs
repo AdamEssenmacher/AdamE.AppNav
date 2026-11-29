@@ -28,7 +28,7 @@ internal sealed class RouterNavigator : IRouterNavigator
     private readonly TimeSpan _entryLeaseShutdownWarningDelay;
     // Admits waiting reconciliations ahead of queued navigation, Back and refresh operations.
     private readonly RouterOperationGate _operationLock = new();
-    private readonly Lock _lifetimeGate = new();
+    private readonly OperationShutdown _shutdown;
     private readonly Lock _reconciliationGate = new();
     private readonly TaskCompletionSource<bool> _shutdownCompletion =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -37,11 +37,6 @@ internal sealed class RouterNavigator : IRouterNavigator
     private Task _reconciliationQueue = Task.CompletedTask;
     private Task _entryLeaseDrain = Task.CompletedTask;
     private Task _settlementDrain = Task.CompletedTask;
-    private int _activeOperations;
-    private bool _shutdownStarted;
-    private bool _shutdownSignalIssued;
-    private bool _shutdownCancellationCompleted;
-    private bool _shutdownCompleted;
 
     public RouterNavigator(
         RouteTable routes,
@@ -52,6 +47,11 @@ internal sealed class RouterNavigator : IRouterNavigator
         ArgumentNullException.ThrowIfNull(routes);
         _planner = planner ?? throw new ArgumentNullException(nameof(planner));
         _presenter = presenter ?? throw new ArgumentNullException(nameof(presenter));
+        _shutdown = new OperationShutdown(
+            _shutdownCancellation,
+            CompleteShutdown,
+            "Router operation admission count became negative.",
+            PrepareShutdown);
         options ??= new RouterNavigatorOptions();
 
         if (options.MaxHistoryEntries < 0)
@@ -717,7 +717,7 @@ internal sealed class RouterNavigator : IRouterNavigator
 
     private void OnPresenterReconciliationRequested(object? sender, NavigationReconciliationRequestedEventArgs e)
     {
-        if (!TryBeginOperation())
+        if (!_shutdown.TryBeginOperation())
             return;
 
         Task task;
@@ -748,7 +748,7 @@ internal sealed class RouterNavigator : IRouterNavigator
         }
         catch
         {
-            EndOperation();
+            _shutdown.EndOperation();
             throw;
         }
 
@@ -817,7 +817,7 @@ internal sealed class RouterNavigator : IRouterNavigator
 
     private void BeginOperation()
     {
-        if (!TryBeginOperation())
+        if (!_shutdown.TryBeginOperation())
             throw new ObjectDisposedException(nameof(RouterNavigator));
     }
 
@@ -881,7 +881,7 @@ internal sealed class RouterNavigator : IRouterNavigator
                 // drain disposal waits on.
                 StartPresentationSettlement(operationContext);
                 if (operationAdmitted)
-                    EndOperation();
+                    _shutdown.EndOperation();
             }
         }
     }
@@ -905,7 +905,7 @@ internal sealed class RouterNavigator : IRouterNavigator
                 settling = Task.Run(SettleAsync);
         }
 
-        lock (_lifetimeGate)
+        lock (_shutdown.Gate)
         {
             // A faulted drain is dropped rather than chained: its failure was already reported.
             _settlementDrain = _settlementDrain.IsCompleted
@@ -917,125 +917,23 @@ internal sealed class RouterNavigator : IRouterNavigator
             settlement.Presenter, settlement.State, settlement.Kind, settlement.OperationId);
     }
 
-    private bool TryBeginOperation()
-    {
-        lock (_lifetimeGate)
-        {
-            if (_shutdownStarted)
-                return false;
-
-            _activeOperations++;
-            return true;
-        }
-    }
-
-    private void EndOperation()
-    {
-        var completeShutdown = false;
-        lock (_lifetimeGate)
-        {
-            _activeOperations--;
-            if (_activeOperations < 0)
-                throw new InvalidOperationException("Router operation admission count became negative.");
-
-            if (_shutdownStarted && _shutdownSignalIssued && _shutdownCancellationCompleted &&
-                _activeOperations == 0 && !_shutdownCompleted)
-            {
-                _shutdownCompleted = true;
-                completeShutdown = true;
-            }
-        }
-
-        if (completeShutdown)
-            CompleteShutdown();
-    }
-
     private Task StartShutdown()
     {
-        var unsubscribe = false;
-        var signalShutdown = false;
-        lock (_lifetimeGate)
-        {
-            if (!_shutdownStarted)
-            {
-                _shutdownStarted = true;
-                unsubscribe = true;
-                signalShutdown = true;
-            }
-        }
-
-        try
-        {
-            if (unsubscribe)
-                _presenter.ReconciliationRequested -= OnPresenterReconciliationRequested;
-
-            if (signalShutdown)
-            {
-                // Retire every lease first: their release may need presenter teardown that runs alongside this.
-                if (_entryLeases is not null)
-                {
-                    _entryLeaseDrain = _entryLeases.ShutdownAsync();
-                    // Timed from the start of disposal, so a presenter whose ApplyAsync never returns is reported too.
-                    _ = WarnIfEntryLeasesHoldShutdownAsync();
-                }
-
-                try
-                {
-                    _ = ObserveShutdownCancellationAsync(_shutdownCancellation.CancelAsync());
-                }
-                catch (Exception)
-                {
-                    _ = ObserveShutdownCancellationAsync(Task.CompletedTask);
-                }
-            }
-        }
-        finally
-        {
-            var completeShutdown = false;
-            lock (_lifetimeGate)
-            {
-                if (signalShutdown)
-                    _shutdownSignalIssued = true;
-
-                if (_shutdownStarted && _shutdownSignalIssued && _shutdownCancellationCompleted &&
-                    _activeOperations == 0 && !_shutdownCompleted)
-                {
-                    _shutdownCompleted = true;
-                    completeShutdown = true;
-                }
-            }
-
-            if (completeShutdown)
-                CompleteShutdown();
-        }
-
+        _shutdown.Start();
         return _shutdownCompletion.Task;
     }
 
-    private async Task ObserveShutdownCancellationAsync(Task cancellation)
+    private void PrepareShutdown()
     {
-        try
-        {
-            await cancellation.ConfigureAwait(false);
-        }
-        catch (Exception)
-        {
-            // Cancellation callback ownership remains with the callback registrant.
-        }
+        _presenter.ReconciliationRequested -= OnPresenterReconciliationRequested;
 
-        var completeShutdown = false;
-        lock (_lifetimeGate)
+        // Retire every lease first: their release may need presenter teardown that runs alongside this.
+        if (_entryLeases is not null)
         {
-            _shutdownCancellationCompleted = true;
-            if (_shutdownStarted && _shutdownSignalIssued && _activeOperations == 0 && !_shutdownCompleted)
-            {
-                _shutdownCompleted = true;
-                completeShutdown = true;
-            }
+            _entryLeaseDrain = _entryLeases.ShutdownAsync();
+            // Timed from the start of disposal, so a presenter whose ApplyAsync never returns is reported too.
+            _ = WarnIfEntryLeasesHoldShutdownAsync();
         }
-
-        if (completeShutdown)
-            CompleteShutdown();
     }
 
     private void CompleteShutdown()
@@ -1048,7 +946,7 @@ internal sealed class RouterNavigator : IRouterNavigator
         {
             Task entryLeaseDrain = _entryLeaseDrain;
             Task settlementDrain;
-            lock (_lifetimeGate)
+            lock (_shutdown.Gate)
                 settlementDrain = _settlementDrain;
 
             if (entryLeaseDrain.IsCompletedSuccessfully && settlementDrain.IsCompleted)
@@ -1111,11 +1009,7 @@ internal sealed class RouterNavigator : IRouterNavigator
         if (held.Count == 0)
             return;
 
-        int operations;
-        lock (_lifetimeGate)
-        {
-            operations = _activeOperations;
-        }
+        int operations = _shutdown.ActiveOperations;
 
         if (operations > 0)
             summary += $"; navigation operations still running: {operations}";

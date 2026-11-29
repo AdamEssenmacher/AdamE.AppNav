@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using AdamE.AppNav.Diagnostics;
+using AdamE.AppNav.Internal;
 using AdamE.AppNav.Navigation;
 using AdamE.AppNav.Plans;
 using AdamE.AppNav.Presentation;
@@ -38,7 +39,7 @@ internal sealed class MauiNavigationPresenter :
     private readonly ConditionalWeakTable<Page, ReleasedPageMarker> _releasedPages = new();
     private readonly Lock _releaseGate = new();
     private readonly SemaphoreSlim _presentationOperationLock = new(1, 1);
-    private readonly Lock _lifetimeGate = new();
+    private readonly OperationShutdown _shutdown;
     private readonly CancellationTokenSource _shutdownCancellation = new();
     private readonly TaskCompletionSource<bool> _shutdownCompletion =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -55,11 +56,6 @@ internal sealed class MauiNavigationPresenter :
     private NavigationPresentationContext? _lastNavigationPresentationContext;
     private bool _suppressReconciliation;
     private MauiNativeTreeEpoch _nativeTreeEpoch = new();
-    private bool _disposed;
-    private bool _shutdownSignalIssued;
-    private bool _shutdownCancellationCompleted;
-    private bool _finalCleanupStarted;
-    private int _activeOperations;
     private MauiPresentationConsistencyException? _consistencyFailure;
     private MauiPresentationTransaction? _activeTransaction;
     private MauiPresentationOperationScope? _activePresentationOperation;
@@ -87,6 +83,10 @@ internal sealed class MauiNavigationPresenter :
         _externalNavigationDispatcher = externalNavigationDispatcher;
         _diagnostics = diagnostics ?? NavigationDiagnostics.None;
         _mainThreadDispatcher = mainThreadDispatcher ?? MauiMainThreadDispatcher.Instance;
+        _shutdown = new OperationShutdown(
+            _shutdownCancellation,
+            QueueFinalCleanup,
+            "MAUI presenter operation admission count became negative.");
     }
 
     private Dictionary<NavigationPage, string> _navigationPageStackIds =>
@@ -196,7 +196,7 @@ internal sealed class MauiNavigationPresenter :
                 _presentationOperationLock.Release();
 
             linkedCancellation?.Dispose();
-            EndOperation();
+            _shutdown.EndOperation();
         }
     }
 
@@ -228,78 +228,14 @@ internal sealed class MauiNavigationPresenter :
                 _presentationOperationLock.Release();
 
             linkedCancellation?.Dispose();
-            EndOperation();
+            _shutdown.EndOperation();
         }
     }
 
     internal Task StartShutdown()
     {
-        var signalShutdown = false;
-        lock (_lifetimeGate)
-        {
-            if (!_disposed)
-            {
-                _disposed = true;
-                signalShutdown = true;
-            }
-        }
-
-        if (signalShutdown)
-        {
-            try
-            {
-                _ = ObserveShutdownCancellationAsync(_shutdownCancellation.CancelAsync());
-            }
-            catch (Exception)
-            {
-                _ = ObserveShutdownCancellationAsync(Task.CompletedTask);
-            }
-        }
-
-        var startCleanup = false;
-        lock (_lifetimeGate)
-        {
-            if (signalShutdown)
-                _shutdownSignalIssued = true;
-
-            if (_disposed && _shutdownSignalIssued && _shutdownCancellationCompleted &&
-                _activeOperations == 0 && !_finalCleanupStarted)
-            {
-                _finalCleanupStarted = true;
-                startCleanup = true;
-            }
-        }
-
-        if (startCleanup)
-            QueueFinalCleanup();
-
+        _shutdown.Start();
         return _shutdownCompletion.Task;
-    }
-
-    private async Task ObserveShutdownCancellationAsync(Task cancellation)
-    {
-        try
-        {
-            await cancellation.ConfigureAwait(false);
-        }
-        catch (Exception)
-        {
-            // Cancellation callback ownership remains with the callback registrant.
-        }
-
-        var startCleanup = false;
-        lock (_lifetimeGate)
-        {
-            _shutdownCancellationCompleted = true;
-            if (_disposed && _shutdownSignalIssued && _activeOperations == 0 && !_finalCleanupStarted)
-            {
-                _finalCleanupStarted = true;
-                startCleanup = true;
-            }
-        }
-
-        if (startCleanup)
-            QueueFinalCleanup();
     }
 
     private void QueueFinalCleanup()
@@ -639,7 +575,7 @@ internal sealed class MauiNavigationPresenter :
                 _presentationOperationLock.Release();
 
             linkedCancellation?.Dispose();
-            EndOperation();
+            _shutdown.EndOperation();
         }
     }
 
@@ -701,7 +637,7 @@ internal sealed class MauiNavigationPresenter :
             var consistencyException = new MauiPresentationConsistencyException(
                 "The MAUI presenter could not restore window page ownership after an attachment failure.",
                 new AggregateException("Window page transfer and rollback failed.", failures));
-            lock (_lifetimeGate)
+            lock (_shutdown.Gate)
             {
                 _consistencyFailure ??= consistencyException;
                 consistencyException = _consistencyFailure;
@@ -824,7 +760,7 @@ internal sealed class MauiNavigationPresenter :
                 _presentationOperationLock.Release();
 
             linkedCancellation?.Dispose();
-            EndOperation();
+            _shutdown.EndOperation();
         }
     }
 
@@ -1092,7 +1028,7 @@ internal sealed class MauiNavigationPresenter :
                 rollbackException,
                 includeExceptionMessage: true);
 
-            if (_disposed || !_nativeTreeEpoch.IsOpen)
+            if (_shutdown.HasStarted || !_nativeTreeEpoch.IsOpen)
                 return;
 
             try
@@ -1114,7 +1050,7 @@ internal sealed class MauiNavigationPresenter :
                 var consistencyException = new MauiPresentationConsistencyException(
                     "The MAUI presenter could not restore a consistent navigation state.",
                     aggregate);
-                lock (_lifetimeGate)
+                lock (_shutdown.Gate)
                 {
                     _consistencyFailure = consistencyException;
                 }
@@ -2777,7 +2713,7 @@ internal sealed class MauiNavigationPresenter :
             _suppressedNavigationPopDrainQueued = false;
         }
 
-        if (publishHostBack && !_disposed)
+        if (publishHostBack && !_shutdown.HasStarted)
         {
             RequestReconciliation(
                 _lastState,
@@ -2793,7 +2729,7 @@ internal sealed class MauiNavigationPresenter :
     {
         try
         {
-            if (_suppressReconciliation || _disposed)
+            if (_suppressReconciliation || _shutdown.HasStarted)
                 return;
 
             KeyValuePair<IMauiBranchHost, string>[] pendingSelections =
@@ -2824,7 +2760,7 @@ internal sealed class MauiNavigationPresenter :
 
     internal void ScheduleModalDismissalReconciliation(Page page)
     {
-        if (_suppressReconciliation || _disposed)
+        if (_suppressReconciliation || _shutdown.HasStarted)
             return;
 
         MauiNativeTreeEpoch epoch = EpochFor(page);
@@ -2835,7 +2771,7 @@ internal sealed class MauiNavigationPresenter :
 
     private async Task ReconcileModalDismissalIfRemovedAsync(Page page)
     {
-        if (_suppressReconciliation || _disposed || IsModalPresented(page))
+        if (_suppressReconciliation || _shutdown.HasStarted || IsModalPresented(page))
         {
             return;
         }
@@ -2892,7 +2828,7 @@ internal sealed class MauiNavigationPresenter :
             else
                 await _mainThreadDispatcher.InvokeAsync(() => epoch.IsOpen ? cleanup() : Task.CompletedTask);
         }
-        catch (OperationCanceledException) when (_disposed)
+        catch (OperationCanceledException) when (_shutdown.HasStarted)
         {
             // Shutdown cancels cleanup that has not started mutating native state.
         }
@@ -2911,7 +2847,7 @@ internal sealed class MauiNavigationPresenter :
             if (lockTaken)
                 _presentationOperationLock.Release();
 
-            EndOperation();
+            _shutdown.EndOperation();
         }
     }
 
@@ -3628,9 +3564,9 @@ internal sealed class MauiNavigationPresenter :
 
     private void ThrowIfUnavailable()
     {
-        lock (_lifetimeGate)
+        lock (_shutdown.Gate)
         {
-            if (_disposed)
+            if (_shutdown.HasStarted)
                 throw new ObjectDisposedException(nameof(MauiNavigationPresenter));
             if (_consistencyFailure is not null)
                 throw _consistencyFailure;
@@ -3639,48 +3575,21 @@ internal sealed class MauiNavigationPresenter :
 
     private void BeginOperation()
     {
-        lock (_lifetimeGate)
+        lock (_shutdown.Gate)
         {
-            if (_disposed)
-                throw new ObjectDisposedException(nameof(MauiNavigationPresenter));
-            if (_consistencyFailure is not null)
+            if (!_shutdown.HasStarted && _consistencyFailure is not null)
                 throw _consistencyFailure;
-
-            _activeOperations++;
+            if (!_shutdown.TryBeginOperation())
+                throw new ObjectDisposedException(nameof(MauiNavigationPresenter));
         }
     }
 
     private bool TryBeginOperation()
     {
-        lock (_lifetimeGate)
+        lock (_shutdown.Gate)
         {
-            if (_disposed || _consistencyFailure is not null)
-                return false;
-
-            _activeOperations++;
-            return true;
+            return _consistencyFailure is null && _shutdown.TryBeginOperation();
         }
-    }
-
-    private void EndOperation()
-    {
-        var startCleanup = false;
-        lock (_lifetimeGate)
-        {
-            _activeOperations--;
-            if (_activeOperations < 0)
-                throw new InvalidOperationException("MAUI presenter operation admission count became negative.");
-
-            if (_disposed && _shutdownSignalIssued && _shutdownCancellationCompleted &&
-                _activeOperations == 0 && !_finalCleanupStarted)
-            {
-                _finalCleanupStarted = true;
-                startCleanup = true;
-            }
-        }
-
-        if (startCleanup)
-            QueueFinalCleanup();
     }
 
     private CancellationToken CreateOperationCancellation(
