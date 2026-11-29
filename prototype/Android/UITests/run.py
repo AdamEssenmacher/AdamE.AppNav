@@ -94,7 +94,7 @@ class Probe:
 
     def predictive_back(self, fraction, *, cancel=False):
         if cancel:
-            with self.hold_predictive_back(fraction, release="reverse"):
+            with self.hold_predictive_back(fraction, cancel=True):
                 time.sleep(0.50)
             return
         width, height = self.gesture_display_size()
@@ -109,7 +109,7 @@ class Probe:
         return tuple(map(int, re.findall(r"(\d+)x(\d+)", display)[-1]))
 
     @contextmanager
-    def hold_predictive_back(self, fraction, *, release="complete"):
+    def hold_predictive_back(self, fraction, *, cancel=False):
         width, height = self.gesture_display_size()
         y = round(height * 0.48)
         x = round(width * fraction)
@@ -123,10 +123,8 @@ class Probe:
         try:
             yield
         finally:
-            if release == "reverse":
-                moves = [motion("MOVE", round(edge + (x - edge) * step / 6)) for step in range(5, -1, -1)]
-                self.run("shell", " && ".join([*moves, "sleep .40", motion("UP", edge)]))
-            elif release == "cancel":
+            # Inject cancellation directly so the result does not depend on edge-release velocity.
+            if cancel:
                 self.run("shell", motion("CANCEL", x))
             else:
                 end = round(width * 0.65)
@@ -463,7 +461,7 @@ def verify_predictive_back_projection(probe):
         probe.tap(control)
         start = len(probe.logs())
 
-        with probe.hold_predictive_back(0.40 if cancel else 0.20, release="cancel" if cancel else "complete"):
+        with probe.hold_predictive_back(0.40 if cancel else 0.20, cancel=cancel):
             revision = wait_for_game_preview(probe, start)
             if control == "Refresh on preview":
                 probe.wait_for_log(rf"game surface epoch=\d+ rev={revision + 1} operation=refresh", after=start)
