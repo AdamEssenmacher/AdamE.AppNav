@@ -22,6 +22,9 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
             new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
+    private sealed class RollbackAcknowledgementTimeoutException(long revision, Exception innerException)
+        : TimeoutException($"Timed out waiting for native acknowledgement of rollback revision {revision}.", innerException);
+
     private sealed class Interaction(Presentation origin, RouterNavigationRequest request, string key)
     {
         private readonly WeakReference<Presentation> source = new(origin);
@@ -71,6 +74,7 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
 
     /// <summary>Creates a presenter for a replaceable native navigation host.</summary>
     /// <param name="acknowledgementTimeout">A positive time limit for native presentation and acceptance.
+    /// A retry after a rollback acknowledgement timeout uses the same limit, including the wait for host readiness.
     /// Defaults to 10 seconds. The value truncated to whole milliseconds must be at most 4,294,967,294.</param>
     /// <param name="screenName">An optional resolver for screen names used in presentation transitions.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="acknowledgementTimeout"/> is outside the supported range.</exception>
@@ -297,7 +301,46 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
 
     private async Task RollbackAsync(Attachment current, NavigationPresentationContext context, Exception failure)
     {
+        RollbackAcknowledgementTimeoutException? firstTimeout = null;
         try
+        {
+            Presentation restored;
+            try
+            {
+                restored = await RestoreAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (RollbackAcknowledgementTimeoutException error) when (IsCurrent(current))
+            {
+                firstTimeout = error;
+                // Give the renderer one fresh revision. The retry budget includes waiting for host readiness.
+                using var deadline = new CancellationTokenSource(timeout);
+                try
+                {
+                    restored = await RestoreAsync(deadline.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException canceled) when (deadline.IsCancellationRequested)
+                {
+                    throw new TimeoutException("Timed out retrying rollback of the committed surface.", canceled);
+                }
+            }
+            RememberSettlement(context.OperationId, restored);
+        }
+        catch (Exception recovery)
+        {
+            AggregateException failedRollback;
+            lock (gate)
+            {
+                if (!ReferenceEquals(host, current)) return;
+                failedRollback = firstTimeout is null
+                    ? new AggregateException(failure, recovery)
+                    : new AggregateException(failure, firstTimeout, recovery);
+                current.Failure = failedRollback;
+                observed = null;
+            }
+            throw new InvalidOperationException("The native host could not restore its committed surface.", failedRollback);
+        }
+
+        async Task<Presentation> RestoreAsync(CancellationToken token)
         {
             var state = context.CurrentState;
             var rollback = new OahuNavigationTarget(state, Interlocked.Increment(ref nextRevision),
@@ -306,17 +349,10 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
             lock (gate) previous = observed?.Target;
             // Recovery must be able to restore the committed stack even when an app callback fails.
             rollback = rollback with { Transition = OahuPresentationTransition.Describe(previous, rollback, "rollback", "", screenName: null) };
-            await WaitUntilReadyAsync(current, CancellationToken.None).ConfigureAwait(false);
+            await WaitUntilReadyAsync(current, token).ConfigureAwait(false);
             var stage = new Presentation(current, state, rollback, IsRollback: true);
-            var restored = await PresentAsync(stage, CancellationToken.None).ConfigureAwait(false);
-            RememberSettlement(context.OperationId, restored);
+            return await PresentAsync(stage, token).ConfigureAwait(false);
         }
-        catch (Exception recovery) when (IsCurrent(current))
-        {
-            lock (gate) current.Failure = new AggregateException(failure, recovery);
-            throw new InvalidOperationException("The native host could not restore its committed surface.", current.Failure);
-        }
-        catch (Exception) when (!IsCurrent(current)) { /* Detached hosts have no visible surface. */ }
     }
 
     private bool IsCurrent(Attachment attachment)
@@ -335,11 +371,14 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
             if (host != current) throw new OperationCanceledException("Host detached.");
             pending = stage;
         }
+        var waitingForAcknowledgement = false;
         try
         {
             await current.Surface.ShowAsync(target, lifetime.Token).WaitAsync(lifetime.Token).ConfigureAwait(false);
+            waitingForAcknowledgement = true;
             var rejection = await stage.Acknowledgement.Task.WaitAsync(lifetime.Token).ConfigureAwait(false);
             lifetime.Token.ThrowIfCancellationRequested();
+            waitingForAcknowledgement = false;
             if (rejection is not null)
                 throw rejection;
             await AcceptIfCurrentAsync(stage, lifetime.Token).WaitAsync(lifetime.Token).ConfigureAwait(false);
@@ -351,6 +390,16 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
         catch (OperationCanceledException error) when (lifetime.IsCancellationRequested &&
             !cancellationToken.IsCancellationRequested && !current.Detached.IsCancellationRequested)
         {
+            if (stage.IsRollback && waitingForAcknowledgement)
+            {
+                lock (gate)
+                {
+                    // Fence off native changes based on the old projection while the retry waits for readiness.
+                    if (ReferenceEquals(host, current)) observed = null;
+                    if (ReferenceEquals(pending, stage)) pending = null;
+                }
+                throw new RollbackAcknowledgementTimeoutException(target.Revision, error);
+            }
             throw new TimeoutException($"Timed out presenting native revision {target.Revision}.", error);
         }
         finally
