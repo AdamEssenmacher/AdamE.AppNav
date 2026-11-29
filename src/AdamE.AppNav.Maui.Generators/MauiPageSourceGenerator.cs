@@ -247,7 +247,8 @@ internal static class PageModelFactory
             reportDiagnostic(Diagnostic.Create(
                 MauiPageDiagnostics.InvalidPageType,
                 location,
-                pageType.ToDisplayString()));
+                pageType.ToDisplayString(),
+                "must be non-generic and accessible from generated code"));
             return null;
         }
 
@@ -258,7 +259,8 @@ internal static class PageModelFactory
             reportDiagnostic(Diagnostic.Create(
                 MauiPageDiagnostics.InvalidPageType,
                 location,
-                pageType.ToDisplayString()));
+                pageType.ToDisplayString(),
+                "must derive from Microsoft.Maui.Controls.Page"));
             return null;
         }
 
@@ -292,6 +294,16 @@ internal static class PageModelFactory
         IParameterSymbol? routeParameter = null;
         if (!fromServices && pageModelType is null)
         {
+            if (pageType.IsAbstract)
+            {
+                reportDiagnostic(Diagnostic.Create(
+                    MauiPageDiagnostics.InvalidPageType,
+                    location,
+                    pageType.ToDisplayString(),
+                    "must be concrete when the generator constructs the page"));
+                return null;
+            }
+
             constructor = SelectPageConstructor(pageType, routeType, location, reportDiagnostic);
             if (constructor is null)
                 return null;
@@ -345,6 +357,15 @@ internal static class PageModelFactory
         {
             reportDiagnostic(Diagnostic.Create(
                 MauiPageDiagnostics.AmbiguousPageConstructor,
+                location,
+                pageType.ToDisplayString()));
+            return null;
+        }
+
+        if (SymbolFacts.HasRequiredMembers(pageType) && !SymbolFacts.SetsRequiredMembers(selected))
+        {
+            reportDiagnostic(Diagnostic.Create(
+                MauiPageDiagnostics.UnsetRequiredPageMembers,
                 location,
                 pageType.ToDisplayString()));
             return null;
@@ -429,6 +450,11 @@ internal sealed class PageModel
 
 internal static class MauiPageSourceEmitter
 {
+    internal const string GeneratedTypeName = "AppNavGenerated";
+    internal const string PageModuleTypeName = "GeneratedMauiPageModule";
+    internal const string MapPagesMethodName = "MapPages";
+    internal const string GeneratedCodeAttributeName = "System.CodeDom.Compiler.GeneratedCodeAttribute";
+
     public static string Emit(string rootNamespace, IReadOnlyList<PageModel> pages)
     {
         var builder = new StringBuilder();
@@ -437,13 +463,18 @@ internal static class MauiPageSourceEmitter
         builder.AppendLine();
         builder.Append("namespace ").Append(rootNamespace).AppendLine(";");
         builder.AppendLine();
-        builder.AppendLine("public static partial class AppNavGenerated");
+        builder.Append("public static partial class ").AppendLine(GeneratedTypeName);
         builder.AppendLine("{");
-        builder.AppendLine("    public static global::AdamE.AppNav.Maui.IMauiRoutePageModule MauiPageModule { get; } = new GeneratedMauiPageModule();");
+        builder.Append("    public static global::AdamE.AppNav.Maui.IMauiRoutePageModule MauiPageModule { get; } = new ")
+            .Append(PageModuleTypeName).AppendLine("();");
         builder.AppendLine();
-        builder.AppendLine("    private sealed class GeneratedMauiPageModule : global::AdamE.AppNav.Maui.IMauiRoutePageModule");
+        builder.Append("    [global::").Append(GeneratedCodeAttributeName).Append("(\"")
+            .Append(typeof(MauiPageSourceGenerator).FullName).AppendLine("\", \"\")]");
+        builder.Append("    private sealed class ").Append(PageModuleTypeName)
+            .AppendLine(" : global::AdamE.AppNav.Maui.IMauiRoutePageModule");
         builder.AppendLine("    {");
-        builder.AppendLine("        public void MapPages(global::AdamE.AppNav.Maui.MauiRoutePageRegistry pages)");
+        builder.Append("        public void ").Append(MapPagesMethodName)
+            .AppendLine("(global::AdamE.AppNav.Maui.MauiRoutePageRegistry pages)");
         builder.AppendLine("        {");
 
         foreach (PageModel page in pages)
@@ -479,28 +510,39 @@ internal static class MauiPageSourceEmitter
             return;
         }
 
-        string arguments = string.Join(", ", page.Constructor!.Parameters.Select(parameter =>
+        IMethodSymbol constructor = page.Constructor!;
+        // Preserve the generator's constructor selection during C# overload resolution.
+        bool bindSelectedOverload = page.PageType.InstanceConstructors.Length > 1;
+        string arguments = string.Join(", ", constructor.Parameters.Select(parameter =>
         {
-            if (SymbolEqualityComparer.Default.Equals(parameter, page.RouteParameter))
-                return "route";
-
-            if (parameter.Type.ToDisplayString() == "System.IServiceProvider")
-                return "services";
-
-            if (parameter.HasExplicitDefaultValue || parameter.IsOptional)
-                return EmitOptionalArgument(parameter);
-
-            return "global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<" +
-                   SymbolFacts.TypeName(parameter.Type) + ">(services)";
+            string expression = EmitConstructorArgument(page, parameter);
+            return bindSelectedOverload
+                ? SymbolFacts.CastConstructorArgument(parameter, expression)
+                : expression;
         }));
 
         builder.AppendLine("            pages.MapPage<" + routeTypeName + ">(static (services, route) =>");
         builder.AppendLine("                new " + pageTypeName + "(" + arguments + "));");
     }
 
+    private static string EmitConstructorArgument(PageModel page, IParameterSymbol parameter)
+    {
+        if (SymbolEqualityComparer.Default.Equals(parameter, page.RouteParameter))
+            return "route";
+
+        if (parameter.Type.ToDisplayString() == "System.IServiceProvider")
+            return "services";
+
+        if (parameter.HasExplicitDefaultValue || parameter.IsOptional)
+            return EmitOptionalArgument(parameter);
+
+        return "global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<" +
+               SymbolFacts.TypeName(parameter.Type) + ">(services)";
+    }
+
     private static string EmitOptionalArgument(IParameterSymbol parameter)
     {
-        ITypeSymbol type = parameter.Type;
+        ITypeSymbol type = SymbolFacts.GetConstructorParameterType(parameter);
         bool isDynamic = type.TypeKind == TypeKind.Dynamic;
         string lookupType = isDynamic ? "object" : SymbolFacts.TypeName(type);
         string fallback = parameter.HasExplicitDefaultValue
@@ -513,8 +555,7 @@ internal static class MauiPageSourceEmitter
 
         string argumentType = isDynamic
             ? "object?"
-            : type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat
-                .AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier));
+            : SymbolFacts.TypeNameWithNullability(type);
         string service = "service" + parameter.Ordinal.ToString(CultureInfo.InvariantCulture);
         return "services.GetService(typeof(" + lookupType + ")) is { } " + service +
                " ? (" + argumentType + ")" + service + " : (" + argumentType + ")(" + fallback + ")";

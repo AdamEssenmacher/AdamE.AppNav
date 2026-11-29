@@ -78,6 +78,23 @@ internal static class SymbolFacts
         return compilation.IsSymbolAccessibleWithin(type, compilation.Assembly);
     }
 
+    public static bool HasRequiredMembers(INamedTypeSymbol type)
+    {
+        for (INamedTypeSymbol? current = type; current is not null; current = current.BaseType)
+        {
+            if (current.GetMembers().Any(static member =>
+                member is IPropertySymbol { IsRequired: true } or IFieldSymbol { IsRequired: true }))
+                return true;
+        }
+
+        return false;
+    }
+
+    public static bool SetsRequiredMembers(IMethodSymbol constructor)
+    {
+        return GetAttribute(constructor, "System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute") is not null;
+    }
+
     public static string TypeName(ITypeSymbol type)
     {
         return type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
@@ -86,6 +103,23 @@ internal static class SymbolFacts
     public static string TypeNameWithNullability(ITypeSymbol type)
     {
         return type.ToDisplayString(FullyQualifiedNullableTypeFormat);
+    }
+
+    public static ITypeSymbol GetConstructorParameterType(IParameterSymbol parameter)
+    {
+        // Generated files enable nullable annotations. Oblivious parameters can accept null.
+        ITypeSymbol type = parameter.Type;
+        return type.IsReferenceType && parameter.NullableAnnotation == NullableAnnotation.None
+            ? type.WithNullableAnnotation(NullableAnnotation.Annotated)
+            : type;
+    }
+
+    public static string CastConstructorArgument(IParameterSymbol parameter, string expression)
+    {
+        // A dynamic argument would defer overload resolution to runtime.
+        ITypeSymbol type = GetConstructorParameterType(parameter);
+        string typeName = type.TypeKind == TypeKind.Dynamic ? "object?" : TypeNameWithNullability(type);
+        return "(" + typeName + ")(" + expression + ")";
     }
 
     public static string Identifier(string name)
