@@ -4,6 +4,9 @@ using Android.Runtime;
 using Microsoft.Maui;
 using Microsoft.Maui.Hosting;
 
+// DeviceRunners streams results to the host over TCP, including in Release builds.
+[assembly: UsesPermission(Android.Manifest.Permission.Internet)]
+
 namespace AdamE.AppNav.Maui.Tests;
 
 [Application]
