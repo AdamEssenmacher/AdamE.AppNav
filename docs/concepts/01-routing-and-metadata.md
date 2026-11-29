@@ -89,6 +89,11 @@ Templates support:
 - a terminal catch-all parameter, such as `{*path}`, that captures zero or more path segments;
 - built-in `int`, `long`, `guid`, `bool`, `decimal`, and `alpha` constraints.
 
+Parameter names must be nonempty and may contain Unicode letters, letter
+numbers, decimal digits, combining marks, underscores, and hyphens. Attributed
+routes and convention-based fluent routes require a matching public readable
+property. Explicit `Map` registrations can use hyphenated names as string keys.
+
 For an attributed route, constructor parameters bound to optional or catch-all
 path parameters must be nullable or have a default. An empty catch-all binds to
 an empty string for a string parameter. For example, `/files/{*path}` matches

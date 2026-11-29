@@ -285,10 +285,8 @@ public sealed class RouteTemplate
             if (body.StartsWith('*'))
             {
                 string catchAllName = body[1..];
-                ArgumentException.ThrowIfNullOrWhiteSpace(catchAllName);
-                if (catchAllName.Contains(':') || catchAllName.Contains('?'))
-                    throw new ArgumentException(
-                        $"Catch-all route segment '{segment}' cannot specify a constraint or an optional marker.");
+                if (RouteParameterName.GetValidationError(catchAllName, segment) is { } catchAllError)
+                    throw new ArgumentException(catchAllError);
 
                 return TemplateSegment.CatchAll(catchAllName);
             }
@@ -309,9 +307,8 @@ public sealed class RouteTemplate
                 name = name[..^1];
             }
 
-            ArgumentException.ThrowIfNullOrWhiteSpace(name);
-            if (name.Contains('?'))
-                throw new ArgumentException($"Route parameter name in segment '{segment}' cannot contain '?'.");
+            if (RouteParameterName.GetValidationError(name, segment) is { } nameError)
+                throw new ArgumentException(nameError);
 
             if (constraint is not null && !constraints.Contains(constraint))
                 throw new ArgumentException($"Route constraint '{constraint}' is not supported.");
