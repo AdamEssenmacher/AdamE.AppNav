@@ -311,7 +311,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: AdamEssenmacher/AdamE.Oahu
-          ref: 55f15909aca327f2d307d5103cb0b123e0d750d2
+          ref: ${{ env.OAHU_SOURCE_REF }}
           ssh-key: ${{ secrets.OAHU_RUNTIME_DEPLOY_KEY }}
           path: .oahu-runtime
           sparse-checkout: src/platforms/apple/OahuRuntime
