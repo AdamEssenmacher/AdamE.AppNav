@@ -177,56 +177,28 @@ internal sealed class MauiNavigationPresenter :
         where TPage : Page
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
-        BeginOperation();
-
         options ??= new MauiRoutePresentationPageOptions();
-        var lockTaken = false;
-        CancellationTokenSource? linkedCancellation = null;
-        try
-        {
-            CancellationToken operationCancellation = CreateOperationCancellation(
-                cancellationToken,
-                out linkedCancellation);
-            await _presentationOperationLock.WaitAsync(operationCancellation).ConfigureAwait(false);
-            lockTaken = true;
-            await _mainThreadDispatcher.InvokeAsync(
-                () => PushPresentationPageOnMainThreadAsync(typeof(TPage), key, options, operationCancellation));
-        }
-        finally
-        {
-            if (lockTaken)
-                _presentationOperationLock.Release();
-
-            linkedCancellation?.Dispose();
-            _shutdown.EndOperation();
-        }
+        await RunAdmittedAsync(
+            operationCancellation => _mainThreadDispatcher.InvokeAsync(
+                () => PushPresentationPageOnMainThreadAsync(typeof(TPage), key, options, operationCancellation)),
+            cancellationToken,
+            bindToNativeEpoch: true).ConfigureAwait(false);
     }
 
     public async ValueTask<bool> PopAsync(
         bool animated = true,
         CancellationToken cancellationToken = default)
     {
-        BeginOperation();
-        var lockTaken = false;
-        CancellationTokenSource? linkedCancellation = null;
-        try
-        {
-            CancellationToken operationCancellation = CreateOperationCancellation(
-                cancellationToken,
-                out linkedCancellation);
-            await _presentationOperationLock.WaitAsync(operationCancellation).ConfigureAwait(false);
-            lockTaken = true;
-            return await _mainThreadDispatcher.InvokeAsync(
-                () => PopPresentationPageOnMainThreadAsync(animated, operationCancellation));
-        }
-        finally
-        {
-            if (lockTaken)
-                _presentationOperationLock.Release();
-
-            linkedCancellation?.Dispose();
-            _shutdown.EndOperation();
-        }
+        var popped = false;
+        await RunAdmittedAsync(
+            async operationCancellation =>
+            {
+                popped = await _mainThreadDispatcher.InvokeAsync(
+                    () => PopPresentationPageOnMainThreadAsync(animated, operationCancellation)).ConfigureAwait(false);
+            },
+            cancellationToken,
+            bindToNativeEpoch: true).ConfigureAwait(false);
+        return popped;
     }
 
     internal Task StartShutdown()
@@ -548,34 +520,18 @@ internal sealed class MauiNavigationPresenter :
         }
     }
 
-    private async ValueTask RunSerializedWindowMutationAsync(
+    private ValueTask RunSerializedWindowMutationAsync(
         Func<Task> mutation,
         CancellationToken cancellationToken)
     {
-        BeginOperation();
-        var lockTaken = false;
-        CancellationTokenSource? linkedCancellation = null;
-        try
-        {
-            CancellationToken operationCancellation = CreateHostOperationCancellation(
-                cancellationToken,
-                out linkedCancellation);
-            await _presentationOperationLock.WaitAsync(operationCancellation).ConfigureAwait(false);
-            lockTaken = true;
-            await InvokeOnMainThreadPreservingExecutionContextAsync(() =>
+        return RunAdmittedAsync(
+            operationCancellation => InvokeOnMainThreadPreservingExecutionContextAsync(() =>
             {
                 operationCancellation.ThrowIfCancellationRequested();
                 return mutation();
-            });
-        }
-        finally
-        {
-            if (lockTaken)
-                _presentationOperationLock.Release();
-
-            linkedCancellation?.Dispose();
-            _shutdown.EndOperation();
-        }
+            }),
+            cancellationToken,
+            bindToNativeEpoch: false);
     }
 
     private void TransferCurrentPage(Window? sourceWindow, Window? destinationWindow)
@@ -749,19 +705,29 @@ internal sealed class MauiNavigationPresenter :
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(context);
-        BeginOperation();
+        await RunAdmittedAsync(
+            operationCancellation => InvokeOnMainThreadPreservingExecutionContextAsync(
+                () => ApplyOnMainThreadAsync(plan, context, operationCancellation)),
+            cancellationToken,
+            bindToNativeEpoch: false).ConfigureAwait(false);
+    }
 
+    private async ValueTask RunAdmittedAsync(
+        Func<CancellationToken, Task> operation,
+        CancellationToken cancellationToken,
+        bool bindToNativeEpoch)
+    {
+        BeginOperation();
         var lockTaken = false;
         CancellationTokenSource? linkedCancellation = null;
         try
         {
-            CancellationToken operationCancellation = CreateHostOperationCancellation(
-                cancellationToken,
-                out linkedCancellation);
+            CancellationToken operationCancellation = bindToNativeEpoch
+                ? CreateNativeOperationCancellation(cancellationToken, out linkedCancellation)
+                : CreateHostOperationCancellation(cancellationToken, out linkedCancellation);
             await _presentationOperationLock.WaitAsync(operationCancellation).ConfigureAwait(false);
             lockTaken = true;
-            await InvokeOnMainThreadPreservingExecutionContextAsync(
-                () => ApplyOnMainThreadAsync(plan, context, operationCancellation));
+            await operation(operationCancellation).ConfigureAwait(false);
         }
         finally
         {
@@ -3812,7 +3778,7 @@ internal sealed class MauiNavigationPresenter :
         }
     }
 
-    private CancellationToken CreateOperationCancellation(
+    private CancellationToken CreateNativeOperationCancellation(
         CancellationToken callerCancellation,
         out CancellationTokenSource? linkedCancellation)
     {
