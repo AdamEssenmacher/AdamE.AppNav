@@ -8,6 +8,25 @@ public sealed class DeferredNavigationRequestSerializerTests
 {
     private static readonly Uri BaseUri = new("https://example.com/");
 
+    [Theory]
+    [InlineData(0, "0")]
+    [InlineData(7, "7")]
+    public void CreateSnapshotAndRestore_PreservesCanonicalNumericFlags(int value, string segment)
+    {
+        var routes = RouteTable.Create(builder => builder
+            .AddEnumValueCodec<CompositeFlags>()
+            .MapRoute<FlagsRoute>("/flags/{value}"));
+        var serializer = new DeferredNavigationRequestSerializer(
+            routes, new DeferredNavigationRequestPersistenceOptions { BaseUri = BaseUri });
+        var route = new FlagsRoute((CompositeFlags)value);
+        var request = RouterNavigationRequest.FromRoute(route, NavigationRequestSource.InAppCommand);
+
+        var snapshot = serializer.CreateSnapshot([request]);
+
+        Assert.Equal($"https://example.com/flags/{segment}", Assert.Single(snapshot.Requests).RouteUri);
+        Assert.Equal(route, Assert.Single(serializer.Restore(snapshot)).Route);
+    }
+
     [Fact]
     public void CreateSnapshotAndRestore_RoundTripsCanonicalAndRestorableStateButDropsEphemeral()
     {
@@ -458,6 +477,15 @@ public sealed class DeferredNavigationRequestSerializerTests
     }
 
     private readonly record struct DraftId(Guid Value);
+
+    [Flags]
+    private enum CompositeFlags : ulong
+    {
+        First = 3,
+        Second = 5
+    }
+
+    private sealed record FlagsRoute(CompositeFlags Value) : AppRoute;
 
     private sealed record OptionalReportRoute(string? Year, string? Month) : AppRoute;
 }

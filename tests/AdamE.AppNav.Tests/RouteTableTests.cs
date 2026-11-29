@@ -6,6 +6,51 @@ namespace AdamE.AppNav.Tests;
 public sealed class RouteTableTests
 {
     [Fact]
+    public void EnumFlagsCodecMatchesAndFormatsNamedCombinations()
+    {
+        var table = RouteTable.Create(routes => routes
+            .AddEnumValueCodec<RoutePermission>()
+            .MapRoute<PermissionRoute>("/permissions/{permissions}"));
+        var route = new PermissionRoute(RoutePermission.Read | RoutePermission.Write);
+
+        Assert.Equal(route, table.Match(new Uri("/permissions/read,write", UriKind.Relative)).Route);
+        Assert.Equal("/permissions/Read%2C%20Write", table.Format(route));
+        Assert.Equal(route, table.Match(new Uri(table.Format(route), UriKind.Relative)).Route);
+    }
+
+    [Theory]
+    [InlineData("4")]
+    [InlineData("3")]
+    [InlineData("Read,unknown")]
+    [InlineData("Read,2")]
+    [InlineData("Read,")]
+    [InlineData("%20Read,Write")]
+    public void EnumFlagsCodecRejectsInvalidUriValues(string value)
+    {
+        var table = RouteTable.Create(routes => routes
+            .AddEnumValueCodec<RoutePermission>()
+            .MapRoute<PermissionRoute>("/permissions/{permissions}"));
+
+        var match = table.Match(new Uri($"/permissions/{value}", UriKind.Relative));
+
+        Assert.False(match.IsSuccess);
+        Assert.Equal("route.value.invalid", Assert.Single(match.Diagnostics).Code);
+    }
+
+    [Fact]
+    public void EnumCodecsRejectFormattingValuesOutsideTheirContracts()
+    {
+        var table = RouteTable.Create(routes => routes
+            .AddEnumValueCodec<RoutePermission>()
+            .AddEnumValueCodec<SimpleStatus>()
+            .MapRoute<PermissionRoute>("/permissions/{permissions}")
+            .MapRoute<StatusRoute>("/status/{status}"));
+
+        Assert.Throws<FormatException>(() => table.Format(new PermissionRoute((RoutePermission)4)));
+        Assert.Throws<FormatException>(() => table.Format(new StatusRoute((SimpleStatus)2)));
+    }
+
+    [Fact]
     public void AddModuleAddsRouteDefinitionsAndReturnsBuilder()
     {
         var module = new ModuleRoutes();
@@ -1725,6 +1770,22 @@ public sealed class RouteTableTests
     }
 
     private sealed record ModuleRoute(string Value) : AppRoute;
+
+    [Flags]
+    private enum RoutePermission
+    {
+        Read = 1,
+        Write = 2
+    }
+
+    private enum SimpleStatus
+    {
+        Open = 1
+    }
+
+    private sealed record PermissionRoute(RoutePermission Permissions) : AppRoute;
+
+    private sealed record StatusRoute(SimpleStatus Status) : AppRoute;
 
     private sealed class ModuleRoutes : IRouteTableModule
     {

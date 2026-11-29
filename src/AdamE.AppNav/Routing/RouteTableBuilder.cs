@@ -46,8 +46,12 @@ public sealed class RouteTableBuilder
     }
 
     /// <summary>
-    /// Registers a case-insensitive parser and named-value formatter for an enum route value type.
+    /// Registers a codec for declared enum names and representable flags combinations.
     /// </summary>
+    /// <remarks>
+    /// Names are case-insensitive. Flags may use comma-separated names or the canonical numeric
+    /// spelling when .NET formats a valid combination as a number.
+    /// </remarks>
     public RouteTableBuilder AddEnumValueCodec<TEnum>()
         where TEnum : struct, Enum
     {

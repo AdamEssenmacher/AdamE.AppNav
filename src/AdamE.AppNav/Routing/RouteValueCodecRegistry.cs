@@ -135,10 +135,8 @@ internal sealed class RouteValueCodecCollection
         _codecs.Add(
             typeof(TEnum),
             new RouteValueCodec<TEnum>(
-                static value => Enum.TryParse(value, true, out TEnum result)
-                    ? result
-                    : throw new FormatException($"'{value}' is not a valid {typeof(TEnum).Name} value."),
-                static value => value.ToString()));
+                EnumRouteValue<TEnum>.Parse,
+                EnumRouteValue<TEnum>.Format));
     }
 
     public RouteValueCodecRegistry Build()
@@ -184,6 +182,92 @@ internal sealed class RouteValueCodecCollection
     {
         codecs.Add(typeof(TValue), new RouteValueCodec<TValue>(parse, format));
     }
+}
+
+internal static class EnumRouteValue<TEnum> where TEnum : struct, Enum
+{
+    private static readonly string[] Names = Enum.GetNames<TEnum>();
+    private static readonly bool IsFlags = typeof(TEnum).IsDefined(typeof(FlagsAttribute), inherit: false);
+    private static readonly bool IsSigned = Type.GetTypeCode(Enum.GetUnderlyingType(typeof(TEnum)))
+        is TypeCode.SByte or TypeCode.Int16 or TypeCode.Int32 or TypeCode.Int64;
+    private static readonly ulong[] DeclaredFlags = IsFlags ? Array.ConvertAll(Enum.GetValues<TEnum>(), ToBits) : [];
+
+    public static TEnum Parse(string value)
+    {
+        if (TryParseName(value, out TEnum result))
+            return result;
+
+        if (IsFlags && value.Length == value.AsSpan().Trim().Length)
+        {
+            if (value.Contains(','))
+                return ParseFlagNames(value);
+
+            // Preserve valid numeric spellings already emitted into canonical URIs.
+            if (Enum.TryParse(value, out result) && result.ToString() == value && IsFlagCombination(result))
+                return result;
+        }
+
+        throw InvalidValue(value);
+    }
+
+    public static string Format(TEnum value)
+    {
+        string formatted = value.ToString();
+        if (IsFlags ? IsFlagCombination(value) : Enum.IsDefined(value))
+            return formatted;
+
+        throw InvalidValue(formatted);
+    }
+
+    private static TEnum ParseFlagNames(ReadOnlySpan<char> value)
+    {
+        ulong bits = 0;
+        foreach (Range range in value.Split(','))
+        {
+            if (!TryParseName(value[range].Trim(), out TEnum flag))
+                throw InvalidValue(value.ToString());
+
+            bits |= ToBits(flag);
+        }
+
+        return (TEnum)Enum.ToObject(typeof(TEnum), bits);
+    }
+
+    private static bool TryParseName(ReadOnlySpan<char> value, out TEnum result)
+    {
+        string? matchingName = null;
+        foreach (string name in Names)
+        {
+            if (value.SequenceEqual(name))
+                return Enum.TryParse(name, out result);
+
+            if (matchingName is null && value.Equals(name, StringComparison.OrdinalIgnoreCase))
+                matchingName = name;
+        }
+
+        return Enum.TryParse(matchingName, out result);
+    }
+
+    private static bool IsFlagCombination(TEnum value)
+    {
+        ulong bits = ToBits(value);
+        ulong combined = 0;
+        foreach (ulong flag in DeclaredFlags)
+        {
+            if ((bits & flag) == flag)
+                combined |= flag;
+        }
+
+        return combined == bits;
+    }
+
+    private static ulong ToBits(TEnum value) =>
+        IsSigned
+            ? unchecked((ulong)System.Convert.ToInt64(value, CultureInfo.InvariantCulture))
+            : System.Convert.ToUInt64(value, CultureInfo.InvariantCulture);
+
+    private static FormatException InvalidValue(string value) =>
+        new($"'{value}' is not a valid {typeof(TEnum).Name} value.");
 }
 
 internal interface IRouteValueCodec

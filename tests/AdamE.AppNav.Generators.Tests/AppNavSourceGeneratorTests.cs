@@ -181,6 +181,8 @@ public sealed class AppNavSourceGeneratorTests
     public void GeneratedRouteTableReturnsFailedMatchForInvalidEnumValues()
     {
         const string source = """
+            #nullable enable
+            using System.Collections.Generic;
             using AdamE.AppNav;
             using AdamE.AppNav.Routing;
 
@@ -188,12 +190,14 @@ public sealed class AppNavSourceGeneratorTests
 
             public enum OrderStatus
             {
-                Open,
-                Closed
+                Open = 1,
+                Closed = 2,
+                Archived = 3
             }
 
             [AppNavRoute("/orders/{status}")]
-            public sealed record OrderRoute(OrderStatus Status) : AppRoute;
+            [AppNavQuery(nameof(History), Name = "history")]
+            public sealed record OrderRoute(OrderStatus Status, IReadOnlyList<OrderStatus>? History = null) : AppRoute;
             """;
 
         GeneratorResult result = RunGenerator(source);
@@ -203,10 +207,26 @@ public sealed class AppNavSourceGeneratorTests
         Type generatedType = assembly.GetRequiredType("Commerce.Sample.AppNavGenerated");
         var table = Assert.IsType<RouteTable>(generatedType.GetMethod("CreateRouteTable", Type.EmptyTypes)!.Invoke(null, null));
 
-        RouteMatchResult match = table.Match(new Uri("/orders/not-a-status", UriKind.Relative));
+        foreach (string path in new[]
+        {
+            "/orders/not-a-status",
+            "/orders/999",
+            "/orders/-1",
+            "/orders/1",
+            "/orders/%20Open",
+            "/orders/Open%20",
+            "/orders/Open,Closed",
+            "/orders/closed?history=open&history=999"
+        })
+        {
+            RouteMatchResult match = table.Match(new Uri(path, UriKind.Relative));
+            Assert.False(match.IsSuccess);
+            Assert.Contains(match.Diagnostics, static diagnostic => diagnostic.Code == "route.value.invalid");
+        }
 
-        Assert.False(match.IsSuccess);
-        Assert.Contains(match.Diagnostics, static diagnostic => diagnostic.Code == "route.value.invalid");
+        RouteMatchResult valid = table.Match(new Uri("/orders/closed?history=open&history=archived", UriKind.Relative));
+        Assert.NotNull(valid.Route);
+        Assert.Equal("/orders/Closed?history=Open&history=Archived", table.Format(valid.Route));
     }
 
     [Fact]
