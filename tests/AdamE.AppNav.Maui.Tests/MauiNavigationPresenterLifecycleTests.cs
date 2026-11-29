@@ -2232,7 +2232,8 @@ public sealed class MauiNavigationPresenterLifecycleTests
     public async Task NativeModalDismissalBeforeAFailedPresentationIsStillReconciled()
     {
         var verifier = new TogglePresentationVerifier { FailOnce = true };
-        var fixture = new PresenterFixture(presentationVerifier: verifier);
+        var dispatcher = new ControlledMainThreadDispatcher();
+        var fixture = new PresenterFixture(presentationVerifier: verifier, mainThreadDispatcher: dispatcher);
         await fixture.Presenter.ApplyAsync(
             new NavigationPlan(ModalState(Stack("schools", Entry("schools")), new ModalNode("cart", Entry("cart")))),
             Context(new TestPageRoute("cart")));
@@ -2242,10 +2243,13 @@ public sealed class MauiNavigationPresenterLifecycleTests
             TaskCreationOptions.RunContinuationsAsynchronously);
         fixture.Presenter.ReconciliationRequested += (_, args) => reconciliation.TrySetResult(args.Reconciliation);
 
-        // Disappearing lands while the modal is still on screen, so no drain is queued, and the modal leaves the
-        // native stack afterward. The next presentation starts with the dismissal pending, then fails and rolls back.
+        // Disappearing lands while the modal is still on screen, so the deferred check queues no drain, and the modal
+        // leaves the native stack afterward. The next presentation starts with the dismissal pending, then fails and
+        // rolls back.
         fixture.Presenter.ScheduleModalDismissalReconciliation(cartPage);
-        await Task.Delay(50);
+        dispatcher.RunPendingCallbacks();
+        Assert.Same(cartPage, Assert.Single(root.Navigation.ModalStack));
+        Assert.False(reconciliation.Task.IsCompleted);
         await root.Navigation.PopModalAsync(animated: false);
         verifier.Fail = true;
         await Assert.ThrowsAsync<InvalidOperationException>(async () => await fixture.Presenter.ApplyAsync(
