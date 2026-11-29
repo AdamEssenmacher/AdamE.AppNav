@@ -15,7 +15,8 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
         public Exception? Failure { get; set; }
     }
 
-    private sealed record Presentation(Attachment Host, NavigationState State, OahuNavigationTarget Target)
+    private sealed record Presentation(Attachment Host, NavigationState State, OahuNavigationTarget Target,
+        bool IsRollback = false)
     {
         public TaskCompletionSource<InvalidOperationException?> Acknowledgement { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -241,8 +242,8 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
                 await WaitUntilReadyAsync(current, cancellationToken).ConfigureAwait(false);
                 var transition = DescribeTransition(current, plan, context, target, replay);
                 presenting = true;
-                var accepted = await PresentAsync(current, plan.TargetState, target with { Transition = transition },
-                    cancellationToken).ConfigureAwait(false);
+                var stage = new Presentation(current, plan.TargetState, target with { Transition = transition });
+                var accepted = await PresentAsync(stage, cancellationToken).ConfigureAwait(false);
                 RememberSettlement(context.OperationId, accepted);
                 return;
             }
@@ -306,7 +307,8 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
             // Recovery must be able to restore the committed stack even when an app callback fails.
             rollback = rollback with { Transition = OahuPresentationTransition.Describe(previous, rollback, "rollback", "", screenName: null) };
             await WaitUntilReadyAsync(current, CancellationToken.None).ConfigureAwait(false);
-            var restored = await PresentAsync(current, state, rollback, CancellationToken.None).ConfigureAwait(false);
+            var stage = new Presentation(current, state, rollback, IsRollback: true);
+            var restored = await PresentAsync(stage, CancellationToken.None).ConfigureAwait(false);
             RememberSettlement(context.OperationId, restored);
         }
         catch (Exception recovery) when (IsCurrent(current))
@@ -322,10 +324,10 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
         lock (gate) return ReferenceEquals(host, attachment);
     }
 
-    private async Task<Presentation> PresentAsync(Attachment current, NavigationState state, OahuNavigationTarget target,
-        CancellationToken cancellationToken)
+    private async Task<Presentation> PresentAsync(Presentation stage, CancellationToken cancellationToken)
     {
-        var stage = new Presentation(current, state, target);
+        var current = stage.Host;
+        var target = stage.Target;
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, current.Detached.Token);
         lifetime.CancelAfter(timeout);
         lock (gate)
@@ -360,15 +362,16 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
 
     /// <summary>Report that the native renderer has stopped trying to settle a staged revision.</summary>
     /// <remarks>
-    /// Only a still-pending revision on the reporting attachment can fail. This ends the acknowledgement
-    /// wait and lets the presentation restore the committed surface.
+    /// Reporting failure for a pending navigation on the reporting attachment ends its acknowledgement wait
+    /// so the presenter can restore the committed surface. A rollback can still settle on a matching reading
+    /// until its existing acknowledgement deadline.
     /// </remarks>
     public void ReportPresentationFailure(long epoch, long revision, string reason)
     {
         ThrowIfPublishing();
         lock (gate)
         {
-            if (pending is not { } stage || stage.Host.Epoch != epoch || stage.Target.Revision != revision)
+            if (pending is not { IsRollback: false } stage || stage.Host.Epoch != epoch || stage.Target.Revision != revision)
                 return;
             stage.Acknowledgement.TrySetResult(
                 new InvalidOperationException($"The native renderer abandoned revision {revision}: {reason}"));
