@@ -127,6 +127,32 @@ public sealed class NavigationDiagnostics
     }
 
     /// <summary>
+    /// Writes a navigation diagnostic event, creating its structured data only when the event may be consumed.
+    /// </summary>
+    /// <typeparam name="TState">The type of state passed to the data factory.</typeparam>
+    /// <param name="kind">The event kind that identifies what happened.</param>
+    /// <param name="operationId">The correlation identifier for the navigation operation.</param>
+    /// <param name="message">A human-readable message for logs and diagnostics.</param>
+    /// <param name="state">The state needed to create the structured data.</param>
+    /// <param name="createData">The factory that creates the structured data, or returns <see langword="null"/> for no data.</param>
+    /// <param name="severity">An explicit severity, or <see langword="null"/> to infer one from <paramref name="kind"/>.</param>
+    /// <param name="phase">An explicit phase, or <see langword="null"/> to infer one from <paramref name="kind"/>.</param>
+    public void WriteLazy<TState>(
+        NavigationDiagnosticEventKind kind,
+        string operationId,
+        string message,
+        TState state,
+        Func<TState, IReadOnlyDictionary<string, object?>?> createData,
+        LogLevel? severity = null,
+        NavigationDiagnosticPhase? phase = null)
+    {
+        ArgumentNullException.ThrowIfNull(createData);
+
+        WriteLazy(kind, operationId, (message, state, createData),
+            static payload => (payload.message, payload.createData(payload.state)), severity, phase);
+    }
+
+    /// <summary>
     /// Writes a navigation diagnostic event and optionally supplies its exception to the logger.
     /// </summary>
     /// <remarks>

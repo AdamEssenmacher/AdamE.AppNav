@@ -186,6 +186,39 @@ public sealed class DiagnosticsTests
         }
     }
 
+    [Theory]
+    [InlineData(LogLevel.Information, false)]
+    [InlineData(LogLevel.Debug, true)]
+    public void LazyLifecycleWriteBuildsDataOnlyWhenDebugLoggingIsEnabled(LogLevel minimumLevel, bool expected)
+    {
+        var logger = new CapturingLogger(minimumLevel);
+        var diagnostics = new NavigationDiagnostics(logger);
+        int payloadsBuilt = 0;
+
+        diagnostics.WriteLazy(
+            NavigationDiagnosticEventKind.PresentationHandlerAttached,
+            "operation",
+            "Modal dismissal handler was attached.",
+            "Page.Disappearing",
+            handlerName =>
+            {
+                payloadsBuilt++;
+                return new Dictionary<string, object?> { [NavigationDiagnosticDataKeys.HandlerName] = handlerName };
+            });
+
+        if (expected)
+        {
+            Assert.Equal(1, payloadsBuilt);
+            Assert.Equal(LogLevel.Debug, Assert.Single(logger.Entries).Level);
+            Assert.Equal("Page.Disappearing", Assert.Single(logger.Data)[NavigationDiagnosticDataKeys.HandlerName]);
+        }
+        else
+        {
+            Assert.Equal(0, payloadsBuilt);
+            Assert.Empty(logger.Entries);
+        }
+    }
+
     [Fact]
     public void LazyWriteDeliversToObserversWhenLoggerLevelCheckThrows()
     {
