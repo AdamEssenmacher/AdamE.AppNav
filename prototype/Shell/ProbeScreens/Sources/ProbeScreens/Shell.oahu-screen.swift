@@ -139,6 +139,8 @@ public struct ShellScreen: View {
             }
         }
         .environment(\.appNavHoldsSettlement, holdsSettlement)
+        .environment(\.appNavReplaysCancelledBackPathWrites,
+                     ProcessInfo.processInfo.arguments.contains("--probe-replay-cancelled-back-path-writes"))
         .fullScreenCover(isPresented: $showsHostCover) {
             VStack {
                 Text(model.status).accessibilityIdentifier("probe-cover-status")
