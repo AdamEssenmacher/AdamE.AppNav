@@ -1776,7 +1776,7 @@ internal sealed class MauiNavigationPresenter :
         }
 
         await UpdateReusedModalPagesAsync(
-            root.Navigation.ModalStack,
+            root,
             modals,
             commonCount,
             previousModalCount,
@@ -1869,20 +1869,28 @@ internal sealed class MauiNavigationPresenter :
     }
 
     private async Task UpdateReusedModalPagesAsync(
-        IReadOnlyList<Page> pages,
+        Page root,
         IReadOnlyList<ModalNode> modals,
         int commonCount,
         int previousModalCount,
         string operationId,
         CancellationToken cancellationToken)
     {
-        var count = Math.Min(commonCount, Math.Min(pages.Count, modals.Count));
-        for (var i = 0; i < count; i++)
+        for (var i = 0; i < commonCount; i++)
         {
+            // Native dismissals can shrink the stack while creating or updating pages.
+            IReadOnlyList<Page> pages = root.Navigation.ModalStack;
+            if (i >= pages.Count)
+                break;
+
+            Page modalPage = pages[i];
+            if (!ModalPageMatches(modalPage, modals[i]))
+                break;
+
             if (modals[i].Content is null)
             {
                 await UpdateRoutePageAsync(
-                    pages[i],
+                    modalPage,
                     modals[i].RouteEntry,
                     new MauiRoutePageUpdateContext(
                         ClassifyReuseKind(
@@ -1892,7 +1900,6 @@ internal sealed class MauiNavigationPresenter :
                 continue;
             }
 
-            Page modalPage = pages[i];
             await MaterializeNodeAsync(
                 modals[i].Content!,
                 modalPage,
