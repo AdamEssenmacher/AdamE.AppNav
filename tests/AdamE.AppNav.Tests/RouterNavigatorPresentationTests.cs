@@ -265,8 +265,12 @@ public sealed class RouterNavigatorPresentationTests
         Assert.Equal(rewrittenState, navigator.History.Current.State);
     }
 
-    [Fact]
-    public async Task ReconciliationPresenterFailureDoesNotCommitStateOrHistory()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ReconciliationPresenterFailureDoesNotCommitStateOrHistory(
+        bool presenterRequested, bool throwsCancellationWithoutShutdown)
     {
         var initialState = TestNavigationState.State(
             "main",
@@ -275,13 +279,13 @@ public sealed class RouterNavigatorPresentationTests
                 TestNavigationState.Stack(
                     "stack",
                     TestNavigationState.Entry("home", new TestRoutes.StoreRoute("northwind")))));
-        var presenter = new RecordingNavigationPresenter
-        {
-            ThrowOnApply = new InvalidOperationException("Presentation failed.")
-        };
+        Exception failure = throwsCancellationWithoutShutdown
+            ? new OperationCanceledException("Presenter canceled without navigator shutdown.")
+            : new InvalidOperationException("Presentation failed.");
+        var presenter = new RecordingNavigationPresenter { ThrowOnApply = failure };
         var diagnostics = new NavigationDiagnostics();
-        var events = new List<NavigationDiagnosticEventKind>();
-        diagnostics.EventWritten += (_, diagnosticEvent) => events.Add(diagnosticEvent.Kind);
+        var events = new List<NavigationDiagnosticEvent>();
+        diagnostics.EventWritten += (_, diagnosticEvent) => events.Add(diagnosticEvent);
         var navigator = new RouterNavigator(
             TestRoutes.CreateTable(),
             TestNavigationPlanner.EchoStack(),
@@ -299,19 +303,35 @@ public sealed class RouterNavigatorPresentationTests
                     "stack",
                     TestNavigationState.Entry("catalog", new TestRoutes.CatalogRoute("northwind")))));
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => navigator.ReconcileAsync(new NavigationReconciliation(
+        var reconciliation = new NavigationReconciliation(
             navigator.CurrentState,
             reconciledState,
             NavigationReconciliationSource.HostBack,
             new TestRoutes.CatalogRoute("northwind"),
-            "test reconciliation")).AsTask());
+            "test reconciliation");
+        Task operation;
+        if (presenterRequested)
+        {
+            presenter.RequestReconciliation(reconciliation);
+            operation = navigator.WhenReconciliationIdleAsync();
+        }
+        else
+        {
+            operation = navigator.ReconcileAsync(reconciliation).AsTask();
+        }
+
+        Exception? thrown = await Record.ExceptionAsync(() => operation.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Same(failure, thrown);
 
         Assert.Equal(1, presenter.ApplyCount);
         Assert.Equal(initialState, navigator.CurrentState);
         Assert.Empty(navigator.History.Entries);
-        Assert.Contains(NavigationDiagnosticEventKind.PresentationFailed, events);
-        Assert.Contains(NavigationDiagnosticEventKind.ReconciliationFailed, events);
-        Assert.DoesNotContain(NavigationDiagnosticEventKind.PresentationCompleted, events);
-        Assert.DoesNotContain(NavigationDiagnosticEventKind.ReconciliationCompleted, events);
+        NavigationDiagnosticEvent presentationFailure =
+            Assert.Single(events, e => e.Kind == NavigationDiagnosticEventKind.PresentationFailed);
+        NavigationDiagnosticEvent reconciliationFailure =
+            Assert.Single(events, e => e.Kind == NavigationDiagnosticEventKind.ReconciliationFailed);
+        Assert.Equal(presentationFailure.OperationId, reconciliationFailure.OperationId);
+        Assert.DoesNotContain(events, e => e.Kind == NavigationDiagnosticEventKind.PresentationCompleted);
+        Assert.DoesNotContain(events, e => e.Kind == NavigationDiagnosticEventKind.ReconciliationCompleted);
     }
 }
