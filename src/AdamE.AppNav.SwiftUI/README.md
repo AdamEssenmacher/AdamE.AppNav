@@ -2,7 +2,7 @@
 
 The managed host targets .NET 11 for iOS. The Swift package provides an iOS 17+ renderer for one window with a linear stack, a tab host or a [split](#splits), plus one sheet with its own stack. The probe builds against AppNav from this checkout and OAHU `0.1.0-preview.t20261129165929.g55f15909`.
 
-The floor follows the pinned OAHU runtime, which requires iOS 17. The sources also build for iOS 16, and the floor drops to 16 with the move to an OAHU runtime that declares `.iOS(.v16)`. The zoom and `.native(style)` transitions need iOS 18. On earlier releases they fall back to the automatic push. Splits use `NavigationSplitView(preferredCompactColumn:)` and need iOS 17 whatever the package floor: on an earlier release the host does not report `PresentsSplits`, so the presenter refuses a split before it stages anything. The simulator suite runs at iOS 18 and later. It doesn't cover iOS 16 or 17.
+The AppNav Swift package and managed iOS host declare iOS 17 as their minimum deployment target. The pinned OAHU runtime supports iOS 16. The zoom and `.native(style)` transitions need iOS 18. On earlier releases they fall back to the automatic push. Splits use `NavigationSplitView(preferredCompactColumn:)` and need iOS 17 whatever the package floor: on an earlier release the host does not report `PresentsSplits`, so the presenter refuses a split before it stages anything. The simulator suite runs at iOS 18 and later. It doesn't cover iOS 16 or 17.
 
 ## Integrate
 
