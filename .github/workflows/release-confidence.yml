@@ -142,6 +142,49 @@ jobs:
           name: contract-test-results
           path: artifacts/test-results/contracts
 
+  compose-robolectric:
+    name: Compose shell Robolectric tests
+    if: >-
+      vars.OAHU_FEED != '' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: prototype/Android/Native
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: prototype/global.json
+      - uses: actions/setup-java@v5
+        with:
+          distribution: microsoft
+          java-version: "21"
+      - name: Install Android SDK platform 37
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0"'
+      - name: Provision pinned OAHU Android AARs
+        env:
+          OAHU_FEED: ${{ vars.OAHU_FEED }}
+          NuGetPackageSourceCredentials_Oahu: ${{ secrets.OAHU_FEED_CREDENTIALS }}
+        run: |
+          version="$(sed -n 's/^oahuAndroidVersion=//p' gradle.properties)"
+          : "${version:?Set oahuAndroidVersion in gradle.properties}"
+          package_dir="$(mktemp -d)"
+          config="$package_dir/NuGet.Config"
+          printf '<configuration><packageSources><clear /></packageSources></configuration>\n' > "$config"
+          dotnet nuget add source "$OAHU_FEED" --name Oahu --configfile "$config"
+          packages="$RUNNER_TEMP/compose-nuget-packages"
+          dotnet package download "Oahu.Android@$version" --prerelease --configfile "$config" --output "$packages"
+          aar_dir="$packages/oahu.android/$version/lib/net11.0-android37.0"
+          test -s "$aar_dir/oahu-runtime-release.aar"
+          test -s "$aar_dir/oahu-compose-release.aar"
+          echo "NUGET_PACKAGES=$packages" >> "$GITHUB_ENV"
+      - name: Run Compose screens unit tests
+        run: ./gradlew --no-daemon :screens:testDebugUnitTest
+
   analyzer-pack:
     name: Supported targets, analyzers, and packages
     runs-on: xcode-27
