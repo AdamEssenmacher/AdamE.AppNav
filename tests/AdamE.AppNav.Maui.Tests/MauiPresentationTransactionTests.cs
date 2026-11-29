@@ -1111,6 +1111,74 @@ public sealed class MauiPresentationTransactionTests
     }
 
     [UIFact]
+    public Task NativePopPendingAtTransactionStartSurvivesFailedApply() =>
+        VerifyPendingNativePopSurvivesFailedApplyAsync(forceRecovery: false);
+
+    [UIFact]
+    public Task NativePopPendingAtTransactionStartSurvivesFullRecovery() =>
+        VerifyPendingNativePopSurvivesFailedApplyAsync(forceRecovery: true);
+
+    private static async Task VerifyPendingNativePopSurvivesFailedApplyAsync(bool forceRecovery)
+    {
+        var nativeOperations = new FaultingNativeOperations();
+        var factory = new CommitPopRoutePageFactory();
+        var presenter = new MauiNavigationPresenter(factory, nativeOperations: nativeOperations);
+        NavigationState initialState = StackState("home", "detail");
+        await presenter.ApplyAsync(new NavigationPlan(initialState), Context("detail", NavigationState.Empty));
+        var navigationPage = Assert.IsType<NavigationPage>(presenter.CurrentPage);
+        factory.PopTopWhenReleased(navigationPage.Navigation.NavigationStack[^1], navigationPage);
+
+        var commitPopCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishCommit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        factory.AfterCommitPop = async () =>
+        {
+            commitPopCompleted.TrySetResult();
+            await finishCommit.Task;
+        };
+        var reconciliations = new List<NavigationReconciliation>();
+        var reconciliationPublished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        presenter.ReconciliationRequested += (_, args) =>
+        {
+            reconciliations.Add(args.Reconciliation);
+            reconciliationPublished.TrySetResult();
+        };
+
+        NavigationState settingsState = StackState("home", "settings");
+        Task firstApply = presenter.ApplyAsync(
+            new NavigationPlan(settingsState), Context("settings", initialState)).AsTask();
+        await commitPopCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Page poppedPage = factory.CreatedPages[^1];
+        Assert.Equal(["home"], NativeRouteEntryIds(navigationPage));
+
+        // Queue the second apply ahead of the drain, which is scheduled when the first apply exits.
+        nativeOperations.BlockNextPushAfterMutation = true;
+        nativeOperations.FaultAfterMutation = NativeMutation.PushStack;
+        Task secondApply = presenter.ApplyAsync(
+            new NavigationPlan(StackState("home", "settings", "detail")), Context("detail", settingsState)).AsTask();
+        finishCommit.TrySetResult();
+
+        await firstApply;
+        await nativeOperations.BlockedPushAfterMutationStarted.WaitAsync(TimeSpan.FromSeconds(5));
+        if (forceRecovery)
+            nativeOperations.PopFailuresRemaining = 1;
+        nativeOperations.ReleaseBlockedPushAfterMutation();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => secondApply);
+
+        var restoredRoot = Assert.IsType<NavigationPage>(presenter.CurrentPage);
+        Assert.Equal(["home"], NativeRouteEntryIds(restoredRoot));
+        Assert.Equal(!forceRecovery, ReferenceEquals(navigationPage, restoredRoot));
+        await reconciliationPublished.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        NavigationReconciliation reconciliation = Assert.Single(reconciliations);
+        Assert.Same(settingsState, reconciliation.BaseState);
+        Assert.Equal(NavigationReconciliationSource.HostBack, reconciliation.Source);
+        var restoredStack = Assert.IsType<StackNode>(reconciliation.TargetState.ActiveWindow?.Root);
+        Assert.Equal("home", Assert.Single(restoredStack.Entries).Id);
+        Assert.Equal(1, factory.ReleaseCountFor(poppedPage));
+        await presenter.StartShutdown();
+        Assert.Equal(1, factory.ReleaseCountFor(poppedPage));
+    }
+
+    [UIFact]
     public async Task FailedApplyDiscardsSuppressedPopRecordsAfterRollback()
     {
         var nativeOperations = new FaultingNativeOperations();
@@ -1702,6 +1770,8 @@ public sealed class MauiPresentationTransactionTests
         private Page? _releaseTrigger;
         private NavigationPage? _navigationPage;
 
+        public Func<Task>? AfterCommitPop { get; set; }
+
         public IReadOnlyList<Page> CreatedPages => _inner.CreatedPages;
 
         public void PopTopWhenReleased(Page releaseTrigger, NavigationPage navigationPage)
@@ -1747,6 +1817,8 @@ public sealed class MauiPresentationTransactionTests
 
             _releaseTrigger = null;
             await _navigationPage.Navigation.PopAsync(animated: false);
+            if (AfterCommitPop is not null)
+                await AfterCommitPop();
         }
 
         public ValueTask ReleasePresentationPageAsync(Page page)
