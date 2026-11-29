@@ -3139,24 +3139,26 @@ public sealed class MauiNavigationPresenterLifecycleTests
     }
 
     [Fact]
-    public Task RejectedPresentationNavigationContainerDisposesItsScope() =>
-        AssertRejectedPresentationContainerDisposesItsScopeAsync(() => new NavigationPage());
+    public Task RejectedPresentationNavigationContainerPreservesBindingContextAndDisposesScope() =>
+        AssertRejectedPresentationContainerPreservesBindingContextAndDisposesScopeAsync(new NavigationPage());
 
     [Fact]
-    public Task RejectedPresentationShellDisposesItsScope() =>
-        AssertRejectedPresentationContainerDisposesItsScopeAsync(() => new RejectedPresentationShell());
+    public Task RejectedPresentationShellPreservesBindingContextAndDisposesScope() =>
+        AssertRejectedPresentationContainerPreservesBindingContextAndDisposesScopeAsync(new RejectedPresentationShell());
 
-    private static async Task AssertRejectedPresentationContainerDisposesItsScopeAsync<TPage>(
-        Func<TPage> createPage)
+    private static async Task AssertRejectedPresentationContainerPreservesBindingContextAndDisposesScopeAsync<TPage>(
+        TPage detachedContainer)
         where TPage : Page
     {
         var services = new ServiceCollection();
         services.AddScoped<PresentationScopeMarker>();
+        var originalBindingContext = new object();
+        detachedContainer.BindingContext = originalBindingContext;
         PresentationScopeMarker? scopeMarker = null;
         services.AddTransient<TPage>(serviceProvider =>
         {
             scopeMarker = serviceProvider.GetRequiredService<PresentationScopeMarker>();
-            return createPage();
+            return detachedContainer;
         });
         using var provider = services.BuildServiceProvider();
         var options = new MauiRoutePresentationOptions { UseScopedPages = true };
@@ -3170,13 +3172,21 @@ public sealed class MauiNavigationPresenterLifecycleTests
             Context(new TestPageRoute("create")));
         var navigationPage = Assert.IsType<NavigationPage>(presenter.CurrentPage);
         var originalStack = navigationPage.Navigation.NavigationStack.ToArray();
+        originalStack[^1].BindingContext = new object();
+        Assert.Null(detachedContainer.Parent);
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             presenter.PushAsync<TPage>(
                 "invalid",
-                new MauiRoutePresentationPageOptions { Animated = false }).AsTask());
+                new MauiRoutePresentationPageOptions
+                {
+                    Animated = false,
+                    InheritBindingContext = true
+                }).AsTask());
 
         Assert.Contains("cannot be a navigation container", exception.Message, StringComparison.Ordinal);
+        Assert.Same(originalBindingContext, detachedContainer.BindingContext);
+        Assert.Null(detachedContainer.Parent);
         Assert.NotNull(scopeMarker);
         Assert.Equal(1, scopeMarker.DisposeCount);
         Assert.Equal(originalStack, navigationPage.Navigation.NavigationStack.ToArray());
@@ -3185,17 +3195,24 @@ public sealed class MauiNavigationPresenterLifecycleTests
         Assert.Equal(1, scopeMarker.DisposeCount);
     }
 
-    [Fact]
-    public async Task RejectedAttachedPresentationPageDisposesItsScopeAndPreservesItsTree()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RejectedAttachedPresentationPageDisposesItsScopeAndPreservesItsTreeAndBindingContext(
+        bool inheritBindingContext)
     {
         var services = new ServiceCollection();
         services.AddScoped<PresentationScopeMarker>();
+        var originalBindingContext = new object();
         RejectedAttachedPresentationPage? createdPage = null;
         NavigationPage? externalNavigationPage = null;
         services.AddTransient<RejectedAttachedPresentationPage>(serviceProvider =>
         {
             var page = new RejectedAttachedPresentationPage(
-                serviceProvider.GetRequiredService<PresentationScopeMarker>());
+                serviceProvider.GetRequiredService<PresentationScopeMarker>())
+            {
+                BindingContext = originalBindingContext
+            };
             createdPage = page;
             externalNavigationPage = new NavigationPage(page);
             return page;
@@ -3221,14 +3238,14 @@ public sealed class MauiNavigationPresenterLifecycleTests
                 new MauiRoutePresentationPageOptions
                 {
                     Animated = false,
-                    InheritBindingContext = true
+                    InheritBindingContext = inheritBindingContext
                 }).AsTask());
 
         var page = Assert.IsType<RejectedAttachedPresentationPage>(createdPage);
         var externalOwner = Assert.IsType<NavigationPage>(externalNavigationPage);
         Assert.Contains("already attached to a visual tree", exception.Message, StringComparison.Ordinal);
         Assert.Equal(1, page.Marker.DisposeCount);
-        Assert.Null(page.BindingContext);
+        Assert.Same(originalBindingContext, page.BindingContext);
         Assert.Same(externalOwner, page.Parent);
         Assert.Same(page, Assert.Single(externalOwner.Navigation.NavigationStack));
         Assert.Equal(originalStack, navigationPage.Navigation.NavigationStack.ToArray());
