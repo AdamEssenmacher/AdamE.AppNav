@@ -826,7 +826,9 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(counter.label, "Count 1")
         app.buttons["probe-stop-guarding"].tap()
         XCTAssertTrue(app.buttons["appnav-request-back"].waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["BackButton"].waitForExistence(timeout: 5), "The system Back did not come back")
+        // Older iOS releases expose the system button under the previous page's title instead of BackButton.
+        let systemBack = app.navigationBars["game-a"].buttons.firstMatch
+        XCTAssertTrue(systemBack.waitForExistence(timeout: 5), "The system Back did not come back\n\(app.debugDescription)")
         XCTAssertEqual(counter.label, "Count 1")
         edgeSwipe(to: 0.9)
         awaitLabel("probe-status") {
