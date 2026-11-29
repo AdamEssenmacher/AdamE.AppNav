@@ -1675,6 +1675,14 @@ public sealed class AppNavSourceGeneratorTests
     [InlineData("{path??}")]
     [InlineData("{path?:int?}")]
     [InlineData("{pa?th}")]
+    [InlineData("{**path}")]
+    [InlineData("{a{b}")]
+    [InlineData("{a}b}")]
+    [InlineData("{a*b}")]
+    [InlineData("{item id}")]
+    [InlineData("{a.b}")]
+    [InlineData("{*}")]
+    [InlineData("{:int}")]
     public void MalformedPathParametersReportInvalidTemplate(string segment)
     {
         string source = $$"""
@@ -1707,10 +1715,11 @@ public sealed class AppNavSourceGeneratorTests
     }
 
     [Theory]
-    [InlineData("{*path}", "string")]
-    [InlineData("{path:int?}", "int")]
-    [InlineData("{path?:int}", "int")]
-    public void CatchAllAndConstrainedOptionalParametersGenerateRoutes(string segment, string valueType)
+    [InlineData("{*path}", "string", "Path")]
+    [InlineData("{path:int?}", "int", "Path")]
+    [InlineData("{path?:int}", "int", "Path")]
+    [InlineData("{商品_2}", "string", "商品_2")]
+    public void ValidPathParametersGenerateRoutes(string segment, string valueType, string property)
     {
         string source = $$"""
             #nullable enable
@@ -1720,7 +1729,7 @@ public sealed class AppNavSourceGeneratorTests
             namespace Commerce.Sample;
 
             [AppNavRoute("/docs/{{segment}}")]
-            public sealed record DocsRoute({{valueType}}? Path) : AppRoute;
+            public sealed record DocsRoute({{valueType}}? {{property}}) : AppRoute;
             """;
 
         GeneratorResult result = RunGenerator(source);

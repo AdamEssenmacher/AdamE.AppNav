@@ -1799,12 +1799,37 @@ public sealed class RouteTableTests
     [InlineData("{path??}")]
     [InlineData("{path?:int?}")]
     [InlineData("{pa?th}")]
+    [InlineData("{**path}")]
+    [InlineData("{a{b}")]
+    [InlineData("{a}b}")]
+    [InlineData("{a*b}")]
+    [InlineData("{item id}")]
+    [InlineData("{a.b}")]
+    [InlineData("{*}")]
+    [InlineData("{:int}")]
     public void RegistrationRejectsMalformedPathParameters(string segment)
     {
         var exception = Assert.Throws<ArgumentException>(() => RouteTable.Create(routes => routes.Map(
             $"/docs/{segment}", _ => new DocsIndexRoute())));
 
         Assert.Contains(segment, exception.Message);
+    }
+
+    [Theory]
+    [InlineData("item-id")]
+    [InlineData("商品_2")]
+    [InlineData("Cafe\u0301")]
+    [InlineData("\U00010400")]
+    public void ExplicitMapSupportsCompatibleParameterNames(string name)
+    {
+        RouteTable table = RouteTable.Create(routes => routes.Map(
+            $"/products/{{{name}}}",
+            match => new ProductSlugRoute(match.Path(name)),
+            format => format.PathParam(name, route => route.Slug)));
+
+        var route = new ProductSlugRoute("example");
+        Assert.Equal("/products/example", table.Format(route));
+        Assert.Equal(route, table.Match(new Uri("/products/example", UriKind.Relative)).Route);
     }
 
     private sealed record CatalogCategoryRoute(string StoreId, string? Category) : AppRoute;
