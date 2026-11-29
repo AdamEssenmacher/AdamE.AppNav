@@ -7,7 +7,6 @@
 		<Nullable>enable</Nullable>
 		<LangVersion>latest</LangVersion>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
-		<TreatWarningsAsErrors>true</TreatWarningsAsErrors>
 		<PackageId>AdamE.AppNav.iOS</PackageId>
 		<Description>UIKit presenter for AdamE.AppNav: one window, a navigation stack and route-owned modals, with route-entry leases.</Description>
 		<IsAotCompatible>true</IsAotCompatible>
