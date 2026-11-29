@@ -1756,7 +1756,7 @@ internal static class RouteValueSourceEmitter
         return kind switch
         {
             QueryCollectionKind.List => "new global::System.Collections.Generic.List<" +
-                                        SymbolFacts.TypeName(elementType) + ">(" + select + ")",
+                                        SymbolFacts.FormatterTypeName(elementType) + ">(" + select + ")",
             _ => "global::System.Linq.Enumerable.ToArray(" + select + ")"
         };
     }
