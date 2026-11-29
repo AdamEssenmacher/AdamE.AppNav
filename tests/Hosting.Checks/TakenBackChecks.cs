@@ -2,6 +2,7 @@ using AdamE.AppNav.Leases;
 using AdamE.AppNav.Oahu;
 using AdamE.AppNav.Oahu.Hosting;
 using AppNav.SwiftUI.Prototype;
+using Oahu;
 using Oahu.Testing;
 
 internal static class TakenBackChecks
@@ -63,7 +64,7 @@ internal static class TakenBackChecks
         Console.WriteLine("PASS a queued operation waits for both readings of a taken-back push");
     }
 
-    private static NativeObservation Reading(ShellTarget target, string[] home) =>
+    private static NativeObservation Reading(ShellTarget target, OahuList<string> home) =>
         new(target.Revision, "home", home, "", [], [], "");
 
     private static Task Observe(OahuNavigationPresenter presenter, long epoch, ShellTarget target) =>

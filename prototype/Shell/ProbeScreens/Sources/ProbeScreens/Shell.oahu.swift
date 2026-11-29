@@ -18,6 +18,7 @@
 import Foundation
 import Observation
 import OahuRuntime
+import os
 
 /// The Shell contract as this library was built against it.
 public enum ShellContract {
@@ -38,234 +39,6 @@ public enum ShellContract {
     }
 }
 
-// MARK: - Values
-
-/// The C# record ShellTarget.
-public struct ShellTarget: Equatable, Hashable, Sendable {
-    public var revision: Int64
-    public var selectedBranch: String
-    public var isBranchHost: Bool
-    public var branches: [BranchStack]
-    public var modalId: String
-    public var modalEntries: [ScreenEntry]
-    public var transition: PresentationTransition
-    public var split: SplitColumns
-
-    public init(
-        revision: Int64,
-        selectedBranch: String,
-        isBranchHost: Bool,
-        branches: [BranchStack],
-        modalId: String,
-        modalEntries: [ScreenEntry],
-        transition: PresentationTransition,
-        split: SplitColumns
-    ) {
-        self.revision = revision
-        self.selectedBranch = selectedBranch
-        self.isBranchHost = isBranchHost
-        self.branches = branches
-        self.modalId = modalId
-        self.modalEntries = modalEntries
-        self.transition = transition
-        self.split = split
-    }
-
-    static func read(_ reader: inout OahuReader) throws -> ShellTarget {
-        ShellTarget(
-            revision: try reader.readLong(),
-            selectedBranch: try reader.readString(),
-            isBranchHost: try reader.readBool(),
-            branches: try reader.readList(BranchStack.read),
-            modalId: try reader.readString(),
-            modalEntries: try reader.readList(ScreenEntry.read),
-            transition: try PresentationTransition.read(&reader),
-            split: try SplitColumns.read(&reader))
-    }
-
-    static func write(_ writer: inout OahuWriter, _ value: ShellTarget) {
-        writer.writeLong(value.revision)
-        writer.writeString(value.selectedBranch)
-        writer.writeBool(value.isBranchHost)
-        writer.writeList(value.branches, BranchStack.write)
-        writer.writeString(value.modalId)
-        writer.writeList(value.modalEntries, ScreenEntry.write)
-        PresentationTransition.write(&writer, value.transition)
-        SplitColumns.write(&writer, value.split)
-    }
-}
-
-/// The C# record BranchStack.
-public struct BranchStack: Equatable, Hashable, Sendable {
-    public var branch: String
-    public var title: String
-    public var entries: [ScreenEntry]
-
-    public init(branch: String, title: String, entries: [ScreenEntry]) {
-        self.branch = branch
-        self.title = title
-        self.entries = entries
-    }
-
-    static func read(_ reader: inout OahuReader) throws -> BranchStack {
-        BranchStack(
-            branch: try reader.readString(),
-            title: try reader.readString(),
-            entries: try reader.readList(ScreenEntry.read))
-    }
-
-    static func write(_ writer: inout OahuWriter, _ value: BranchStack) {
-        writer.writeString(value.branch)
-        writer.writeString(value.title)
-        writer.writeList(value.entries, ScreenEntry.write)
-    }
-}
-
-/// The C# record ScreenEntry.
-public struct ScreenEntry: Equatable, Hashable, Sendable {
-    public var entryId: String
-    public var mount: Int64
-
-    public init(entryId: String, mount: Int64) {
-        self.entryId = entryId
-        self.mount = mount
-    }
-
-    static func read(_ reader: inout OahuReader) throws -> ScreenEntry {
-        ScreenEntry(entryId: try reader.readString(), mount: try reader.readLong())
-    }
-
-    static func write(_ writer: inout OahuWriter, _ value: ScreenEntry) {
-        writer.writeString(value.entryId)
-        writer.writeLong(value.mount)
-    }
-}
-
-/// The C# record PresentationTransition.
-public struct PresentationTransition: Equatable, Hashable, Sendable {
-    public var operation: String
-    public var sourceEntryId: String
-    public var destinationEntryId: String
-    public var sourceKey: String
-    public var sourceScreen: String
-    public var destinationScreen: String
-
-    public init(
-        operation: String,
-        sourceEntryId: String,
-        destinationEntryId: String,
-        sourceKey: String,
-        sourceScreen: String,
-        destinationScreen: String
-    ) {
-        self.operation = operation
-        self.sourceEntryId = sourceEntryId
-        self.destinationEntryId = destinationEntryId
-        self.sourceKey = sourceKey
-        self.sourceScreen = sourceScreen
-        self.destinationScreen = destinationScreen
-    }
-
-    static func read(_ reader: inout OahuReader) throws -> PresentationTransition {
-        PresentationTransition(
-            operation: try reader.readString(),
-            sourceEntryId: try reader.readString(),
-            destinationEntryId: try reader.readString(),
-            sourceKey: try reader.readString(),
-            sourceScreen: try reader.readString(),
-            destinationScreen: try reader.readString())
-    }
-
-    static func write(_ writer: inout OahuWriter, _ value: PresentationTransition) {
-        writer.writeString(value.operation)
-        writer.writeString(value.sourceEntryId)
-        writer.writeString(value.destinationEntryId)
-        writer.writeString(value.sourceKey)
-        writer.writeString(value.sourceScreen)
-        writer.writeString(value.destinationScreen)
-    }
-}
-
-/// The C# record SplitColumns.
-public struct SplitColumns: Equatable, Hashable, Sendable {
-    public var splitId: String
-    public var secondaryId: String
-    public var secondaryEntries: [ScreenEntry]
-    public var compactColumn: String
-
-    public init(splitId: String, secondaryId: String, secondaryEntries: [ScreenEntry], compactColumn: String) {
-        self.splitId = splitId
-        self.secondaryId = secondaryId
-        self.secondaryEntries = secondaryEntries
-        self.compactColumn = compactColumn
-    }
-
-    static func read(_ reader: inout OahuReader) throws -> SplitColumns {
-        SplitColumns(
-            splitId: try reader.readString(),
-            secondaryId: try reader.readString(),
-            secondaryEntries: try reader.readList(ScreenEntry.read),
-            compactColumn: try reader.readString())
-    }
-
-    static func write(_ writer: inout OahuWriter, _ value: SplitColumns) {
-        writer.writeString(value.splitId)
-        writer.writeString(value.secondaryId)
-        writer.writeList(value.secondaryEntries, ScreenEntry.write)
-        writer.writeString(value.compactColumn)
-    }
-}
-
-/// The C# record NativeObservation.
-public struct NativeObservation: Equatable, Hashable, Sendable {
-    public var revision: Int64
-    public var branch: String
-    public var entries: [String]
-    public var modalId: String
-    public var modalEntries: [String]
-    public var secondaryEntries: [String]
-    public var compactColumn: String
-
-    public init(
-        revision: Int64,
-        branch: String,
-        entries: [String],
-        modalId: String,
-        modalEntries: [String],
-        secondaryEntries: [String],
-        compactColumn: String
-    ) {
-        self.revision = revision
-        self.branch = branch
-        self.entries = entries
-        self.modalId = modalId
-        self.modalEntries = modalEntries
-        self.secondaryEntries = secondaryEntries
-        self.compactColumn = compactColumn
-    }
-
-    static func read(_ reader: inout OahuReader) throws -> NativeObservation {
-        NativeObservation(
-            revision: try reader.readLong(),
-            branch: try reader.readString(),
-            entries: try reader.readList({ try $0.readString() }),
-            modalId: try reader.readString(),
-            modalEntries: try reader.readList({ try $0.readString() }),
-            secondaryEntries: try reader.readList({ try $0.readString() }),
-            compactColumn: try reader.readString())
-    }
-
-    static func write(_ writer: inout OahuWriter, _ value: NativeObservation) {
-        writer.writeLong(value.revision)
-        writer.writeString(value.branch)
-        writer.writeList(value.entries, { $0.writeString($1) })
-        writer.writeString(value.modalId)
-        writer.writeList(value.modalEntries, { $0.writeString($1) })
-        writer.writeList(value.secondaryEntries, { $0.writeString($1) })
-        writer.writeString(value.compactColumn)
-    }
-}
-
 // MARK: - Model
 
 /// Shell's native model: one property per state, a `KeyedList` per keyed list, an `OahuEvents` per event
@@ -275,7 +48,23 @@ public struct NativeObservation: Equatable, Hashable, Sendable {
 @MainActor @Observable
 public final class ShellModel {
     public private(set) var target: ShellTarget
-    public private(set) var status: String
+
+    @ObservationIgnored private var _status: String
+    public private(set) var status: String {
+        @storageRestrictions(initializes: _status)
+        init(initialValue) { _status = initialValue }
+        get {
+            access(keyPath: \.status)
+            return _status
+        }
+        set {
+            guard !(OahuRuntime.OahuOrdinal.equalString(_status, newValue)) else {
+                _status = newValue
+                return
+            }
+            withMutation(keyPath: \.status) { _status = newValue }
+        }
+    }
 
     @ObservationIgnored private let connection: OahuConnection
 
@@ -405,7 +194,34 @@ extension ShellModel {
         do {
             return try connect(OahuConnection(previewPort: port))
         } catch {
-            preconditionFailure("The Shell preview could not connect: \(error)")
+            Swift.preconditionFailure("The Shell preview could not connect: \(error)")
         }
+    }
+}
+
+// MARK: - Screen provider
+
+@objc(OAHUScreen_df2be30347fd9746ce6e2c80f529c0c4cccc66c307ab7763903b10b9f3332b7c)
+public final class ShellScreenProvider: NSObject, ScreenProvider {
+    private static let log = Logger(subsystem: "OahuRuntime", category: "screens")
+
+    public func contractHash(_ contract: String) -> Int64 {
+        contract == ShellContract.name ? ShellContract.hash : 0
+    }
+
+    public func createScreen(_ contract: String, hash: Int64, port: OahuPort) -> ScreenHandle? {
+        guard contract == ShellContract.name else { return nil }
+        guard hash == ShellContract.hash, port.contractHash == hash, port.contractName == contract else {
+            Self.log.error("Refusing \(contract, privacy: .public): the port's hash is \(port.contractHash), this library was built against \(ShellContract.hash)")
+            return nil
+        }
+        let model: ShellModel
+        do {
+            model = try ShellModel.connect(port)
+        } catch {
+            Self.log.error("Shell could not connect: \(error, privacy: .public)")
+            return nil
+        }
+        return OahuScreen(rootView: ShellScreen(model: model)) { model.close() }
     }
 }

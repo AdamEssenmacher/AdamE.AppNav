@@ -13,14 +13,14 @@
     <ApplicationVersion>1</ApplicationVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <OahuVersion>0.1.0-preview.g7a56b3ba</OahuVersion>
+    <OahuVersion>0.1.0-preview.t20261129165929.g55f15909</OahuVersion>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Core/Core.csproj" />
     <ProjectReference Include="../Shell/Shell.csproj" />
     <ProjectReference Include="../../src/AdamE.AppNav.SwiftUI/AdamE.AppNav.SwiftUI.csproj" />
     <PackageReference Include="Oahu.iOS" Version="$(OahuVersion)" />
-    <PackageReference Include="Oahu.Gen.Build" Version="$(OahuVersion)" PrivateAssets="all" />
+    <PackageReference Include="Oahu.CodeGen.Build" Version="$(OahuVersion)" PrivateAssets="all" />
     <OahuGen Include="../Shell/Shell.csproj" SwiftOut="../Shell/ProbeScreens/Sources/ProbeScreens" />
     <OahuSwiftPackage Include="../Shell/ProbeScreens" />
   </ItemGroup>

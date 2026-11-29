@@ -2,7 +2,7 @@
 
 The probe renders AppNav's projection with Jetpack Compose Navigation 3. See the [Compose presenter guide](../../src/AdamE.AppNav.Compose/README.md) for the screen library and Activity integration, and the [shared presenter checks](../README.md) for transaction and mount lifetime coverage.
 
-Install the .NET 11 Android workload, Android SDK platform 37 for the managed host and platform 36 for the Gradle screen library, and JDK 21. The build script selects the repository's prototype SDK and builds AppNav core from this checkout. Set `OAHU_FEED` to a NuGet source containing OAHU preview `0.1.0-preview.g7a56b3ba`. The first build needs access to NuGet.org and the Gradle repositories.
+Install the .NET 11 Android workload, Android SDK platform 37 for the managed host and platform 36 for the Gradle screen library, and JDK 21. The build script selects the repository's prototype SDK and builds AppNav core from this checkout. Set `OAHU_FEED` to a NuGet source containing OAHU preview `0.1.0-preview.t20261129165929.g55f15909`. The first build needs access to NuGet.org and the Gradle repositories.
 
 From the repository root, with a booted, unlocked arm64 emulator and Android gesture navigation enabled:
 
