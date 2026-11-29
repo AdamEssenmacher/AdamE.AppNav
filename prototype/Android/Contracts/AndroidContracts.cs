@@ -3,12 +3,14 @@ using Oahu;
 
 namespace PresenterProbe.Android;
 
+public sealed record BackCompletion(long RequestId, bool Unhandled);
+
 [OahuContract]
 public interface IDemoShellViewModel
 {
     IOahuState<ShellTarget> Target { get; }
     IOahuState<string> Status { get; }
-    IOahuState<long> CompletedBack { get; }
+    IOahuState<BackCompletion> CompletedBack { get; }
     IOahuState<long> RejectedBack { get; }
     Task RequestBack(long request);
     void Report(NativeObservation observation);

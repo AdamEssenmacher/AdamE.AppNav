@@ -34,6 +34,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.adamessenmacher.appnav.compose.AppNavNavigationShell
+import com.adamessenmacher.appnav.compose.ManagedBackResult
 import com.adamessenmacher.appnav.compose.MountedEntry
 import com.adamessenmacher.appnav.compose.LocalNavigationEntryScope
 import com.adamessenmacher.appnav.compose.LocalNavigationSplitPlaceholder
@@ -50,6 +51,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
 
@@ -71,7 +73,7 @@ public fun DemoShellScreen(model: DemoShellModel) {
     var throwOnBack by remember { mutableStateOf(false) }
     var shortBackTimeout by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val requestManagedBack: suspend () -> Unit = {
+    val requestManagedBack: suspend () -> ManagedBackResult = {
         if (throwOnBack) {
             throwOnBack = false
             error("Probe Back callback failed")
@@ -83,17 +85,22 @@ public fun DemoShellScreen(model: DemoShellModel) {
         try {
             withTimeout(completionTimeoutMs) {
                 combine(model.completedBack, model.rejectedBack) { completed, rejected ->
-                    completed == request || rejected == request
-                }.first { it }
+                    when {
+                        rejected == request -> {
+                            model.recordTrace("policy back rejection observed id=$request")
+                            ManagedBackResult.Handled
+                        }
+                        completed.requestId == request ->
+                            if (completed.unhandled) ManagedBackResult.Unhandled else ManagedBackResult.Handled
+                        else -> null
+                    }
+                }.filterNotNull().first()
             }
         } catch (canceled: CancellationException) {
             if (!currentCoroutineContext().isActive) {
                 Log.i("AppNavProbe", "policy back waiter canceled id=$request")
             }
             throw canceled
-        }
-        if (model.rejectedBack.value == request) {
-            model.recordTrace("policy back rejection observed id=$request")
         }
     }
     MaterialTheme {
