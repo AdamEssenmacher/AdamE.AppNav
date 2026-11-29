@@ -11,7 +11,8 @@ work. The supported baseline is .NET 11, Android API 28+, iOS 15+, and Mac Catal
 ## Pinned toolchain
 
 The repository root `global.json` pins SDK `11.0.100`, workload set `11.0.100.1`, and `latestFeature` roll-forward.
-Android builds require JDK 21; CI pins Microsoft's JDK 21 distribution.
+Android builds require JDK 21 and Android SDK Platform 37 (`platforms;android-37.0`). CI uses Microsoft's JDK 21 distribution.
+Apple builds require Xcode 27.2.
 Run commands from the repository root so the pin is honored. Install the matching workload set once:
 
 ```bash
