@@ -157,7 +157,7 @@ internal class TwoPaneSplitScene(
 // Navigation 3's own defaults, applied to the pane that changes.
 private const val PaneMotionMillis = 700
 
-internal fun AnimatedContentTransitionScope<*>.isSplitLayoutChange(): Boolean {
+internal fun AnimatedContentTransitionScope<*>.changesSplitSceneType(): Boolean {
     val initial = initialState
     val target = targetState
     return (initial is OnePaneSplitScene || initial is TwoPaneSplitScene ||
@@ -169,9 +169,9 @@ internal fun AnimatedContentTransitionScope<*>.isPaneChange(): Boolean =
 
 private val Instant = ContentTransform(EnterTransition.None, ExitTransition.None)
 
-/** A fold or unfold swaps the layout at once; a pane change keeps both scenes while the panes animate. */
+/** Folds and split/plain root swaps are instant. Between two-pane scenes, the panes animate. */
 internal fun AnimatedContentTransitionScope<*>.splitTransform(): ContentTransform? = when {
-    isSplitLayoutChange() -> Instant
+    changesSplitSceneType() -> Instant
     isPaneChange() -> ContentTransform(EnterTransition.None, ExitTransition.KeepUntilTransitionsFinished)
     else -> null
 }
@@ -181,7 +181,7 @@ private val PaneTransitions: Map<String, Any> =
         NavDisplay.popTransitionSpec { splitTransform() } +
         NavDisplay.predictivePopTransitionSpec { _ -> splitTransform() }
 
-// An entry's own transition must not animate a fold or unfold, which is not navigation.
+// Entry-specific transitions also honor instant layout swaps and two-pane motion.
 internal fun layoutGuarded(metadata: Map<String, Any>): Map<String, Any> {
     val forward: (AnimatedContentTransitionScope<Scene<*>>.() -> ContentTransform?)? = metadata[NavDisplay.TransitionKey]
     val pop: (AnimatedContentTransitionScope<Scene<*>>.() -> ContentTransform?)? = metadata[NavDisplay.PopTransitionKey]
