@@ -385,6 +385,38 @@ public sealed class AppNavSourceGeneratorTests
     }
 
     [Fact]
+    public void GeneratedRouteTablePreservesFloatingPointDefaults()
+    {
+        const string source = """
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            namespace Commerce.Sample;
+
+            [AppNavRoute("/defaults")]
+            [AppNavQuery(nameof(Scale))]
+            [AppNavQuery(nameof(Ratio))]
+            public sealed record DefaultsRoute(double Scale = 0.84551240822557006, float Ratio = 0.1f) : AppRoute;
+            """;
+
+        GeneratorResult result = RunGenerator(source);
+        Assert.Contains("0.84551240822557006d", result.GeneratedSource);
+        Assert.Contains("0.100000001f", result.GeneratedSource);
+        Assembly assembly = Emit(result.Compilation);
+
+        Type generatedType = assembly.GetRequiredType("Commerce.Sample.AppNavGenerated");
+        var table = Assert.IsType<RouteTable>(generatedType.GetMethod("CreateRouteTable", Type.EmptyTypes)!.Invoke(null, null));
+        RouteMatchResult match = table.Match(new Uri("/defaults", UriKind.Relative));
+
+        Assert.True(match.IsSuccess);
+        Type routeType = assembly.GetRequiredType("Commerce.Sample.DefaultsRoute");
+        double scale = Assert.IsType<double>(routeType.GetProperty("Scale")!.GetValue(match.Route));
+        float ratio = Assert.IsType<float>(routeType.GetProperty("Ratio")!.GetValue(match.Route));
+        Assert.Equal(BitConverter.DoubleToInt64Bits(0.84551240822557006), BitConverter.DoubleToInt64Bits(scale));
+        Assert.Equal(BitConverter.SingleToInt32Bits(0.1f), BitConverter.SingleToInt32Bits(ratio));
+    }
+
+    [Fact]
     public void GeneratedRouteTableReturnsFailedMatchForNumericOverflows()
     {
         const string source = """

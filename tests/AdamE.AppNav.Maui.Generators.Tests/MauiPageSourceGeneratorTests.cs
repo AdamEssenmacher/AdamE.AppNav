@@ -424,6 +424,8 @@ public sealed class MauiPageSourceGeneratorTests
                     SignedValue positive = SignedValue.Positive,
                     BigValue value = BigValue.Max,
                     double scale = double.NaN,
+                    double offset = 0.84551240822557006,
+                    float ratio = 0.1f,
                     Span<byte> buffer = default) { }
             }
             """;
@@ -441,6 +443,8 @@ public sealed class MauiPageSourceGeneratorTests
         Assert.Contains("(global::Commerce.Sample.SignedValue)(1)", generated);
         Assert.Contains("(global::Commerce.Sample.BigValue)18446744073709551615UL", generated);
         Assert.Contains("global::System.Double.NaN", generated);
+        Assert.Contains("0.84551240822557006d", generated);
+        Assert.Contains("0.100000001f", generated);
         AssertCompileClean(result.Compilation);
     }
 
