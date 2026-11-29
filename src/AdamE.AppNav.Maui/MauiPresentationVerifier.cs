@@ -93,8 +93,7 @@ internal sealed class MauiPresentationVerifier : IMauiPresentationVerifier
         Page page,
         IReadOnlyDictionary<Page, IMauiBranchHost>? branchHosts)
     {
-        return page is NavigationPage ||
-               branchHosts?.ContainsKey(page) == true
+        return MauiNavigationContainer.IsContainer(page, branchHosts)
             ? Mismatch("$.root", "synthetic root page", DescribePage(page))
             : null;
     }
@@ -130,7 +129,7 @@ internal sealed class MauiPresentationVerifier : IMauiPresentationVerifier
 
         if (stack.Entries.Count == 0)
         {
-            return page is NavigationPage
+            return MauiNavigationContainer.IsContainer(page, branchHosts)
                 ? Mismatch(path, "empty stack page", DescribePage(page))
                 : null;
         }

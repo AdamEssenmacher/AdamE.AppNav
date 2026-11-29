@@ -1989,9 +1989,7 @@ internal sealed class MauiNavigationPresenter :
 
     private Page CreateOrReuseEmptyRootHost(Page? existingPage)
     {
-        return existingPage is not null &&
-               existingPage is not NavigationPage &&
-               !_branchHostPages.ContainsKey(existingPage)
+        return existingPage is not null && !MauiNavigationContainer.IsContainer(existingPage, _branchHostPages)
             ? existingPage
             : CreateEmptyPage();
     }
