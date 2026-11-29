@@ -13,7 +13,7 @@ package="$repo/src/AdamE.AppNav.SwiftUI/Swift"
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 
-# The shipping manifest targets iOS 17 until the managed OAHU dependency is upgraded.
+# The shipping manifest targets iOS 17.
 # Lower the platform only in the throwaway package used for this availability check.
 cp -R "$package/Sources" "$package/Tests" "$scratch/"
 sed 's/\.iOS(\.v17)/.iOS(.v16)/' "$package/Package.swift" > "$scratch/Package.swift"
