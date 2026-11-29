@@ -133,6 +133,7 @@ require_asset "${core_entries}" '^lib/net10\.0/AdamE\.AppNav\.dll$' 'the core ne
 require_asset "${core_entries}" '^analyzers/dotnet/cs/AdamE\.AppNav\.Generators\.dll$' 'the route source generator'
 reject_asset "${core_entries}" '^analyzers/dotnet/cs/AdamE\.AppNav\.Maui\.Generators\.dll$' 'the MAUI page source generator'
 require_asset "${core_symbol_entries}" '^lib/net10\.0/AdamE\.AppNav\.pdb$' 'the core portable PDB'
+reject_asset "${core_nuspec}" '<dependency id="JetBrains\.Annotations"' 'a core dependency on JetBrains.Annotations'
 
 require_asset "${maui_entries}" '^lib/net10\.0/AdamE\.AppNav\.Maui\.dll$' 'the MAUI net10.0 assembly'
 require_asset "${maui_entries}" '^lib/net10\.0-android[^/]*/AdamE\.AppNav\.Maui\.dll$' 'the MAUI net10.0 Android assembly'
