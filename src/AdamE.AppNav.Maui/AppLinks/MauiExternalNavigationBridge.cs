@@ -190,7 +190,7 @@ internal static class MauiExternalNavigationBridge
         {
             RecordBootstrapDiagnostic(
                 NavigationDiagnosticEventKind.ExternalNavigationDeduplicated,
-                "EquivalentRequest",
+                MauiExternalNavigationDiagnosticReasons.EquivalentRequestPending,
                 BootstrapPending.Count);
             return false;
         }
@@ -201,7 +201,7 @@ internal static class MauiExternalNavigationBridge
             BootstrapDeduped.Remove(dropped);
             RecordBootstrapDiagnostic(
                 NavigationDiagnosticEventKind.ExternalNavigationOverflowed,
-                "PendingLimit",
+                MauiExternalNavigationDiagnosticReasons.PendingLimit,
                 BootstrapPending.Count);
         }
 

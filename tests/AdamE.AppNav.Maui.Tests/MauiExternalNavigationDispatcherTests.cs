@@ -579,8 +579,9 @@ public sealed class MauiExternalNavigationDispatcherTests
             options);
         _ = provider.GetRequiredService<MauiExternalNavigationDispatcher>();
 
-        Assert.Contains(events, diagnosticEvent =>
+        NavigationDiagnosticEvent duplicate = Assert.Single(events, diagnosticEvent =>
             diagnosticEvent.Kind == NavigationDiagnosticEventKind.ExternalNavigationDeduplicated);
+        Assert.Equal("EquivalentRequestPending", duplicate.Data[NavigationDiagnosticDataKeys.ExternalNavigationReason]);
         NavigationDiagnosticEvent rejection = Assert.Single(events, diagnosticEvent =>
             diagnosticEvent.Kind == NavigationDiagnosticEventKind.ExternalNavigationRejected);
         Assert.Equal("OriginNotAllowed", rejection.Data[NavigationDiagnosticDataKeys.ExternalNavigationReason]);

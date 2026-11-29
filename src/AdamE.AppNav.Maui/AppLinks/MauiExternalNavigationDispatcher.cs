@@ -545,7 +545,7 @@ internal sealed class MauiExternalNavigationDispatcher : IMauiExternalNavigation
                     // The failed request predates every request that arrived while it was in
                     // flight. Prefer those newer intents when the bounded pending queue is full.
                     retry = false;
-                    reason = "PendingLimit";
+                    reason = MauiExternalNavigationDiagnosticReasons.PendingLimit;
                 }
                 else
                 {
@@ -569,7 +569,7 @@ internal sealed class MauiExternalNavigationDispatcher : IMauiExternalNavigation
             WriteExpired(item.Request, pendingCount);
         else
         {
-            if (reason == "PendingLimit")
+            if (reason == MauiExternalNavigationDiagnosticReasons.PendingLimit)
                 WriteOverflowed(item.Request, pendingCount);
             WriteTerminalDrop(item.Request, attempt, reason, pendingCount);
         }
@@ -737,7 +737,8 @@ internal sealed class MauiExternalNavigationDispatcher : IMauiExternalNavigation
     private void WriteDeduplicated(RouterNavigationRequest request, int pendingCount)
     {
         var data = RequestData(request, pendingCount);
-        data[NavigationDiagnosticDataKeys.ExternalNavigationReason] = "EquivalentRequestPending";
+        data[NavigationDiagnosticDataKeys.ExternalNavigationReason] =
+            MauiExternalNavigationDiagnosticReasons.EquivalentRequestPending;
         _diagnostics.Write(
             NavigationDiagnosticEventKind.ExternalNavigationDeduplicated,
             OperationId(),
@@ -748,7 +749,7 @@ internal sealed class MauiExternalNavigationDispatcher : IMauiExternalNavigation
     private void WriteOverflowed(RouterNavigationRequest request, int pendingCount)
     {
         var data = RequestData(request, pendingCount);
-        data[NavigationDiagnosticDataKeys.ExternalNavigationReason] = "PendingLimit";
+        data[NavigationDiagnosticDataKeys.ExternalNavigationReason] = MauiExternalNavigationDiagnosticReasons.PendingLimit;
         _diagnostics.Write(
             NavigationDiagnosticEventKind.ExternalNavigationOverflowed,
             OperationId(),
