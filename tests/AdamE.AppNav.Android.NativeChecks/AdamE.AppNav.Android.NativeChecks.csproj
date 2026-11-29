@@ -3,7 +3,7 @@
   <!-- Native checks of the Android presenter, in a plain ComponentActivity app on an emulator:
        eng/run-android-native-checks.sh. -->
   <PropertyGroup>
-    <TargetFramework>net10.0-android</TargetFramework>
+    <TargetFramework>net11.0-android</TargetFramework>
     <OutputType>Exe</OutputType>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>

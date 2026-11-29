@@ -154,7 +154,7 @@ public sealed partial class RepositoryContractTests
     }
 
     [Fact]
-    public void TargetFrameworksMatchNet10PlatformContract()
+    public void TargetFrameworksMatchNet11PlatformContract()
     {
         var root = RepositoryRoot();
         var coreProject = File.ReadAllText(Path.Combine(root, "src", "AdamE.AppNav", "AdamE.AppNav.csproj"));
@@ -165,13 +165,13 @@ public sealed partial class RepositoryContractTests
             Path.Combine(root, "tests", "AdamE.AppNav.Generators.Tests", "AdamE.AppNav.Generators.Tests.csproj"));
         var solution = File.ReadAllText(Path.Combine(root, "AdamE.AppNav.slnx"));
 
-        Assert.Contains("<TargetFramework>net10.0</TargetFramework>", coreProject, StringComparison.Ordinal);
-        Assert.Contains("<TargetFrameworks>net10.0;net10.0-android;net10.0-ios;net10.0-maccatalyst</TargetFrameworks>", mauiProject, StringComparison.Ordinal);
-        Assert.Contains("<TargetFramework>net10.0</TargetFramework>", coreTestsProject, StringComparison.Ordinal);
-        Assert.Contains("<TargetFramework>net10.0</TargetFramework>", generatorTestsProject, StringComparison.Ordinal);
-        Assert.Contains("net10.0-android", mauiProject, StringComparison.Ordinal);
-        Assert.Contains("net10.0-ios", mauiProject, StringComparison.Ordinal);
-        Assert.Contains("net10.0-maccatalyst", mauiProject, StringComparison.Ordinal);
+        Assert.Contains("<TargetFramework>net11.0</TargetFramework>", coreProject, StringComparison.Ordinal);
+        Assert.Contains("<TargetFrameworks>net11.0;net11.0-android;net11.0-ios;net11.0-maccatalyst</TargetFrameworks>", mauiProject, StringComparison.Ordinal);
+        Assert.Contains("<TargetFramework>net11.0</TargetFramework>", coreTestsProject, StringComparison.Ordinal);
+        Assert.Contains("<TargetFramework>net11.0</TargetFramework>", generatorTestsProject, StringComparison.Ordinal);
+        Assert.Contains("net11.0-android", mauiProject, StringComparison.Ordinal);
+        Assert.Contains("net11.0-ios", mauiProject, StringComparison.Ordinal);
+        Assert.Contains("net11.0-maccatalyst", mauiProject, StringComparison.Ordinal);
         Assert.DoesNotContain("windows", mauiProject, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("netstandard", coreProject, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("tests/AdamE.AppNav.Maui.Tests/AdamE.AppNav.Maui.Tests.csproj", solution, StringComparison.Ordinal);
@@ -539,7 +539,7 @@ public sealed partial class RepositoryContractTests
         XDocument mauiProject = XDocument.Load(
             Path.Combine(root, "src", "AdamE.AppNav.Maui", "AdamE.AppNav.Maui.csproj"));
 
-        Assert.Equal("net10.0", coreProject.Descendants("TargetFramework").Single().Value.Trim());
+        Assert.Equal("net11.0", coreProject.Descendants("TargetFramework").Single().Value.Trim());
         Assert.Empty(coreProject.Descendants("UseMaui"));
 
         string[] mauiFrameworks = mauiProject
@@ -548,7 +548,7 @@ public sealed partial class RepositoryContractTests
             .Value
             .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         Assert.Equal(
-            new[] { "net10.0", "net10.0-android", "net10.0-ios", "net10.0-maccatalyst" },
+            new[] { "net11.0", "net11.0-android", "net11.0-ios", "net11.0-maccatalyst" },
             mauiFrameworks);
         Assert.Equal("true", mauiProject.Descendants("UseMaui").Single().Value);
         Assert.Contains(
@@ -561,7 +561,7 @@ public sealed partial class RepositoryContractTests
         string architectureGuide = File.ReadAllText(
             Path.Combine(root, "docs", "guides", "03-application-architecture-and-testing.md"));
 
-        Assert.Contains("`AdamE.AppNav` targets plain `net10.0`", whyAppNav, StringComparison.Ordinal);
+        Assert.Contains("`AdamE.AppNav` targets plain `net11.0`", whyAppNav, StringComparison.Ordinal);
         Assert.Contains(
             "`AdamE.AppNav.Maui` is the production adapter supplied by this preview",
             architectureGuide,
@@ -905,9 +905,9 @@ public sealed partial class RepositoryContractTests
         Assert.Contains("BSJB", packageVerifier, StringComparison.Ordinal);
         Assert.Contains("RouterNavigator.cs", packageVerifier, StringComparison.Ordinal);
         Assert.Contains("MauiNavigationPresenter.cs", packageVerifier, StringComparison.Ordinal);
-        Assert.Contains("net10.0-android", mauiTestsProject, StringComparison.Ordinal);
-        Assert.Contains("net10.0-ios", mauiTestsProject, StringComparison.Ordinal);
-        Assert.Contains("net10.0-maccatalyst", mauiTestsProject, StringComparison.Ordinal);
+        Assert.Contains("net11.0-android", mauiTestsProject, StringComparison.Ordinal);
+        Assert.Contains("net11.0-ios", mauiTestsProject, StringComparison.Ordinal);
+        Assert.Contains("net11.0-maccatalyst", mauiTestsProject, StringComparison.Ordinal);
         Assert.Contains("DeviceRunners.Testing.Targets", mauiTestsProject, StringComparison.Ordinal);
         Assert.Contains("DeviceRunners.VisualRunners.Maui", mauiTestsProject, StringComparison.Ordinal);
         Assert.Contains("DeviceRunners.UITesting.Xunit3", mauiTestsProject, StringComparison.Ordinal);
@@ -978,13 +978,13 @@ public sealed partial class RepositoryContractTests
         Assert.DoesNotContain("runs-on: macos-latest", workflow, StringComparison.Ordinal);
         Assert.Contains("global-json-file: global.json", workflow, StringComparison.Ordinal);
         Assert.Contains(
-            "DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer",
+            "DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer",
             workflow,
             StringComparison.Ordinal);
         Assert.Contains("actions/checkout@v7", workflow, StringComparison.Ordinal);
         Assert.Contains("actions/setup-dotnet@v5", workflow, StringComparison.Ordinal);
         Assert.Contains("actions/upload-artifact@v7", workflow, StringComparison.Ordinal);
-        Assert.Contains("-warnnotaserror:IL2104,IL3053,IL2037", verifier, StringComparison.Ordinal);
+        Assert.Contains("-warnnotaserror:IL2104,IL3053", verifier, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1049,9 +1049,9 @@ public sealed partial class RepositoryContractTests
     {
         var globalJson = File.ReadAllText(Path.Combine(RepositoryRoot(), "global.json"));
 
-        Assert.Contains("\"version\": \"10.0.403\"", globalJson, StringComparison.Ordinal);
+        Assert.Contains("\"version\": \"11.0.100\"", globalJson, StringComparison.Ordinal);
         Assert.Contains("\"rollForward\": \"latestFeature\"", globalJson, StringComparison.Ordinal);
-        Assert.Contains("\"workloadVersion\": \"10.0.402.1\"", globalJson, StringComparison.Ordinal);
+        Assert.Contains("\"workloadVersion\": \"11.0.100.1\"", globalJson, StringComparison.Ordinal);
         Assert.False(File.Exists(Path.Combine(RepositoryRoot(), "eng", "sdk", "net9", "global.json")));
     }
 

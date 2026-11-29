@@ -129,38 +129,38 @@ verify_symbol_archive() {
   done < <(grep -E "${pdb_pattern}" <<<"${entries}")
 }
 
-require_asset "${core_entries}" '^lib/net10\.0/AdamE\.AppNav\.dll$' 'the core net10.0 assembly'
+require_asset "${core_entries}" '^lib/net11\.0/AdamE\.AppNav\.dll$' 'the core net11.0 assembly'
 require_asset "${core_entries}" '^analyzers/dotnet/cs/AdamE\.AppNav\.Generators\.dll$' 'the route source generator'
 reject_asset "${core_entries}" '^analyzers/dotnet/cs/AdamE\.AppNav\.Maui\.Generators\.dll$' 'the MAUI page source generator'
-require_asset "${core_symbol_entries}" '^lib/net10\.0/AdamE\.AppNav\.pdb$' 'the core portable PDB'
+require_asset "${core_symbol_entries}" '^lib/net11\.0/AdamE\.AppNav\.pdb$' 'the core portable PDB'
 reject_asset "${core_nuspec}" '<dependency id="JetBrains\.Annotations"' 'a core dependency on JetBrains.Annotations'
 
-require_asset "${maui_entries}" '^lib/net10\.0/AdamE\.AppNav\.Maui\.dll$' 'the MAUI net10.0 assembly'
-require_asset "${maui_entries}" '^lib/net10\.0-android[^/]*/AdamE\.AppNav\.Maui\.dll$' 'the MAUI net10.0 Android assembly'
-require_asset "${maui_entries}" '^lib/net10\.0-ios[^/]*/AdamE\.AppNav\.Maui\.dll$' 'the MAUI net10.0 iOS assembly'
-require_asset "${maui_entries}" '^lib/net10\.0-maccatalyst[^/]*/AdamE\.AppNav\.Maui\.dll$' 'the MAUI net10.0 Mac Catalyst assembly'
+require_asset "${maui_entries}" '^lib/net11\.0/AdamE\.AppNav\.Maui\.dll$' 'the MAUI net11.0 assembly'
+require_asset "${maui_entries}" '^lib/net11\.0-android[^/]*/AdamE\.AppNav\.Maui\.dll$' 'the MAUI net11.0 Android assembly'
+require_asset "${maui_entries}" '^lib/net11\.0-ios[^/]*/AdamE\.AppNav\.Maui\.dll$' 'the MAUI net11.0 iOS assembly'
+require_asset "${maui_entries}" '^lib/net11\.0-maccatalyst[^/]*/AdamE\.AppNav\.Maui\.dll$' 'the MAUI net11.0 Mac Catalyst assembly'
 require_asset "${maui_entries}" '^analyzers/dotnet/cs/AdamE\.AppNav\.Maui\.Generators\.dll$' 'the MAUI page source generator'
 reject_asset "${maui_entries}" '^analyzers/dotnet/cs/AdamE\.AppNav\.Generators\.dll$' 'the route source generator directly'
-require_asset "${maui_symbol_entries}" '^lib/net10\.0/AdamE\.AppNav\.Maui\.pdb$' 'the MAUI net10.0 portable PDB'
-require_asset "${maui_symbol_entries}" '^lib/net10\.0-android[^/]*/AdamE\.AppNav\.Maui\.pdb$' 'the MAUI Android portable PDB'
-require_asset "${maui_symbol_entries}" '^lib/net10\.0-ios[^/]*/AdamE\.AppNav\.Maui\.pdb$' 'the MAUI iOS portable PDB'
-require_asset "${maui_symbol_entries}" '^lib/net10\.0-maccatalyst[^/]*/AdamE\.AppNav\.Maui\.pdb$' 'the MAUI Mac Catalyst portable PDB'
-require_asset "${maui_nuspec}" '<group targetFramework="net10\.0">' 'the MAUI net10.0 dependency group'
-require_asset "${maui_nuspec}" '<dependency id="Microsoft\.Maui\.Controls" version="10\.0\.90"' 'the MAUI SR9 dependency for net10.0 assets'
-require_asset "${ios_entries}" '^lib/net10\.0-ios[^/]*/AdamE\.AppNav\.iOS\.dll$' 'the UIKit adapter iOS assembly'
-reject_asset "${ios_entries}" '^lib/net10\.0/' 'a platform-neutral UIKit adapter assembly'
+require_asset "${maui_symbol_entries}" '^lib/net11\.0/AdamE\.AppNav\.Maui\.pdb$' 'the MAUI net11.0 portable PDB'
+require_asset "${maui_symbol_entries}" '^lib/net11\.0-android[^/]*/AdamE\.AppNav\.Maui\.pdb$' 'the MAUI Android portable PDB'
+require_asset "${maui_symbol_entries}" '^lib/net11\.0-ios[^/]*/AdamE\.AppNav\.Maui\.pdb$' 'the MAUI iOS portable PDB'
+require_asset "${maui_symbol_entries}" '^lib/net11\.0-maccatalyst[^/]*/AdamE\.AppNav\.Maui\.pdb$' 'the MAUI Mac Catalyst portable PDB'
+require_asset "${maui_nuspec}" '<group targetFramework="net11\.0">' 'the MAUI net11.0 dependency group'
+require_asset "${maui_nuspec}" '<dependency id="Microsoft\.Maui\.Controls" version="11\.0\.0"' 'the MAUI 11 dependency for net11.0 assets'
+require_asset "${ios_entries}" '^lib/net11\.0-ios[^/]*/AdamE\.AppNav\.iOS\.dll$' 'the UIKit adapter iOS assembly'
+reject_asset "${ios_entries}" '^lib/net11\.0/' 'a platform-neutral UIKit adapter assembly'
 reject_asset "${ios_entries}" '^analyzers/' 'a source generator in the UIKit adapter'
-require_asset "${ios_symbol_entries}" '^lib/net10\.0-ios[^/]*/AdamE\.AppNav\.iOS\.pdb$' 'the UIKit adapter portable PDB'
+require_asset "${ios_symbol_entries}" '^lib/net11\.0-ios[^/]*/AdamE\.AppNav\.iOS\.pdb$' 'the UIKit adapter portable PDB'
 ios_core_dependency="<dependency id=\"AdamE\.AppNav\" version=\"${expected_package_version//./\\.}\""
 require_asset "${ios_nuspec}" "${ios_core_dependency}" 'the UIKit adapter dependency on the same AppNav core version'
 if grep -Eq '<dependency id="Microsoft\.Maui' <<<"${ios_nuspec}"; then
   echo 'The UIKit adapter package unexpectedly depends on MAUI.' >&2
   exit 1
 fi
-require_asset "${android_entries}" '^lib/net10\.0-android[^/]*/AdamE\.AppNav\.Android\.dll$' 'the Android adapter assembly'
-reject_asset "${android_entries}" '^lib/net10\.0/' 'a platform-neutral Android adapter assembly'
+require_asset "${android_entries}" '^lib/net11\.0-android[^/]*/AdamE\.AppNav\.Android\.dll$' 'the Android adapter assembly'
+reject_asset "${android_entries}" '^lib/net11\.0/' 'a platform-neutral Android adapter assembly'
 reject_asset "${android_entries}" '^analyzers/' 'a source generator in the Android adapter'
-require_asset "${android_symbol_entries}" '^lib/net10\.0-android[^/]*/AdamE\.AppNav\.Android\.pdb$' 'the Android adapter portable PDB'
+require_asset "${android_symbol_entries}" '^lib/net11\.0-android[^/]*/AdamE\.AppNav\.Android\.pdb$' 'the Android adapter portable PDB'
 require_asset "${android_nuspec}" "${ios_core_dependency}" 'the Android adapter dependency on the same AppNav core version'
 require_asset "${android_nuspec}" '<dependency id="Xamarin\.AndroidX\.Activity"' 'the Android adapter dependency on AndroidX Activity'
 if grep -Eq '<dependency id="Microsoft\.Maui' <<<"${android_nuspec}"; then
@@ -172,7 +172,7 @@ fi
 # unzip is not in a pipeline with grep: under pipefail, grep -q stopping early would kill a still-writing unzip and
 # turn a match into a pass once the assembly outgrows the pipe buffer.
 if LC_ALL=C grep -aq '_Microsoft\.Android\.Resource\.Designer' \
-  < <(unzip -p "${android_candidates[0]}" 'lib/net10.0-android*/AdamE.AppNav.Android.dll'); then
+  < <(unzip -p "${android_candidates[0]}" 'lib/net11.0-android*/AdamE.AppNav.Android.dll'); then
   echo 'The Android adapter references a resource designer assembly, which makes its package irreproducible.' >&2
   exit 1
 fi
@@ -183,35 +183,39 @@ else
   require_asset "${core_nuspec}" '<version>[0-9]+\.[0-9]+\.[0-9]+-[^<]+</version>' 'a prerelease package version'
 fi
 
-if grep -Eq '^lib/(net8|netstandard)' <<<"${core_entries}"$'\n'"${maui_entries}"; then
-  echo 'Packages contain an unsupported net8 or netstandard library asset.' >&2
-  exit 1
-fi
+for entries in "$core_entries" "$maui_entries" "$ios_entries" "$android_entries" \
+               "$core_symbol_entries" "$maui_symbol_entries" "$ios_symbol_entries" "$android_symbol_entries"; do
+  unsupported="$(grep '^lib/' <<<"$entries" | grep -Ev '^lib/net11\.0(/|-)' || true)"
+  if [[ -n "$unsupported" ]]; then
+    echo "Package contains assets outside the .NET 11 targets: $unsupported" >&2
+    exit 1
+  fi
+done
 
 verify_symbol_archive \
   "${core_symbol_candidates[0]}" \
   "${core_symbol_entries}" \
-  '^lib/net10\.0/AdamE\.AppNav\.pdb$' \
+  '^lib/net11\.0/AdamE\.AppNav\.pdb$' \
   'RouterNavigator.cs' \
   'Core'
 verify_symbol_archive \
   "${maui_symbol_candidates[0]}" \
   "${maui_symbol_entries}" \
-  '^lib/net10\.0(-android[^/]*|-ios[^/]*|-maccatalyst[^/]*)?/AdamE\.AppNav\.Maui\.pdb$' \
+  '^lib/net11\.0(-android[^/]*|-ios[^/]*|-maccatalyst[^/]*)?/AdamE\.AppNav\.Maui\.pdb$' \
   'MauiNavigationPresenter.cs' \
   'MAUI'
 verify_symbol_archive \
   "${ios_symbol_candidates[0]}" \
   "${ios_symbol_entries}" \
-  '^lib/net10\.0-ios[^/]*/AdamE\.AppNav\.iOS\.pdb$' \
+  '^lib/net11\.0-ios[^/]*/AdamE\.AppNav\.iOS\.pdb$' \
   'UIKitNavigationPresenter.cs' \
   'UIKit adapter'
 
 verify_symbol_archive \
   "${android_symbol_candidates[0]}" \
   "${android_symbol_entries}" \
-  '^lib/net10\.0-android[^/]*/AdamE\.AppNav\.Android\.pdb$' \
+  '^lib/net11\.0-android[^/]*/AdamE\.AppNav\.Android\.pdb$' \
   'AndroidNavigationPresenter.cs' \
   'Android adapter'
 
-echo 'Package assets match the supported .NET 10 public-preview contract.'
+echo 'Package assets match the supported .NET 11 public-preview contract.'

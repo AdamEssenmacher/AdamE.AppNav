@@ -24,7 +24,7 @@ logical navigation plan to visible UI.
 ```text
 Outer render hosts
   Glyphmere.Maui --------\
-  Glyphmere.Blazor -------+----> Glyphmere.Presentation (net10.0)
+  Glyphmere.Blazor -------+----> Glyphmere.Presentation (net11.0)
   Glyphmere.Avalonia ----/                  |
                                              v
                                     Glyphmere.Application
@@ -33,14 +33,14 @@ Outer render hosts
                                       Glyphmere.Domain
 
   Glyphmere.Maui -----------------> AdamE.AppNav.Maui
-  Glyphmere.Presentation ---------> AdamE.AppNav (net10.0)
+  Glyphmere.Presentation ---------> AdamE.AppNav (net11.0)
 ```
 
 The arrows show compile-time dependencies. Each outer host depends inward on
 the shared presentation project. The inner projects do not reference MAUI,
 Blazor, Avalonia, native platform target frameworks, or page types.
 
-`AdamE.AppNav` targets plain `net10.0`.
+`AdamE.AppNav` targets plain `net11.0`.
 `AdamE.AppNav.Maui` is the production adapter supplied by this preview.
 The diagram shows where another renderer
 could connect; AppNav does not currently ship production Blazor or Avalonia
@@ -123,7 +123,7 @@ the route table, planner, presenter, and optional initial state.
 The test presenter is deliberately small: `ApplyAsync` records or inspects the
 plan, and `ReconciliationRequested` can simulate a host-originated Back or
 branch change. Because the presenter does not create native controls, the test
-remains an ordinary `net10.0` test.
+remains an ordinary `net11.0` test.
 
 This level can verify, for example, that opening the Iron Sword selects
 Inventory, preserves `Inventory -> Weapons -> Iron Sword`, keeps the World Map

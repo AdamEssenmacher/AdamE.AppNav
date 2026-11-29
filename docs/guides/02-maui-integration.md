@@ -9,7 +9,7 @@ where a concrete domain example makes the boundary clearer.
 
 ## Choose project boundaries deliberately
 
-`AdamE.AppNav` targets plain `net10.0`; `AdamE.AppNav.Maui` owns the MAUI and
+`AdamE.AppNav` targets plain `net11.0`; `AdamE.AppNav.Maui` owns the MAUI and
 native target frameworks. A larger application can preserve that boundary in
 its own projects:
 
@@ -24,7 +24,7 @@ its own projects:
 The MAUI composition root joins the generated route table and logical model to
 the generated page module and native presenter. The inner project therefore
 does not need to reference a `Page` or a platform target such as
-`net10.0-ios`. This layering is optional; the minimal sample keeps everything
+`net11.0-ios`. This layering is optional; the minimal sample keeps everything
 together to reduce onboarding ceremony.
 
 Read [Application architecture and

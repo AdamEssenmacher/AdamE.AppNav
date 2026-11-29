@@ -190,7 +190,7 @@ jobs:
     name: Supported targets, analyzers, and packages
     runs-on: xcode-27
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v5
@@ -200,6 +200,8 @@ jobs:
         with:
           distribution: microsoft
           java-version: "21"
+      - name: Install Android SDK platform 37
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0"'
       - name: Install pinned MAUI workload set
         run: dotnet workload install maui
       - name: Build, analyze, pack, inspect, and consume
@@ -214,7 +216,7 @@ jobs:
     name: Mac Catalyst NativeAOT
     runs-on: xcode-27
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v5
@@ -240,6 +242,8 @@ jobs:
         with:
           distribution: microsoft
           java-version: "21"
+      - name: Install Android SDK platform 37
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0"'
       - run: dotnet workload install maui
       - run: eng/verify.sh native-android
       - uses: actions/upload-artifact@v7
@@ -252,7 +256,7 @@ jobs:
     name: iOS arm64 linked publish
     runs-on: xcode-27
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v5
@@ -276,7 +280,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 15
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
         with:
@@ -307,7 +311,7 @@ jobs:
     name: Mac Catalyst platform tests
     runs-on: xcode-27
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v5
@@ -325,7 +329,7 @@ jobs:
     name: iOS latest simulator platform tests
     runs-on: xcode-27
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     if: >-
       github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' &&
@@ -348,7 +352,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 30
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     if: >-
       github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' &&
@@ -392,6 +396,8 @@ jobs:
         with:
           distribution: microsoft
           java-version: "21"
+      - name: Install Android SDK platform 37
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0"'
       - run: dotnet workload install maui
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
@@ -433,6 +439,8 @@ jobs:
         with:
           distribution: microsoft
           java-version: "21"
+      - name: Install Android SDK platform 37
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0"'
       - run: dotnet workload install android
       - name: Enable KVM
         run: |
@@ -470,6 +478,8 @@ jobs:
         with:
           distribution: microsoft
           java-version: "21"
+      - name: Install Android SDK platform 37
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0"'
       - run: dotnet workload install maui
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:

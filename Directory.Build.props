@@ -16,7 +16,7 @@
         <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
         <PublishRepositoryUrl>true</PublishRepositoryUrl>
         <EmbedUntrackedSources>true</EmbedUntrackedSources>
-        <MauiVersion>10.0.90</MauiVersion>
+        <MauiVersion>11.0.0</MauiVersion>
         <AppNavDefaultVersion>0.1.0-preview.local</AppNavDefaultVersion>
         <AppNavReleaseTag Condition="'$(AppNavReleaseTag)' == '' And '$(GITHUB_REF_TYPE)' == 'tag'">$(GITHUB_REF_NAME)</AppNavReleaseTag>
         <AppNavReleaseVersion Condition="'$(AppNavReleaseTag)' != '' And $([System.String]::Copy('$(AppNavReleaseTag)').StartsWith('v'))">$([System.String]::Copy('$(AppNavReleaseTag)').Substring(1))</AppNavReleaseVersion>
