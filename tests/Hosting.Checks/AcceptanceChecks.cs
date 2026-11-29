@@ -8,8 +8,27 @@ internal static class AcceptanceChecks
 {
     internal static async Task RunAsync(OahuTestLoop loop, Func<Action, Task> dispatch)
     {
+        CheckAcknowledgementTimeoutRange();
         await RetirementAfterPublicationAsync(loop, dispatch);
         await UncertifiedCloseAsync(loop, dispatch);
+    }
+
+    private static void CheckAcknowledgementTimeoutRange()
+    {
+        var maxWholeMilliseconds = TimeSpan.FromMilliseconds(4_294_967_294);
+        using var presenter = new OahuNavigationPresenter(maxWholeMilliseconds + TimeSpan.FromTicks(1));
+
+        var tooLong = maxWholeMilliseconds + TimeSpan.FromMilliseconds(1);
+        try
+        {
+            using var invalid = new OahuNavigationPresenter(tooLong);
+        }
+        catch (ArgumentOutOfRangeException error) when (error.ParamName == "acknowledgementTimeout")
+        {
+            return;
+        }
+
+        throw new InvalidOperationException("The presenter accepted a timeout above the timer limit.");
     }
 
     private static async Task RetirementAfterPublicationAsync(OahuTestLoop loop, Func<Action, Task> dispatch)
