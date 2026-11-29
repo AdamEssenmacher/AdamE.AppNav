@@ -1,12 +1,11 @@
 plugins {
     id("com.android.library")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
     namespace = "com.adamessenmacher.appnav.probe"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         minSdk = 28
@@ -31,13 +30,8 @@ android {
 
 val appNavComposeKotlin = providers.gradleProperty("appNavComposeKotlin")
 
-kotlin {
-    sourceSets.named("main") {
-        kotlin.srcDir(rootProject.file(appNavComposeKotlin.get()))
-    }
-    compilerOptions {
-        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
-    }
+android.sourceSets.named("main") {
+    kotlin.directories += rootProject.file(appNavComposeKotlin.get()).absolutePath
 }
 
 val nugetPackages = providers.environmentVariable("NUGET_PACKAGES")

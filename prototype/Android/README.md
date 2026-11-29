@@ -2,11 +2,11 @@
 
 The probe renders AppNav's projection with Jetpack Compose Navigation 3. See the [Compose presenter guide](../../src/AdamE.AppNav.Compose/README.md) for the screen library and Activity integration, and the [shared presenter checks](../README.md) for transaction and mount lifetime coverage.
 
-Install the .NET 11 Android workload, Android SDK platform 37 for the managed host and platform 36 for the Gradle screen library, and JDK 21. The build script selects the repository's prototype SDK and builds AppNav core from this checkout. Set `OAHU_FEED` to a NuGet source containing OAHU preview `0.1.0-preview.t20261129165929.g55f15909`. The first build needs access to NuGet.org and the Gradle repositories.
+Install the .NET 11 Android workload, Android SDK platform 37, and JDK 21. The build script selects the repository's prototype SDK and builds AppNav core from this checkout. Set `OAHU_FEED` to a NuGet source containing OAHU preview `0.1.0-preview.t20261129165929.g55f15909`. The first build needs access to NuGet.org and the Gradle repositories.
 
 ## Compose unit tests
 
-With JDK 21, Android SDK platform 36, and the pinned `Oahu.Android` package in the NuGet global packages directory, run `./gradlew :screens:testDebugUnitTest` from `prototype/Android/Native`. Set `NUGET_PACKAGES` if you restored to a custom directory.
+With JDK 21, Android SDK platform 37, and the pinned `Oahu.Android` package in the NuGet global packages directory, run `./gradlew :screens:testDebugUnitTest` from `prototype/Android/Native`. Set `NUGET_PACKAGES` if you restored to a custom directory. Robolectric runs the tests on API 36.
 
 Release Confidence runs this suite when the GitHub Actions repository variable `OAHU_FEED` points to a NuGet source containing the pinned package. If the source requires authentication, set the `OAHU_FEED_CREDENTIALS` Actions secret using NuGet's `Username=…;Password=…` format. The job skips fork pull requests and runs after merge to `preview` when the feed is configured.
 
