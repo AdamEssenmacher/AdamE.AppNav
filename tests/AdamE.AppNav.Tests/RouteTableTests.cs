@@ -429,6 +429,51 @@ public sealed class RouteTableTests
         Assert.Equal("/docs/guides/install", table.Format(new DocsRoute("guides/install")));
     }
 
+    [Theory]
+    [InlineData("/docs/a%2Fb/c", UriKind.Relative)]
+    [InlineData("https://app.example/docs/a/b%2fc", UriKind.Absolute)]
+    [InlineData("/docs/%2F", UriKind.Relative)]
+    public void CatchAllRejectsSlashesEncodedWithinCapturedSegments(string input, UriKind kind)
+    {
+        var table = RouteTable.Create(routes => routes.Map(
+            "/docs/{*path}",
+            match => new DocsRoute(match.Path("path")),
+            format => format.PathParam("path", route => route.Path)));
+
+        RouteMatchResult result = table.Match(new Uri(input, kind));
+
+        Assert.False(result.IsSuccess);
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == "route.not_matched");
+    }
+
+    [Theory]
+    [InlineData("/docs/a/b/c", "a/b/c")]
+    [InlineData("/docs/a%252Fb/c", "a%2Fb/c")]
+    public void CatchAllRoundTripsSeparatorsAndLiteralPercentEscapes(string path, string value)
+    {
+        var table = RouteTable.Create(routes => routes.Map(
+            "/docs/{*path}",
+            match => new DocsRoute(match.Path("path")),
+            format => format.PathParam("path", route => route.Path)));
+
+        var route = Assert.IsType<DocsRoute>(table.Match(new Uri(path, UriKind.Relative)).Route);
+
+        Assert.Equal(value, route.Path);
+        Assert.Equal(path, table.Format(route));
+    }
+
+    [Fact]
+    public void CatchAllAllowsEncodedSlashesInPrecedingParameters()
+    {
+        var template = RouteTemplate.Parse("/docs/{id}/{*path}");
+        var values = Assert.IsAssignableFrom<IReadOnlyDictionary<string, string>>(
+            template.Match("/docs/a%2Fb/c/d"));
+
+        Assert.Equal("a/b", values["id"]);
+        Assert.Equal("c/d", values["path"]);
+        Assert.Equal("/docs/a%2Fb/c/d", template.Format(values));
+    }
+
     [Fact]
     public void RepeatedQueryParamsCanBeReadAndFormatted()
     {
