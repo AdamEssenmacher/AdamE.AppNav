@@ -281,6 +281,13 @@ internal sealed class RouterNavigator : IRouterNavigator
 
     public ValueTask DisposeAsync()
     {
+        if (HasActiveOperationInContext(CurrentOperationContext.Value))
+        {
+            return ValueTask.FromException(new InvalidOperationException(
+                "DisposeAsync cannot be called from an active operation on the same RouterNavigator. " +
+                "Await disposal after the operation has completed."));
+        }
+
         Task shutdown = StartShutdown();
         return shutdown.IsCompletedSuccessfully ? ValueTask.CompletedTask : new ValueTask(shutdown);
     }
@@ -838,19 +845,27 @@ internal sealed class RouterNavigator : IRouterNavigator
         }
 
         RouterOperationContext? current = CurrentOperationContext.Value;
-        for (RouterOperationContext? candidate = current; candidate is not null; candidate = candidate.Parent)
+        if (HasActiveOperationInContext(current))
         {
-            if (ReferenceEquals(candidate.ActiveNavigator, this))
-            {
-                throw new InvalidOperationException(
-                    "Reentrant router operations are not supported. NavigateAsync, BackAsync, and ReconcileAsync " +
-                    "cannot be called on the same RouterNavigator until its current operation has completed.");
-            }
+            throw new InvalidOperationException(
+                "Reentrant router operations are not supported. NavigateAsync, BackAsync, and ReconcileAsync " +
+                "cannot be called on the same RouterNavigator until its current operation has completed.");
         }
 
         var context = new RouterOperationContext(this, current);
         CurrentOperationContext.Value = context;
         return context;
+    }
+
+    private bool HasActiveOperationInContext(RouterOperationContext? current)
+    {
+        for (RouterOperationContext? candidate = current; candidate is not null; candidate = candidate.Parent)
+        {
+            if (ReferenceEquals(candidate.ActiveNavigator, this))
+                return true;
+        }
+
+        return false;
     }
 
     private void ExitOperation(
