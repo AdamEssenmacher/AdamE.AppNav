@@ -3481,13 +3481,15 @@ internal sealed class MauiNavigationPresenter :
     private void WritePageLifecycle(
         NavigationDiagnosticEventKind kind,
         Page page,
-        string message)
+        string message,
+        string? handlerName = null)
     {
-        _diagnostics.Write(
+        _diagnostics.WriteLazy(
             kind,
             LifecycleOperationId(),
             message,
-            PageDiagnosticData(page));
+            (page, handlerName),
+            static state => PageDiagnosticData(state.page, state.handlerName));
     }
 
     private void WriteHandlerLifecycle(
@@ -3496,17 +3498,10 @@ internal sealed class MauiNavigationPresenter :
         string handlerName,
         string message)
     {
-        var data = PageDiagnosticData(page);
-        data[NavigationDiagnosticDataKeys.HandlerName] = handlerName;
-
-        _diagnostics.Write(
-            kind,
-            LifecycleOperationId(),
-            message,
-            data);
+        WritePageLifecycle(kind, page, message, handlerName);
     }
 
-    private Dictionary<string, object?> PageDiagnosticData(Page page)
+    private static Dictionary<string, object?> PageDiagnosticData(Page page, string? handlerName)
     {
         var data = new Dictionary<string, object?>
         {
@@ -3522,6 +3517,8 @@ internal sealed class MauiNavigationPresenter :
             GetPresentationOwnerRouteEntryId(page));
         AddIfPresent(data, NavigationDiagnosticDataKeys.PresentationPageKey, GetPresentationPageKey(page));
         AddIfPresent(data, NavigationDiagnosticDataKeys.ModalId, GetModalId(page));
+        if (handlerName is not null)
+            data[NavigationDiagnosticDataKeys.HandlerName] = handlerName;
 
         return data;
     }
