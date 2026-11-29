@@ -100,7 +100,7 @@ internal static class SymbolFacts
         return type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
     }
 
-    public static string FormatterTypeName(ITypeSymbol type)
+    public static string TypeNameWithNullability(ITypeSymbol type)
     {
         return type.ToDisplayString(FullyQualifiedNullableTypeFormat);
     }
@@ -108,7 +108,7 @@ internal static class SymbolFacts
     public static string CastConstructorArgument(ITypeSymbol parameterType, string expression)
     {
         // A dynamic argument would defer overload resolution to runtime.
-        string typeName = parameterType.TypeKind == TypeKind.Dynamic ? "object?" : FormatterTypeName(parameterType);
+        string typeName = parameterType.TypeKind == TypeKind.Dynamic ? "object?" : TypeNameWithNullability(parameterType);
         return "(" + typeName + ")(" + expression + ")";
     }
 

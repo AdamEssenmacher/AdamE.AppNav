@@ -376,7 +376,10 @@ public sealed class RouteEntryLeaseRegistry
             {
                 try
                 {
-                    await work().ConfigureAwait(false);
+                    // The host dispatcher may invoke this delegate without the caller's execution context.
+                    using (new ShutdownCallbackScope(this))
+                        await work().ConfigureAwait(false);
+
                     finished.TrySetResult();
                 }
                 catch (Exception ex)

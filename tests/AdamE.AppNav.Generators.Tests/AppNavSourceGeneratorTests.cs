@@ -107,40 +107,6 @@ public sealed class AppNavSourceGeneratorTests
     }
 
     [Fact]
-    public void RouteFactoryBindsSelectedConstructorWithNullDefault()
-    {
-        const string source = """
-            using System;
-            using AdamE.AppNav;
-            using AdamE.AppNav.Routing;
-
-            namespace Commerce.Sample;
-
-            [AppNavRoute("/routes/{id}")]
-            public sealed record TestRoute : AppRoute
-            {
-                public TestRoute(int id, object? value = null) => (Id, Picked) = (id, "object");
-                public TestRoute(int id, Uri? url) => (Id, Picked) = (id, "uri");
-
-                public int Id { get; }
-                public string Picked { get; }
-            }
-            """;
-
-        GeneratorResult result = RunGenerator(source);
-
-        Assert.Empty(result.GeneratorDiagnostics);
-        Assembly assembly = Emit(result.Compilation);
-        Type generatedType = assembly.GetRequiredType("Commerce.Sample.AppNavGenerated");
-        var table = Assert.IsType<RouteTable>(generatedType.GetMethod("CreateRouteTable", Type.EmptyTypes)!.Invoke(null, null));
-        RouteMatchResult match = table.Match(new Uri("/routes/5", UriKind.Relative));
-
-        Assert.True(match.IsSuccess);
-        AppRoute route = match.Route!;
-        Assert.Equal("object", route.GetType().GetProperty("Picked")!.GetValue(route));
-    }
-
-    [Fact]
     public void NoUsableConstructorDiagnosticOmitsPeriodWithoutRequiredMemberGuidance()
     {
         const string source = """
@@ -160,6 +126,118 @@ public sealed class AppNavSourceGeneratorTests
             .Select(static diagnostic => diagnostic.GetMessage())
             .Distinct());
         Assert.Equal("Route 'Commerce.Sample.TestRoute' does not expose a public constructor compatible with route template '/routes/{id}'", message);
+    }
+
+    [Theory]
+    [InlineData("object? x = null", "Uri? y")]
+    [InlineData("short x = 1", "int y")]
+    [InlineData("object? x = null", "Uri? x")]
+    [InlineData("dynamic? x = null", "Uri? x")]
+    public void GeneratedRouteUsesSameConstructorAsFluentForDefaults(string selected, string rejected)
+    {
+        string source = $$"""
+            using System;
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            namespace Commerce.Sample;
+
+            [AppNavRoute("/r/{id}")]
+            public sealed record R : AppRoute
+            {
+                public R(int id, {{selected}}) { Id = id; Picked = "selected"; }
+                public R(int id, {{rejected}}) { Id = id; Picked = "rejected"; }
+                public int Id { get; }
+                public string Picked { get; }
+            }
+
+            public static class Fluent
+            {
+                public static RouteTable Create() => RouteTable.Create(routes => routes.MapRoute<R>("/r/{id}"));
+            }
+            """;
+
+        AssertGeneratedAndFluentUseSelectedConstructor(RunGenerator(source), "/r/5");
+    }
+
+    [Fact]
+    public void GeneratedRouteUsesSameConstructorAsFluentForCollectionQuery()
+    {
+        const string source = """
+            using System;
+            using System.Collections.Generic;
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            namespace Commerce.Sample;
+
+            [AppNavRoute("/r/{id}")]
+            [AppNavQuery(nameof(Tags))]
+            public sealed record R : AppRoute
+            {
+                public R(int id, IReadOnlyList<string>? tags = null) { Id = id; Tags = tags; Picked = "selected"; }
+                public R(int id, string[]? other) { Id = id; Tags = other; Picked = "rejected"; }
+                public int Id { get; }
+                public IReadOnlyList<string>? Tags { get; }
+                public string Picked { get; }
+            }
+
+            public static class Fluent
+            {
+                public static RouteTable Create() => RouteTable.Create(routes =>
+                    routes.MapRoute<R>("/r/{id}", route => route.Query(value => value.Tags)));
+            }
+            """;
+
+        AssertGeneratedAndFluentUseSelectedConstructor(RunGenerator(source), "/r/5?tags=blue&tags=green");
+    }
+
+    [Fact]
+    public void GeneratedRouteDoesNotWarnForObliviousConstructorArguments()
+    {
+        const string source = """
+            #nullable disable
+            using System;
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            namespace Commerce.Sample;
+
+            [AppNavRoute("/r/{id}")]
+            [AppNavQuery(nameof(Tag))]
+            public sealed record R(int Id, string Tag = null, Uri Other = null, dynamic Value = null) : AppRoute;
+            """;
+
+        GeneratorResult result = RunGenerator(source);
+        Assert.Empty(result.Compilation.GetDiagnostics().Where(static diagnostic =>
+            diagnostic.Severity is DiagnosticSeverity.Warning or DiagnosticSeverity.Error &&
+            diagnostic.Location.SourceTree?.FilePath.EndsWith("AppNavRoutes.g.cs", StringComparison.Ordinal) == true));
+        _ = Emit(result.Compilation);
+    }
+
+    [Fact]
+    public void RejectedOverloadsDoNotMakeGeneratedConstructorCallAmbiguous()
+    {
+        const string source = """
+            using System;
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            namespace Commerce.Sample;
+
+            [AppNavRoute("/r/{id}")]
+            public sealed record R : AppRoute
+            {
+                public R(int id, object? x = null) { Id = id; }
+                public R(int id, Uri? x) { Id = id; }
+                public R(int id, string? x) { Id = id; }
+                public int Id { get; }
+            }
+            """;
+
+        GeneratorResult result = RunGenerator(source);
+        Assert.Empty(result.GeneratorDiagnostics.Where(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+        _ = Emit(result.Compilation);
     }
 
     [Fact]
@@ -311,6 +389,60 @@ public sealed class AppNavSourceGeneratorTests
 
         Assert.False(match.IsSuccess);
         Assert.Contains(match.Diagnostics, static diagnostic => diagnostic.Code == "route.value.invalid");
+    }
+
+    [Theory]
+    [InlineData("/since", "/since?Since=42")]
+    [InlineData("/since/{since?}", "/since/42")]
+    public void GeneratedRouteTablePreservesDateTimeConstantDefaults(string template, string presentUri)
+    {
+        string queryAttribute = template == "/since" ? "[AppNavQuery(nameof(Since))]" : "";
+        string source = $$"""
+            using System;
+            using System.Globalization;
+            using System.Runtime.CompilerServices;
+            using System.Runtime.InteropServices;
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            namespace Commerce.Sample;
+
+            [AppNavRoute("{{template}}")]
+            {{queryAttribute}}
+            public sealed record SinceRoute([Optional, DateTimeConstant(123456789)] DateTime Since) : AppRoute;
+
+            public static partial class AppNavGenerated
+            {
+                public static RouteTable CreateConfiguredRouteTable()
+                {
+                    return CreateRouteTable(routes => routes.AddValueCodec<DateTime>(
+                        value => new DateTime(long.Parse(value, CultureInfo.InvariantCulture), DateTimeKind.Utc),
+                        value => value.Ticks.ToString(CultureInfo.InvariantCulture)));
+                }
+            }
+            """;
+
+        GeneratorResult result = RunGenerator(source);
+        Assert.Contains(result.GeneratorDiagnostics, static diagnostic =>
+            diagnostic.Id == "APPNAV011" && diagnostic.Severity == DiagnosticSeverity.Warning);
+        Assert.Contains("routes.RequireValueCodec<global::System.DateTime>()", result.GeneratedSource);
+        Assembly assembly = Emit(result.Compilation);
+        Type generatedType = assembly.GetRequiredType("Commerce.Sample.AppNavGenerated");
+        var table = Assert.IsType<RouteTable>(
+            generatedType.GetMethod("CreateConfiguredRouteTable")!.Invoke(null, null));
+
+        foreach (var (uri, ticks, kind) in new[]
+        {
+            ("/since", 123456789L, DateTimeKind.Unspecified),
+            (presentUri, 42L, DateTimeKind.Utc)
+        })
+        {
+            RouteMatchResult match = table.Match(new Uri(uri, UriKind.Relative));
+            Assert.True(match.IsSuccess);
+            var since = Assert.IsType<DateTime>(match.Route!.GetType().GetProperty("Since")!.GetValue(match.Route));
+            Assert.Equal(ticks, since.Ticks);
+            Assert.Equal(kind, since.Kind);
+        }
     }
 
     [Fact]
@@ -1525,6 +1657,54 @@ public sealed class AppNavSourceGeneratorTests
             Assert.Equal(expectedDiagnosticId, Assert.Single(diagnostics).Id);
     }
 
+    [Theory]
+    [InlineData("T Id", "where T : class", true)]
+    [InlineData("T Id", "where T : notnull", true)]
+    [InlineData("T Id", "where T : System.IComparable", true)]
+    [InlineData("T Id", "where T : System.IComparable?", true)]
+    [InlineData("T Id", "", false)]
+    [InlineData("T Id", "where T : class?", false)]
+    [InlineData("T? Id", "where T : class", false)]
+    [InlineData("[param: MaybeNullWhen(false)] T Id", "where T : class", false)]
+    [InlineData("[param: NotNull] T? Id", "where T : class", true)]
+    [InlineData("T Id", "where T : class", true, "disable")]
+    [InlineData("T Id", "", true, "disable annotations")]
+    public void GenericOptionalPathDiagnosticAgreesWithConventionBinder(
+        string parameter, string constraint, bool rejectsMissing, string nullableContext = "enable")
+    {
+        string source = $$"""
+            #nullable {{nullableContext}}
+            using System.Diagnostics.CodeAnalysis;
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            public sealed record TestRoute<T>({{parameter}}) : AppRoute {{constraint}};
+            public static class Routes
+            {
+                public static RouteTable Create() =>
+                    RouteTable.Create(routes => routes.MapRoute<TestRoute<string>>("/{id?}"));
+            }
+            """;
+
+        CSharpCompilation compilation = CreateCompilation("GenericRoutes", source);
+        using var stream = new MemoryStream();
+        var emitted = compilation.Emit(stream);
+        Assert.True(emitted.Success, string.Join(Environment.NewLine, emitted.Diagnostics));
+        var create = Assembly.Load(stream.ToArray()).GetType("Routes")!
+            .GetMethod("Create")!.CreateDelegate<Func<RouteTable>>();
+
+        if (rejectsMissing)
+            Assert.Throws<InvalidOperationException>(() => create());
+        else
+            Assert.NotNull(create());
+
+        var diagnostics = RunFluentAnalyzer(source);
+        if (rejectsMissing)
+            Assert.Equal("APPNAV014", Assert.Single(diagnostics).Id);
+        else
+            Assert.Empty(diagnostics);
+    }
+
     [Fact]
     public void FluentAnalyzerAllowsQueryConfiguredConstructorParameters()
     {
@@ -1576,6 +1756,26 @@ public sealed class AppNavSourceGeneratorTests
         ImmutableArray<Diagnostic> diagnostics = RunFluentAnalyzer(source);
 
         Assert.DoesNotContain(diagnostics, static diagnostic => diagnostic.Id == "APPNAV001");
+    }
+
+    private static void AssertGeneratedAndFluentUseSelectedConstructor(
+        GeneratorResult result,
+        string relativeUri)
+    {
+        Assembly assembly = Emit(result.Compilation);
+        var generated = Assert.IsType<RouteTable>(assembly.GetRequiredType("Commerce.Sample.AppNavGenerated")
+            .GetMethod("CreateRouteTable", Type.EmptyTypes)!.Invoke(null, null));
+        var fluent = Assert.IsType<RouteTable>(assembly.GetRequiredType("Commerce.Sample.Fluent")
+            .GetMethod("Create")!.Invoke(null, null));
+        var uri = new Uri(relativeUri, UriKind.Relative);
+        PropertyInfo picked = assembly.GetRequiredType("Commerce.Sample.R").GetProperty("Picked")!;
+
+        foreach (RouteTable table in new[] { generated, fluent })
+        {
+            RouteMatchResult match = table.Match(uri);
+            Assert.True(match.IsSuccess);
+            Assert.Equal("selected", picked.GetValue(match.Route));
+        }
     }
 
     private static GeneratorResult RunGenerator(
@@ -1683,6 +1883,7 @@ public sealed class AppNavSourceGeneratorTests
         [
             MetadataReference.CreateFromFile(typeof(AppRoute).Assembly.Location),
             MetadataReference.CreateFromFile(typeof(RouteTable).Assembly.Location),
+            MetadataReference.CreateFromFile(typeof(System.Linq.Expressions.Expression).Assembly.Location),
         ];
 
         return explicitReferences

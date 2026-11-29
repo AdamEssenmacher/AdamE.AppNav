@@ -238,10 +238,11 @@ Router disposal follows this order:
 
 Await router disposal outside the work it waits for. Calling `DisposeAsync`
 from an active operation on the same navigator, such as from its presenter,
-planner, or navigation policy, fails with `InvalidOperationException` before
-shutdown starts. The router owner can await disposal after the operation
-returns. Presentation settlement callbacks and lease releases must also return
-without awaiting disposal because shutdown waits for them.
+planner, or navigation policy, fails with `InvalidOperationException`.
+Presentation settlement, lease release, and `OnRetired` callbacks on that
+navigator also receive this exception before the call can start or join
+shutdown. The router owner can await disposal after the operation or callback
+returns.
 
 Shutdown has no timeout. If disposal is still waiting after
 `RouterNavigatorFactoryOptions.EntryLeaseShutdownWarningDelay` (five seconds by
