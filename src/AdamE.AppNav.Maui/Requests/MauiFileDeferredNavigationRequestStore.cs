@@ -19,7 +19,7 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
     private readonly TimeSpan _maximumRequestAge;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly SemaphoreSlim _replayGate = new(1, 1);
-    private readonly List<StoredRequest> _requests = [];
+    private readonly List<StoredDeferredNavigationRequest> _requests = [];
     private readonly HashSet<RouterNavigationRequest> _deduped = new(MauiNavigationRequestEquivalenceComparer.Instance);
     private readonly HashSet<Guid> _activeReplayRequestIds = [];
     private long _clearVersion;
@@ -82,11 +82,11 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
                 int existingIndex = _requests.FindIndex(entry =>
                     MauiNavigationRequestEquivalenceComparer.Instance.Equals(entry.Request, canonicalRequest));
                 System.Diagnostics.Debug.Assert(existingIndex >= 0);
-                StoredRequest existing = _requests[existingIndex];
+                StoredDeferredNavigationRequest existing = _requests[existingIndex];
                 if (_activeReplayRequestIds.Contains(existing.Id))
                 {
-                    StoredRequest[] renewed = _requests.ToArray();
-                    renewed[existingIndex] = new StoredRequest(Guid.NewGuid(), canonicalRequest);
+                    StoredDeferredNavigationRequest[] renewed = _requests.ToArray();
+                    renewed[existingIndex] = new StoredDeferredNavigationRequest(Guid.NewGuid(), canonicalRequest);
                     PersistResult renewal = await PersistAsync(renewed, cancellationToken).ConfigureAwait(false);
                     ReplaceInMemory(renewal.Requests);
                 }
@@ -94,8 +94,8 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
                 return;
             }
 
-            var entry = new StoredRequest(Guid.NewGuid(), canonicalRequest);
-            StoredRequest[] projected = _requests
+            var entry = new StoredDeferredNavigationRequest(Guid.NewGuid(), canonicalRequest);
+            StoredDeferredNavigationRequest[] projected = _requests
                 .Append(entry)
                 .ToArray();
             PersistResult persisted = await PersistAsync(projected, cancellationToken).ConfigureAwait(false);
@@ -117,8 +117,9 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
             try
             {
                 await EnsureFreshPendingRequestsAsync(cancellationToken).ConfigureAwait(false);
-                StoredRequest[] snapshot = _requests.ToArray();
-                var lease = new ReplayLease(this, snapshot);
+                StoredDeferredNavigationRequest[] snapshot = _requests.ToArray();
+                var lease = new DeferredNavigationRequestReplayLease(
+                    snapshot, AcknowledgeAsync, ReleaseReplayLeaseAsync, () => Volatile.Read(ref _clearVersion));
                 _activeReplayRequestIds.UnionWith(snapshot.Select(static entry => entry.Id));
                 return lease;
             }
@@ -207,8 +208,8 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
         // Rewrite every successfully restored schema-3 document through the current serializer.
         // This removes unknown legacy fields (including raw transport/provenance values) instead
         // of leaving them on disk merely because the known request data was otherwise valid.
-        StoredRequest[] pendingRequests = restoredRequests
-            .Select(static request => new StoredRequest(Guid.NewGuid(), request))
+        StoredDeferredNavigationRequest[] pendingRequests = restoredRequests
+            .Select(static request => new StoredDeferredNavigationRequest(Guid.NewGuid(), request))
             .ToArray();
         PersistResult persisted = await PersistAsync(pendingRequests, cancellationToken, deduplicate: true)
             .ConfigureAwait(false);
@@ -316,13 +317,13 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
     }
 
     private async Task<PersistResult> PersistAsync(
-        IReadOnlyList<StoredRequest> requests,
+        IReadOnlyList<StoredDeferredNavigationRequest> requests,
         CancellationToken cancellationToken,
         bool deduplicate = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         PersistSelection selection = SelectForPersistence(requests, _timeProvider.GetUtcNow(), deduplicate);
-        StoredRequest[] retained = selection.Requests;
+        StoredDeferredNavigationRequest[] retained = selection.Requests;
         var fileOverflowCount = 0;
         byte[]? serialized = null;
 
@@ -440,7 +441,7 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
                 return;
             }
 
-            StoredRequest[] projected = _requests
+            StoredDeferredNavigationRequest[] projected = _requests
                 .Where(entry => entry.Id != id)
                 .ToArray();
             PersistResult persisted = await PersistAsync(projected, cancellationToken).ConfigureAwait(false);
@@ -477,14 +478,14 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
     }
 
     private PersistSelection SelectForPersistence(
-        IReadOnlyList<StoredRequest> requests,
+        IReadOnlyList<StoredDeferredNavigationRequest> requests,
         DateTimeOffset now,
         bool deduplicate = false)
     {
         DateTimeOffset oldestAllowed = _maximumRequestAge >= now - DateTimeOffset.MinValue
             ? DateTimeOffset.MinValue
             : now - _maximumRequestAge;
-        StoredRequest[] fresh = requests
+        StoredDeferredNavigationRequest[] fresh = requests
             .Where(stored => stored.Request.Timestamp >= oldestAllowed)
             .ToArray();
         int expiredCount = requests.Count - fresh.Length;
@@ -496,17 +497,17 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
         }
 
         int overflowCount = Math.Max(0, fresh.Length - _maximumPendingRequests);
-        StoredRequest[] retained = overflowCount == 0
+        StoredDeferredNavigationRequest[] retained = overflowCount == 0
             ? fresh
             : fresh[overflowCount..];
 
         return new PersistSelection(retained, expiredCount, overflowCount);
     }
 
-    private void ReplaceInMemory(IReadOnlyList<StoredRequest> requests)
+    private void ReplaceInMemory(IReadOnlyList<StoredDeferredNavigationRequest> requests)
     {
         ResetInMemory();
-        foreach (StoredRequest stored in requests)
+        foreach (StoredDeferredNavigationRequest stored in requests)
         {
             _requests.Add(stored);
             _deduped.Add(stored.Request);
@@ -579,75 +580,12 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
         }
     }
 
-    private sealed record StoredRequest(Guid Id, RouterNavigationRequest Request);
-
     private sealed record PersistSelection(
-        StoredRequest[] Requests,
+        StoredDeferredNavigationRequest[] Requests,
         int ExpiredCount,
         int OverflowCount);
 
-    private sealed record PersistResult(StoredRequest[] Requests);
-
-    private sealed class ReplayLease : IDeferredNavigationRequestLease
-    {
-        private readonly MauiFileDeferredNavigationRequestStore _owner;
-        private readonly StoredRequest[] _entries;
-        private readonly long _clearVersion;
-        private readonly SemaphoreSlim _operationGate = new(1, 1);
-        private readonly bool[] _acknowledged;
-        private int _disposeStarted;
-
-        public ReplayLease(MauiFileDeferredNavigationRequestStore owner, StoredRequest[] entries)
-        {
-            _owner = owner;
-            _entries = entries;
-            _clearVersion = owner._clearVersion;
-            _acknowledged = new bool[entries.Length];
-            Requests = Array.AsReadOnly(entries.Select(static entry => entry.Request).ToArray());
-        }
-
-        public IReadOnlyList<RouterNavigationRequest> Requests { get; }
-
-        public bool IsInvalidated => _clearVersion != Volatile.Read(ref _owner._clearVersion);
-
-        public async ValueTask AcknowledgeAsync(
-            int requestIndex,
-            CancellationToken cancellationToken = default)
-        {
-            await _operationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
-            {
-                ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposeStarted) != 0, this);
-                if ((uint)requestIndex >= (uint)_entries.Length)
-                    throw new ArgumentOutOfRangeException(nameof(requestIndex));
-                if (_acknowledged[requestIndex])
-                    throw new InvalidOperationException("The deferred request has already been acknowledged.");
-
-                await _owner.AcknowledgeAsync(_entries[requestIndex].Id, cancellationToken).ConfigureAwait(false);
-                _acknowledged[requestIndex] = true;
-            }
-            finally
-            {
-                _operationGate.Release();
-            }
-        }
-
-        public async ValueTask DisposeAsync()
-        {
-            if (Interlocked.Exchange(ref _disposeStarted, 1) != 0)
-                return;
-
-            await _operationGate.WaitAsync().ConfigureAwait(false);
-            try
-            {
-                await _owner.ReleaseReplayLeaseAsync().ConfigureAwait(false);
-            }
-            finally
-            {
-                _operationGate.Release();
-            }
-        }
-    }
+    private sealed record PersistResult(StoredDeferredNavigationRequest[] Requests);
 
     private sealed class MauiNavigationRequestEquivalenceComparer : IEqualityComparer<RouterNavigationRequest>
     {
