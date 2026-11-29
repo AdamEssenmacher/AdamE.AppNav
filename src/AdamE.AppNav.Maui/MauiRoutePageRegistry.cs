@@ -55,16 +55,6 @@ public sealed class MauiRoutePageRegistry
         return this;
     }
 
-    internal void Apply(MauiRoutePageRegistry other)
-    {
-        ArgumentNullException.ThrowIfNull(other);
-
-        foreach (var (routeType, factory) in other._pageFactories)
-        {
-            AddMapping(routeType, factory);
-        }
-    }
-
     internal bool TryCreatePage(IServiceProvider services, RouteEntry entry, out Page page)
     {
         var routeType = entry.Route.GetType();
