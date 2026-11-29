@@ -4,6 +4,16 @@ The managed host targets .NET 11 for iOS. The Swift package provides an iOS 17+ 
 
 The floor follows the pinned OAHU runtime, which requires iOS 17. The sources also build for iOS 16, and the floor drops to 16 with the move to an OAHU runtime that declares `.iOS(.v16)`. The zoom and `.native(style)` transitions need iOS 18. On earlier releases they fall back to the automatic push. Splits use `NavigationSplitView(preferredCompactColumn:)` and need iOS 17 whatever the package floor: on an earlier release the host does not report `PresentsSplits`, so the presenter refuses a split before it stages anything. The simulator suite runs at iOS 18 and later. It doesn't cover iOS 16 or 17.
 
+## Check iOS 16 source compatibility
+
+On a Mac with Xcode, run the floor check against an iOS 16-capable `OahuRuntime` Swift package. Use the runtime revision pinned in [Release Confidence](../../.github/workflows/release-confidence.yml) to match CI.
+
+```sh
+OAHU_RUNTIME_SWIFT=/path/to/OahuRuntime bash eng/check-swiftui-ios16.sh
+```
+
+The check compiles the renderer and Swift runtime for the arm64 iOS Simulator at a 16.0 deployment target. It uses a temporary copy of the Swift package. To enable the CI job, set the repository Actions variable `APPNAV_SWIFTUI_IOS16_CI` to `true` and set the Actions secret `OAHU_RUNTIME_READ_TOKEN` to a token with read-only contents access to `AdamEssenmacher/AdamE.Oahu`. The job skips pull requests from forks. Runtime coverage of the iOS 16 fallbacks requires an iOS 16 simulator or device.
+
 ## Integrate
 
 1. Reference [AdamE.AppNav.SwiftUI.csproj](AdamE.AppNav.SwiftUI.csproj) from the iOS app or use the `AdamE.AppNav.SwiftUI` NuGet package. The package includes its SwiftPM manifest and sources under `native/Swift`. Add [the Swift package](Swift/Package.swift) to the app's OAHU screens package. When using a packed NuGet artifact, find the Swift package at `native/Swift` inside it. Both Swift packages resolve `OahuRuntime` from `OAHU_RUNTIME_SWIFT` when set. Otherwise they look for the pinned OAHU package under `NUGET_PACKAGES`, which defaults to `~/.nuget/packages`. Set `OAHU_RUNTIME_SWIFT` explicitly when the build process cannot see your configured NuGet package directory.
