@@ -889,8 +889,11 @@ public sealed class AppNavStartupServiceTests
             Equals(exceptionType, typeof(JsonException).FullName));
     }
 
-    [Fact]
-    public async Task StartAsync_InvalidFileDeferredRequestStore_QuarantinesAndRunsFallback()
+    [Theory]
+    [InlineData("{not-json")]
+    [InlineData("{\"schemaVersion\":\"3\"}")]
+    [InlineData("{\"schemaVersion\":null}")]
+    public async Task StartAsync_InvalidFileDeferredRequestStore_QuarantinesAndRunsFallback(string contents)
     {
         var diagnostics = new NavigationDiagnostics();
         var events = new ConcurrentQueue<NavigationDiagnosticEvent>();
@@ -903,7 +906,7 @@ public sealed class AppNavStartupServiceTests
 
         try
         {
-            await File.WriteAllTextAsync(path, "{not-json");
+            await File.WriteAllTextAsync(path, contents);
             var deferredStore = new MauiFileDeferredNavigationRequestStore(
                 routes,
                 new MauiFileDeferredNavigationRequestStoreOptions
