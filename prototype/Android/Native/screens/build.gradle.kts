@@ -42,8 +42,8 @@ kotlin {
 
 val nugetPackages = providers.environmentVariable("NUGET_PACKAGES")
     .orElse("${System.getProperty("user.home")}/.nuget/packages")
-val oahuAndroid = nugetPackages.map {
-    "$it/oahu.android/0.1.0-preview.g7a56b3ba/lib/net11.0-android37.0"
+val oahuAndroid = nugetPackages.zip(providers.gradleProperty("oahuAndroidVersion")) { packages, version ->
+    "$packages/oahu.android/$version/lib/net11.0-android37.0"
 }
 
 dependencies {
