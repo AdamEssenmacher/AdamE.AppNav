@@ -480,6 +480,41 @@ public sealed class AppNavSourceGeneratorTests
         Assert.Equal(BitConverter.SingleToInt32Bits(0.1f), BitConverter.SingleToInt32Bits(ratio));
     }
 
+    [Theory]
+    [InlineData("-0.0d", "-0.0f", long.MinValue, int.MinValue)]
+    [InlineData("0d", "0f", 0L, 0)]
+    public void GeneratedRouteTablePreservesSignedZeroDefaults(
+        string doubleDefault, string floatDefault, long expectedDoubleBits, int expectedFloatBits)
+    {
+        string source = $$"""
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            namespace Commerce.Sample;
+
+            [AppNavRoute("/defaults")]
+            [AppNavQuery(nameof(Offset))]
+            [AppNavQuery(nameof(Ratio))]
+            public sealed record DefaultsRoute(double Offset = {{doubleDefault}}, float Ratio = {{floatDefault}}) : AppRoute;
+            """;
+
+        GeneratorResult result = RunGenerator(source);
+        Assert.Contains(doubleDefault, result.GeneratedSource);
+        Assert.Contains(floatDefault, result.GeneratedSource);
+
+        Assembly assembly = Emit(result.Compilation);
+        Type generatedType = assembly.GetRequiredType("Commerce.Sample.AppNavGenerated");
+        var table = Assert.IsType<RouteTable>(generatedType.GetMethod("CreateRouteTable", Type.EmptyTypes)!.Invoke(null, null));
+        RouteMatchResult match = table.Match(new Uri("/defaults", UriKind.Relative));
+
+        Assert.True(match.IsSuccess);
+        Type routeType = assembly.GetRequiredType("Commerce.Sample.DefaultsRoute");
+        double offset = Assert.IsType<double>(routeType.GetProperty("Offset")!.GetValue(match.Route));
+        float ratio = Assert.IsType<float>(routeType.GetProperty("Ratio")!.GetValue(match.Route));
+        Assert.Equal(expectedDoubleBits, BitConverter.DoubleToInt64Bits(offset));
+        Assert.Equal(expectedFloatBits, BitConverter.SingleToInt32Bits(ratio));
+    }
+
     [Fact]
     public void GeneratedRouteTableReturnsFailedMatchForNumericOverflows()
     {
