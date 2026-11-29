@@ -8,6 +8,7 @@ public struct ShellScreen: View {
     @State private var animationEvidence = "Waiting for native animation"
     @State private var releasedReview = false
     @State private var gesturesBegan = 0
+    @State private var observedSettledStackRestore = false
     @State private var showsHostCover = false
     @State private var showsCenterOverlay = false
     @State private var callbackGeneration = 0
@@ -22,6 +23,13 @@ public struct ShellScreen: View {
 
     private var testsCallbackReplacement: Bool {
         ProcessInfo.processInfo.arguments.contains("--probe-replace-callbacks")
+    }
+
+    private var cancelledBackPathReplay: CancelledBackPathReplay {
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--probe-restore-from-settled-stack") { return .settledStackRestore }
+        if arguments.contains("--probe-replay-cancelled-back-path-writes") { return .bindingRestore }
+        return .none
     }
 
     private var supportsNativeCrossFade: Bool {
@@ -49,6 +57,10 @@ public struct ShellScreen: View {
             report(reading)
         }, trace: { message in
             if testsCallbackReplacement && message.hasPrefix("settled ") { traceGeneration = generation }
+            if cancelledBackPathReplay == .settledStackRestore &&
+                message == "restored taken-back push of game from settled UIKit stack" {
+                observedSettledStackRestore = true
+            }
             model.recordTrace(message)
         },
                         back: NavigationBackControl(intercepts: { $0.id == "home-detail" || (guardsGame && ["game-a", "game"].contains($0.id)) },
@@ -86,6 +98,10 @@ public struct ShellScreen: View {
                 if testsImmediatePush && !clearsPushTransition {
                     Button("Clear push metadata") { clearsPushTransition = true }
                         .accessibilityIdentifier("probe-clear-push-metadata")
+                }
+                if cancelledBackPathReplay == .settledStackRestore {
+                    Text(observedSettledStackRestore ? "Settled stack restored Game" : "Waiting for settled stack restore")
+                        .accessibilityIdentifier("probe-settled-stack-restore")
                 }
                 if Self.holdsGameSettlement {
                     Text("taken back=\(diagnostics.pushesTakenBack) restored=\(diagnostics.pushesRestored)").accessibilityIdentifier("probe-taken-back")
@@ -139,8 +155,7 @@ public struct ShellScreen: View {
             }
         }
         .environment(\.appNavHoldsSettlement, holdsSettlement)
-        .environment(\.appNavReplaysCancelledBackPathWrites,
-                     ProcessInfo.processInfo.arguments.contains("--probe-replay-cancelled-back-path-writes"))
+        .environment(\.appNavCancelledBackPathReplay, cancelledBackPathReplay)
         .fullScreenCover(isPresented: $showsHostCover) {
             VStack {
                 Text(model.status).accessibilityIdentifier("probe-cover-status")

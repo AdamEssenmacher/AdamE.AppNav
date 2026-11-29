@@ -26,7 +26,7 @@ prototype/UITests/record.sh "$DEVICE" /tmp/home-game.mp4 \
 
 `testHomeGameRestoresTakenBackPush` releases an interactive Back short. When UIKit reports cancellation, the probe replays the shorter path and its reversal through the shell's binding in one turn so SwiftUI cannot render the synthetic shorter path. The test checks that the shell reports one restore and AppNav commits only the Game push at history count 2. A subsequent native Back must reach Home Detail with exactly one reconciliation.
 
-The settled-stack fallback restores the push when UIKit keeps Game on top and SwiftUI never writes the longer path back. That fallback has Swift reducer coverage and still needs a simulator test ([#190](https://github.com/AdamEssenmacher/AdamE.AppNav/issues/190)).
+`testHomeGameRestoresTakenBackPushFromSettledStack` replays only the shorter write on cancellation and keeps the rendered binding on Game while the real UIKit sampler observes the stack. The test requires a restore from the settled stack, verifies that AppNav commits just the Game push, and checks that a subsequent native Back reaches Home Detail with exactly one reconciliation.
 
 ## Native cross-fade
 
