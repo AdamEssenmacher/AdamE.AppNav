@@ -131,7 +131,7 @@ internal static class PresenterChecks
         Assert(router.HistoryCount == 8, "Router failed to recover after rollback");
 
         await CheckRapidNativePops();
-        await CheckEpochInitializedBeforeAttachmentReturns();
+        await CheckPublicAttachInitializesEpochBeforePublication();
         await CheckPresentationReadiness();
         await CheckRollbackSettlementFailure();
         await CheckTransitionContext();
@@ -140,7 +140,7 @@ internal static class PresenterChecks
         Console.WriteLine("PASS: attachment epochs, recreation, tab selection, modal stack, rapid native pops, rollback, shape preflight");
     }
 
-    private static async Task CheckEpochInitializedBeforeAttachmentReturns()
+    private static async Task CheckPublicAttachInitializesEpochBeforePublication()
     {
         using var presenter = ProbeRouter.CreatePresenter();
         await using var router = new ProbeRouter(presenter);
@@ -178,6 +178,8 @@ internal static class PresenterChecks
             await Ack(presenter, epoch, frame);
             await start.WaitAsync(timeout);
             Assert(!attaching.IsCompleted, "The first observation must be accepted before Attach returns");
+            finishDetaching.Set();
+            Assert(await attaching.WaitAsync(timeout) == epoch, "Attach returned a different epoch than it assigned");
         }
         finally
         {
