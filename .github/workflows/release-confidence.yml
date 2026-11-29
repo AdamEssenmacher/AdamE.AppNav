@@ -70,6 +70,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Verify private OAHU checkout access is configured
+        env:
+          OAHU_RUNTIME_READ_TOKEN: ${{ secrets.OAHU_RUNTIME_READ_TOKEN }}
+        run: |
+          if [[ -z "$OAHU_RUNTIME_READ_TOKEN" ]]; then
+            echo "::error::Set the OAHU_RUNTIME_READ_TOKEN repository Actions secret to a token with Contents read access to AdamEssenmacher/AdamE.Oahu."
+            exit 1
+          fi
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
