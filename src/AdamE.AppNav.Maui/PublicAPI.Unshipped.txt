@@ -1,4 +1,6 @@
 #nullable enable
+AdamE.AppNav.Maui.AppNavStartupOptions.OnStartupFailed.get -> System.Action<Microsoft.Maui.Controls.Window!, string!, System.Exception!>?
+AdamE.AppNav.Maui.AppNavStartupOptions.OnStartupFailed.set -> void
 AdamE.AppNav.Maui.IMauiPresentationOperationPolicy
 AdamE.AppNav.Maui.IMauiBranchHost
 AdamE.AppNav.Maui.IMauiBranchHost.ApplyAsync(AdamE.AppNav.Maui.MauiBranchHostUpdateContext! context, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<AdamE.AppNav.Maui.IMauiBranchHostUpdate!>
