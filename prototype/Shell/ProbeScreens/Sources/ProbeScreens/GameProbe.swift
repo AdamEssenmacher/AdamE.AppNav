@@ -194,6 +194,9 @@ struct GameDestination: View {
                 Text("Game")
                     .font(.largeTitle.bold())
                     .accessibilityIdentifier(kind.pageIdentifier)
+                if kind == .managed, ProcessInfo.processInfo.arguments.contains("--probe-refresh-presentation") {
+                    DestinationStateCounter()
+                }
             }
             .foregroundStyle(homeBackground)
         }
@@ -203,6 +206,15 @@ struct GameDestination: View {
             gameLog.notice("game \(kind.rawValue, privacy: .public) appear")
             context.trace("game \(kind.rawValue) appear")
         }
+    }
+}
+
+struct DestinationStateCounter: View {
+    @State private var count = 0
+
+    var body: some View {
+        Button("Count \(count)") { count += 1 }
+            .accessibilityIdentifier("probe-destination-state")
     }
 }
 

@@ -16,11 +16,11 @@ repository root, build it for a supported target:
 ```sh
 dotnet build samples/GettingStarted.Sample/GettingStarted.Sample.csproj \
   -c Debug \
-  -f net10.0-maccatalyst \
+  -f net11.0-maccatalyst \
   -warnaserror
 ```
 
-Substitute `net10.0-android` or `net10.0-ios` as appropriate, then launch it
+Substitute `net11.0-android` or `net11.0-ios` as appropriate, then launch it
 through Rider or the normal MAUI run workflow. The [Getting started
 guide](docs/guides/01-getting-started.md) explains the files and concepts as
 they appear in the sample.
@@ -29,8 +29,8 @@ they appear in the sample.
 
 The target release is `0.1.0-preview.1`.
 
-- .NET SDK: `10.0.403`
-- MAUI workload set: `10.0.402.1`
+- .NET SDK: `11.0.100`
+- MAUI workload set: `11.0.100.1`
 - Android: API 28+
 - iOS: 15+
 - Mac Catalyst: 17+
@@ -111,7 +111,7 @@ destinations without reconstructing the surrounding UI.
 
 The same model creates a useful application boundary. Routes, topology, policy,
 and view models that request typed destinations can live in a plain
-`net10.0` inner project instead of depending on MAUI pages or native target
+`net11.0` inner project instead of depending on MAUI pages or native target
 frameworks. That can support more than one renderer, but its immediate value is
 often simpler, cheaper testing: most navigation decisions can run without MAUI,
 a simulator, a device, or a UI thread. The outer host remains responsible for

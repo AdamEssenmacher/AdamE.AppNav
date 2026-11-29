@@ -9,7 +9,7 @@
 # intentionally not a CI, pull-request, or release gate. Do not invoke this
 # script from GitHub Actions or any other hosted CI workflow.
 #
-# The scan targets the portable net10.0 production graph and the four
+# The scan targets the portable net11.0 production graph and the four
 # host-runnable test suites. Native MAUI tests, samples, benchmarks, and package
 # consumer fixtures are outside this local baseline.
 # ===========================================================================
@@ -126,11 +126,11 @@ for project in "${PORTABLE_DEPENDENCY_PROJECTS[@]}"; do
     || die "restore failed: $project"
 done
 
-# Restore the multi-targeted MAUI root without forwarding the net10.0 override
+# Restore the multi-targeted MAUI root without forwarding the net11.0 override
 # into its netstandard2.0 generator dependencies, which were restored above.
 dotnet restore "$PORTABLE_PROJECT" \
   --no-dependencies \
-  -p:TargetFrameworks=net10.0 \
+  -p:TargetFrameworks=net11.0 \
   || die "portable production restore failed"
 
 if [ "$RUN_TESTS" -eq 1 ]; then
@@ -185,7 +185,7 @@ dotnet build "$PORTABLE_PROJECT" \
   --no-incremental \
   --disable-build-servers \
   -m:1 \
-  -f net10.0 \
+  -f net11.0 \
   || abort_scan "portable production build failed"
 
 if [ "$RUN_TESTS" -eq 1 ]; then

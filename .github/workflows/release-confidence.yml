@@ -47,6 +47,7 @@ permissions:
 env:
   CONFIGURATION: Release
   APPNAV_RELEASE_TAG: ${{ inputs.release_tag || '' }}
+  OAHU_SOURCE_REF: 55f15909aca327f2d307d5103cb0b123e0d750d2
 
 jobs:
   oahu-pins:
@@ -103,7 +104,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: AdamEssenmacher/AdamE.Oahu
-          ref: 55f15909aca327f2d307d5103cb0b123e0d750d2
+          ref: ${{ env.OAHU_SOURCE_REF }}
           token: ${{ secrets.OAHU_RUNTIME_READ_TOKEN }}
           path: .oahu-source
           persist-credentials: false
@@ -145,43 +146,61 @@ jobs:
 
   compose-robolectric:
     name: Compose shell Robolectric tests
+    # Fork and Dependabot PRs cannot access the private OAHU checkout.
     if: >-
-      vars.OAHU_FEED != '' &&
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.actor != 'dependabot[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
       run:
         working-directory: prototype/Android/Native
     steps:
+      - name: Verify private OAHU checkout access is configured
+        working-directory: .
+        env:
+          OAHU_RUNTIME_READ_TOKEN: ${{ secrets.OAHU_RUNTIME_READ_TOKEN }}
+        run: |
+          if [[ -z "$OAHU_RUNTIME_READ_TOKEN" ]]; then
+            echo "::error::Set the OAHU_RUNTIME_READ_TOKEN repository Actions secret to a token with Contents read access to AdamEssenmacher/AdamE.Oahu."
+            exit 1
+          fi
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@v5
+      - name: Check out the OAHU package sources
+        uses: actions/checkout@v7
         with:
-          global-json-file: prototype/global.json
+          repository: AdamEssenmacher/AdamE.Oahu
+          ref: ${{ env.OAHU_SOURCE_REF }}
+          token: ${{ secrets.OAHU_RUNTIME_READ_TOKEN }}
+          path: .oahu-source
+          persist-credentials: false
       - uses: actions/setup-java@v5
         with:
           distribution: microsoft
           java-version: "21"
       - name: Install Android SDK platform 37
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0"'
-      - name: Provision pinned OAHU Android AARs
-        env:
-          OAHU_FEED: ${{ vars.OAHU_FEED }}
-          NuGetPackageSourceCredentials_Oahu: ${{ secrets.OAHU_FEED_CREDENTIALS }}
+      - name: Build pinned OAHU Android AARs
+        working-directory: .oahu-source/src/platforms/android/gradle
         run: |
-          version="$(sed -n 's/^oahuAndroidVersion=//p' gradle.properties)"
-          : "${version:?Set oahuAndroidVersion in gradle.properties}"
-          package_dir="$(mktemp -d)"
-          config="$package_dir/NuGet.Config"
-          printf '<configuration><packageSources><clear /></packageSources></configuration>\n' > "$config"
-          dotnet nuget add source "$OAHU_FEED" --name Oahu --configfile "$config"
+          version="$(sed -n 's/^oahuAndroidVersion=//p' "$GITHUB_WORKSPACE/prototype/Android/Native/gradle.properties")"
+          commit="$(git rev-parse HEAD)"
+          # Match eng/pack-preview.sh in the pinned OAHU checkout.
+          timestamp="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y%m%d%H%M%S "$commit")"
+          source_version="0.1.0-preview.t${timestamp}.g${commit:0:8}"
+          if [[ "$version" != "$source_version" ]]; then
+            echo "::error::OAHU source version $source_version does not match the Gradle package pin $version."
+            exit 1
+          fi
+          ./gradlew --no-daemon :oahu-runtime:assembleRelease :oahu-compose:assembleRelease
           packages="$RUNNER_TEMP/compose-nuget-packages"
-          dotnet package download "Oahu.Android@$version" --prerelease --configfile "$config" --output "$packages"
           aar_dir="$packages/oahu.android/$version/lib/net11.0-android37.0"
-          test -s "$aar_dir/oahu-runtime-release.aar"
-          test -s "$aar_dir/oahu-compose-release.aar"
+          mkdir -p "$aar_dir"
+          cp oahu-runtime/build/outputs/aar/oahu-runtime-release.aar "$aar_dir/"
+          cp oahu-compose/build/outputs/aar/oahu-compose-release.aar "$aar_dir/"
           echo "NUGET_PACKAGES=$packages" >> "$GITHUB_ENV"
       - name: Run Compose screens unit tests
         run: ./gradlew --no-daemon :screens:testDebugUnitTest
@@ -190,7 +209,7 @@ jobs:
     name: Supported targets, analyzers, and packages
     runs-on: xcode-27
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v5
@@ -200,6 +219,8 @@ jobs:
         with:
           distribution: microsoft
           java-version: "21"
+      - name: Install Android SDK platform 37
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0"'
       - name: Install pinned MAUI workload set
         run: dotnet workload install maui
       - name: Build, analyze, pack, inspect, and consume
@@ -214,7 +235,7 @@ jobs:
     name: Mac Catalyst NativeAOT
     runs-on: xcode-27
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v5
@@ -240,6 +261,8 @@ jobs:
         with:
           distribution: microsoft
           java-version: "21"
+      - name: Install Android SDK platform 37
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0"'
       - run: dotnet workload install maui
       - run: eng/verify.sh native-android
       - uses: actions/upload-artifact@v7
@@ -252,7 +275,7 @@ jobs:
     name: iOS arm64 linked publish
     runs-on: xcode-27
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v5
@@ -276,7 +299,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 15
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
         with:
@@ -293,7 +316,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: AdamEssenmacher/AdamE.Oahu
-          ref: 55f15909aca327f2d307d5103cb0b123e0d750d2
+          ref: ${{ env.OAHU_SOURCE_REF }}
           ssh-key: ${{ secrets.OAHU_RUNTIME_DEPLOY_KEY }}
           path: .oahu-runtime
           sparse-checkout: src/platforms/apple/OahuRuntime
@@ -307,7 +330,7 @@ jobs:
     name: Mac Catalyst platform tests
     runs-on: xcode-27
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v5
@@ -325,7 +348,7 @@ jobs:
     name: iOS latest simulator platform tests
     runs-on: xcode-27
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     if: >-
       github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' &&
@@ -348,7 +371,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 30
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     if: >-
       github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' &&
@@ -392,6 +415,8 @@ jobs:
         with:
           distribution: microsoft
           java-version: "21"
+      - name: Install Android SDK platform 37
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0"'
       - run: dotnet workload install maui
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
@@ -433,6 +458,8 @@ jobs:
         with:
           distribution: microsoft
           java-version: "21"
+      - name: Install Android SDK platform 37
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0"'
       - run: dotnet workload install android
       - name: Enable KVM
         run: |
@@ -470,6 +497,8 @@ jobs:
         with:
           distribution: microsoft
           java-version: "21"
+      - name: Install Android SDK platform 37
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0"'
       - run: dotnet workload install maui
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:

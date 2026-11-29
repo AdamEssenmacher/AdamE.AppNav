@@ -101,7 +101,7 @@ pipeline for reaching it.
 
 ## Keep navigation decisions out of the renderer
 
-Because `AdamE.AppNav` targets plain `net10.0`, routes, route-owned state,
+Because `AdamE.AppNav` targets plain `net11.0`, routes, route-owned state,
 policies, topology planning, Back behavior, and view models that request typed
 destinations can live in a render-independent application project. MAUI pages
 and the `AdamE.AppNav.Maui` adapter remain in the outer host.
@@ -117,7 +117,7 @@ MAUI host ------\
 Blazor host -----+---> render-independent Presentation -> Application -> Domain
 Avalonia host --/
                          |
-                         +---> AdamE.AppNav (net10.0)
+                         +---> AdamE.AppNav (net11.0)
 ```
 
 This can let multiple renderers share navigation intent, but renderer swapping

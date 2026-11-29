@@ -62,7 +62,7 @@ dotnet build "$consumer_root/project/PackageConsumer.Maui.csproj" \
   -p:AppNavPackageVersion="$package_version" \
   -warnaserror
 
-generated_root="$consumer_root/project/obj/Release/net10.0/generated"
+generated_root="$consumer_root/project/obj/Release/net11.0/generated"
 if [[ -d "$generated_root" ]]; then
   if ! find "$generated_root" -type f -name '*.cs' -print0 |
     xargs -0 grep -q 'class AppNavGenerated'; then

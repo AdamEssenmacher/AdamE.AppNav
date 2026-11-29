@@ -12,8 +12,8 @@ case "$("${adb[@]}" shell getprop ro.product.cpu.abi | tr -d '\r')" in
   *) echo "Unsupported Android test device architecture." >&2; exit 1 ;;
 esac
 
-dotnet build "$project" -c Release -f net10.0-android -p:RuntimeIdentifier="$rid"
-"${adb[@]}" install -r "$project/bin/Release/net10.0-android/$rid/$package-Signed.apk"
+dotnet build "$project" -c Release -f net11.0-android -p:RuntimeIdentifier="$rid"
+"${adb[@]}" install -r "$project/bin/Release/net11.0-android/$rid/$package-Signed.apk"
 for reuse in false true; do
   run="$(date +%s)-$$-$reuse"
   window_mode="replacement window"
