@@ -283,9 +283,9 @@ internal sealed class RouterNavigator : IRouterNavigator
     {
         if (HasActiveOperationInContext(CurrentOperationContext.Value))
         {
-            return ValueTask.FromException(new InvalidOperationException(
+            throw new InvalidOperationException(
                 "DisposeAsync cannot be called from an active operation on the same RouterNavigator. " +
-                "Await disposal after the operation has completed."));
+                "Await disposal after the operation has completed.");
         }
 
         Task shutdown = StartShutdown();
