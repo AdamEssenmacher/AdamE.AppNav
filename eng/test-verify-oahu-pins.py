@@ -227,6 +227,9 @@ class VerifyOahuPinsTests(unittest.TestCase):
             (job_env, "    env: { OAHU_SOURCE_REF: main }\n    # DEVELOPER_DIR:"),
             (run, '        run: echo "OAHU_SOURCE_REF=main" >> "$GITHUB_ENV"'),
             (run, "        run: \"{ echo 'OAHU_SOURCE_REF<<EOF'; echo main; echo EOF; } >> $GITHUB_ENV\""),
+            (run, '        run: echo "issue #1"; echo "OAHU_SOURCE_REF=main" >> "$GITHUB_ENV"'),
+            (job_env, '    env: { NOTE: "a #b", OAHU_SOURCE_REF: main }\n    # DEVELOPER_DIR:'),
+            (run, run + " # OAHU_SOURCE_REF: main"),
         )
         for old, new in shadows:
             with self.subTest(shadow=new):
@@ -256,14 +259,14 @@ class VerifyOahuPinsTests(unittest.TestCase):
                     else:
                         self.assertIn(f"{WORKFLOW}: expected {job} OAHU checkout {sha!r}, found {ref!r}", result.stderr)
 
-    def test_env_checkout_ref_may_be_read_and_mentioned_in_comments(self):
+    def test_env_checkout_ref_may_be_read_and_mentioned_in_comment_lines(self):
         root = self.copy_fixture()
         self.write_checkout_refs(root, self.read_pinned_sha())
         self.edit_job(
             root,
             RUNTIME_JOB,
             "        run: bash eng/check-swiftui-ios16.sh",
-            '        run: echo "$OAHU_SOURCE_REF ${OAHU_SOURCE_REF}" # OAHU_SOURCE_REF: pinned',
+            '        # OAHU_SOURCE_REF: pinned\n        run: echo "$OAHU_SOURCE_REF ${OAHU_SOURCE_REF}"',
         )
         result = self.run_verifier(root)
         self.assertEqual(result.returncode, 0, result.stderr)

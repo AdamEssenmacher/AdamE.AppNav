@@ -74,8 +74,9 @@ def resolve_checkout_ref(workflow, job, ref):
         if len(values) != 1:
             raise ValueError(f"{expected}; {name} is not defined once in the workflow-level env block")
         # A job, step, or GITHUB_ENV definition would shadow the value read here, in any YAML or shell
-        # spelling, so the only mentions allowed outside comments are the definition and plain reads.
-        code = re.sub(r"(?m)(?:^|(?<=\s))#.*$", "", workflow)
+        # spelling, so the only mentions allowed outside comment lines are the definition and plain reads.
+        # A trailing "#" may sit inside a quoted string, so only whole-line comments are skipped.
+        code = re.sub(r"(?m)^[ \t]*#.*$", "", workflow)
         if len(re.findall(rf"(?i)(?<![\w.$])(?<!\$\{{){name}(?!\w)", code)) != 1:
             raise ValueError(f"{expected}; {name} must only be defined in the workflow-level env block")
         value = values[0].strip()
