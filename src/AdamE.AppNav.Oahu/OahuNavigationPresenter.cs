@@ -134,16 +134,32 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
     }
 
     /// <summary>Capture the returned epoch in callbacks from this host, including delayed callbacks.</summary>
+    /// <remarks>Use <see cref="Attach(IOahuNavigationSurface, Func{CancellationToken, Task}, Action{long})"/>
+    /// when a presentation can start before this call returns.</remarks>
     public long Attach(IOahuNavigationSurface surface) => Attach(surface, waitUntilReady: null);
 
     /// <summary>Attaches a host that can wait for temporary unavailability before a presentation is staged.</summary>
     /// <param name="surface">The native host attachment.</param>
     /// <param name="waitUntilReady">Waits for the host to be ready. The token cancels on detachment or caller cancellation.</param>
+    /// <remarks>Use <see cref="Attach(IOahuNavigationSurface, Func{CancellationToken, Task}, Action{long})"/>
+    /// when a presentation can start before this call returns.</remarks>
     public long Attach(IOahuNavigationSurface surface, Func<CancellationToken, Task>? waitUntilReady) =>
-        Attach(surface, waitUntilReady, initializeEpoch: null);
+        AttachCore(surface, waitUntilReady, initializeEpoch: null);
 
-    // The initializer runs under gate. It only assigns the surface's epoch and wires its callbacks.
-    internal long Attach(IOahuNavigationSurface surface, Func<CancellationToken, Task>? waitUntilReady,
+    /// <summary>Assigns the host its epoch before making the host available to navigation.</summary>
+    /// <param name="surface">The native host attachment.</param>
+    /// <param name="waitUntilReady">An optional wait for host readiness. The token cancels on detachment or caller cancellation.</param>
+    /// <param name="initializeEpoch">Stores the epoch and wires callbacks for this attachment, including delayed callbacks.
+    /// The initializer runs synchronously under the presenter lock. It must avoid blocking and calling back into the presenter.</param>
+    /// <returns>The epoch supplied to <paramref name="initializeEpoch"/>.</returns>
+    public long Attach(IOahuNavigationSurface surface, Func<CancellationToken, Task>? waitUntilReady,
+        Action<long> initializeEpoch)
+    {
+        ArgumentNullException.ThrowIfNull(initializeEpoch);
+        return AttachCore(surface, waitUntilReady, initializeEpoch);
+    }
+
+    private long AttachCore(IOahuNavigationSurface surface, Func<CancellationToken, Task>? waitUntilReady,
         Action<long>? initializeEpoch)
     {
         ThrowIfPublishing();
@@ -340,7 +356,7 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
     }
 
     /// <summary>Report settled native state; a canceled gesture reports its original state.</summary>
-    /// <param name="epoch">The epoch <see cref="Attach"/> returned for the reporting host.</param>
+    /// <param name="epoch">The epoch assigned to the reporting host by <see cref="Attach"/>.</param>
     /// <param name="revision">The staged revision the reading belongs to.</param>
     /// <param name="branch">The selected branch, or a split's primary column.</param>
     /// <param name="entries">The entry IDs of that stack, bottom first.</param>
