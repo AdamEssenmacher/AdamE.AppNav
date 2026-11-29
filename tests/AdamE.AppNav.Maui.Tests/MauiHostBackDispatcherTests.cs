@@ -205,6 +205,84 @@ public sealed class MauiHostBackDispatcherTests
             Assert.False(string.IsNullOrEmpty(loggedException?.StackTrace));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TryBackSuppressesOnlyShutdownCancellation(bool shuttingDown)
+    {
+        var logger = new RecordingLogger();
+        var diagnostics = new NavigationDiagnostics(logger);
+        var events = new List<NavigationDiagnosticEvent>();
+        diagnostics.EventWritten += (_, diagnosticEvent) => events.Add(diagnosticEvent);
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        var runtime = new RecordingRuntime();
+        runtime.OnBack = () =>
+        {
+            // Model the interval between cancellation and publication of runtime disposal.
+            runtime.ShuttingDown = shuttingDown;
+            cancellation.Token.ThrowIfCancellationRequested();
+        };
+        using var dispatcher = new MauiHostBackDispatcher(
+            runtime,
+            new RecordingPresentationNavigator(),
+            new RecordingPresentationState("main"),
+            diagnostics);
+        var fallbackCalled = false;
+
+        Assert.True(dispatcher.TryBack("main", () => fallbackCalled = true));
+
+        Assert.Equal(1, runtime.BackCalls);
+        Assert.False(runtime.IsDisposed);
+        Assert.False(fallbackCalled);
+        if (shuttingDown)
+        {
+            Assert.Empty(events);
+            Assert.Empty(logger.Exceptions);
+        }
+        else
+        {
+            NavigationDiagnosticEvent failure = Assert.Single(events);
+            Assert.Equal(NavigationDiagnosticEventKind.BackFailed, failure.Kind);
+            Assert.Equal(LogLevel.Error, failure.Severity);
+            Assert.Single(logger.Exceptions);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RuntimeWaitsForNavigatorToAcceptOrRejectShutdown(bool acceptShutdown)
+    {
+        var navigator = new RecordingRuntime();
+        var presenter = new MauiNavigationPresenter(new InstrumentedRoutePageFactory());
+        var runtime = new AppNavRuntime(navigator, presenter);
+        Task<bool>? shutdownStarted = null;
+        navigator.OnDisposeAsync = () =>
+        {
+            Assert.False(runtime.IsDisposed);
+            shutdownStarted = runtime.IsShuttingDownAsync().AsTask();
+            Assert.False(shutdownStarted.IsCompleted);
+            if (!acceptShutdown)
+                throw new InvalidOperationException("The navigator rejected shutdown.");
+        };
+
+        if (acceptShutdown)
+            await runtime.DisposeAsync();
+        else
+            await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.DisposeAsync().AsTask());
+
+        Assert.NotNull(shutdownStarted);
+        Assert.Equal(acceptShutdown, await shutdownStarted.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(acceptShutdown, runtime.IsDisposed);
+
+        if (!acceptShutdown)
+        {
+            navigator.OnDisposeAsync = null;
+            await runtime.DisposeAsync();
+        }
+    }
+
     private sealed class RecordingLogger : ILogger
     {
         public List<Exception?> Exceptions { get; } = [];
@@ -290,6 +368,14 @@ public sealed class MauiHostBackDispatcherTests
     {
         public bool IsDisposed { get; set; }
 
+        public bool ShuttingDown { get; set; }
+
+        public ValueTask<bool> IsShuttingDownAsync() => ValueTask.FromResult(ShuttingDown);
+
+        public Action? OnBack { get; set; }
+
+        public Action? OnDisposeAsync { get; set; }
+
         public BackNavigationResult Result { get; init; } = BackNavigationResult.Unhandled;
 
         public BackNavigationRequest? Request { get; private set; }
@@ -310,6 +396,7 @@ public sealed class MauiHostBackDispatcherTests
             Request = request;
             BackCalls++;
             BackCalled.TrySetResult();
+            OnBack?.Invoke();
             return ValueTask.FromResult(Result);
         }
 
@@ -337,6 +424,7 @@ public sealed class MauiHostBackDispatcherTests
 
         public ValueTask DisposeAsync()
         {
+            OnDisposeAsync?.Invoke();
             IsDisposed = true;
             return ValueTask.CompletedTask;
         }
