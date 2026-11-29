@@ -169,6 +169,60 @@ public sealed class AppNavSourceGeneratorTests
         Assert.Contains(match.Diagnostics, static diagnostic => diagnostic.Code == "route.value.invalid");
     }
 
+    [Theory]
+    [InlineData("/since", "/since?Since=42")]
+    [InlineData("/since/{since?}", "/since/42")]
+    public void GeneratedRouteTablePreservesDateTimeConstantDefaults(string template, string presentUri)
+    {
+        string queryAttribute = template == "/since" ? "[AppNavQuery(nameof(Since))]" : "";
+        string source = $$"""
+            using System;
+            using System.Globalization;
+            using System.Runtime.CompilerServices;
+            using System.Runtime.InteropServices;
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            namespace Commerce.Sample;
+
+            [AppNavRoute("{{template}}")]
+            {{queryAttribute}}
+            public sealed record SinceRoute([Optional, DateTimeConstant(123456789)] DateTime Since) : AppRoute;
+
+            public static partial class AppNavGenerated
+            {
+                public static RouteTable CreateConfiguredRouteTable()
+                {
+                    return CreateRouteTable(routes => routes.AddValueCodec<DateTime>(
+                        value => new DateTime(long.Parse(value, CultureInfo.InvariantCulture), DateTimeKind.Utc),
+                        value => value.Ticks.ToString(CultureInfo.InvariantCulture)));
+                }
+            }
+            """;
+
+        GeneratorResult result = RunGenerator(source);
+        Assert.Contains(result.GeneratorDiagnostics, static diagnostic =>
+            diagnostic.Id == "APPNAV011" && diagnostic.Severity == DiagnosticSeverity.Warning);
+        Assert.Contains("routes.RequireValueCodec<global::System.DateTime>()", result.GeneratedSource);
+        Assembly assembly = Emit(result.Compilation);
+        Type generatedType = assembly.GetRequiredType("Commerce.Sample.AppNavGenerated");
+        var table = Assert.IsType<RouteTable>(
+            generatedType.GetMethod("CreateConfiguredRouteTable")!.Invoke(null, null));
+
+        foreach (var (uri, ticks, kind) in new[]
+        {
+            ("/since", 123456789L, DateTimeKind.Unspecified),
+            (presentUri, 42L, DateTimeKind.Utc)
+        })
+        {
+            RouteMatchResult match = table.Match(new Uri(uri, UriKind.Relative));
+            Assert.True(match.IsSuccess);
+            var since = Assert.IsType<DateTime>(match.Route!.GetType().GetProperty("Since")!.GetValue(match.Route));
+            Assert.Equal(ticks, since.Ticks);
+            Assert.Equal(kind, since.Kind);
+        }
+    }
+
     [Fact]
     public void GeneratedRouteTableRequiresAndUsesExplicitCustomValueCodec()
     {

@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <Compile Include="../AdamE.AppNav.Generators/SymbolFacts.cs" Link="SymbolFacts.cs" />
+    <Compile Include="../AdamE.AppNav.Generators/ConstantEmitter.cs" Link="ConstantEmitter.cs" />
   </ItemGroup>
 
   <ItemGroup>
