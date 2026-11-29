@@ -5,11 +5,11 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-RENDERER = Path("src/AdamE.AppNav.SwiftUI")
-HOST_PROJECT = Path("prototype/Host/Host.csproj")
+SWIFTUI = Path("src/AdamE.AppNav.SwiftUI")
+IOS_HOST = Path("prototype/Host/Host.csproj")
 WORKFLOW = Path(".github/workflows/release-confidence.yml")
 MANIFESTS = (
-    RENDERER / "Swift/Package.swift",
+    SWIFTUI / "Swift/Package.swift",
     Path("prototype/Shell/ProbeScreens/Package.swift"),
 )
 
@@ -26,6 +26,25 @@ def read_project_value(project_path, xpath, attribute=None):
 def require_value(path, name, actual, expected):
     if actual != expected:
         raise ValueError(f"{path}: expected {name} {expected!r}, found {actual!r}")
+
+
+def read_package_version(project_path, package):
+    reference = f"./ItemGroup/PackageReference[@Include='{package}']"
+    return read_project_value(project_path, reference, "Version")
+
+
+def read_renderer_version(project_path, package):
+    version = read_package_version(project_path, package)
+    if not re.fullmatch(r"[0-9][0-9A-Za-z.-]*", version):
+        raise ValueError(f"{project_path}: expected a literal {package} version, found {version!r}")
+    return version
+
+
+def verify_host(host_project, version):
+    codegen_reference = read_package_version(host_project, "Oahu.CodeGen.Build")
+    require_value(host_project, "Oahu.CodeGen.Build Version", codegen_reference, "$(OahuVersion)")
+    host_version = read_project_value(host_project, "./PropertyGroup/OahuVersion")
+    require_value(host_project, "OahuVersion", host_version, version)
 
 
 def read_runtime_checkout_sha():
@@ -52,17 +71,13 @@ def read_runtime_checkout_sha():
     return refs[0].strip().lower()
 
 
-def verify():
-    oahu_reference = "./ItemGroup/PackageReference[@Include='Oahu.iOS']"
-    renderer_project = RENDERER / "AdamE.AppNav.SwiftUI.csproj"
-    version = read_project_value(renderer_project, oahu_reference, "Version")
-    if not re.fullmatch(r"[0-9][0-9A-Za-z.-]*", version):
-        raise ValueError(f"{renderer_project}: expected a literal Oahu.iOS version, found {version!r}")
+def verify_ios():
+    renderer_project = SWIFTUI / "AdamE.AppNav.SwiftUI.csproj"
+    version = read_renderer_version(renderer_project, "Oahu.iOS")
 
-    host_reference = read_project_value(HOST_PROJECT, oahu_reference, "Version")
-    require_value(HOST_PROJECT, "Oahu.iOS Version", host_reference, "$(OahuVersion)")
-    host_version = read_project_value(HOST_PROJECT, "./PropertyGroup/OahuVersion")
-    require_value(HOST_PROJECT, "OahuVersion", host_version, version)
+    host_reference = read_package_version(IOS_HOST, "Oahu.iOS")
+    require_value(IOS_HOST, "Oahu.iOS Version", host_reference, "$(OahuVersion)")
+    verify_host(IOS_HOST, version)
 
     for manifest in MANIFESTS:
         source = (ROOT / manifest).read_text(encoding="utf-8")
@@ -84,8 +99,26 @@ def verify():
     print(f"Oahu.iOS pins match ({version}, checkout {checkout_sha}).")
 
 
+def verify_android():
+    renderer_project = Path("src/AdamE.AppNav.Compose/AdamE.AppNav.Compose.csproj")
+    host_project = Path("prototype/Android/Host/Host.csproj")
+    gradle_properties = Path("prototype/Android/Native/gradle.properties")
+    version = read_renderer_version(renderer_project, "Oahu.Android")
+
+    verify_host(host_project, version)
+
+    source = (ROOT / gradle_properties).read_text(encoding="utf-8")
+    matches = re.findall(r"^oahuAndroidVersion=(.*)$", source, re.MULTILINE)
+    if len(matches) != 1:
+        raise ValueError(f"{gradle_properties}: expected one oahuAndroidVersion pinned to {version!r}")
+    require_value(gradle_properties, "oahuAndroidVersion", matches[0], version)
+
+    print(f"Oahu.Android versions match ({version}).")
+
+
 if __name__ == "__main__":
     try:
-        verify()
+        verify_ios()
+        verify_android()
     except (OSError, ET.ParseError, ValueError) as error:
         sys.exit(str(error))

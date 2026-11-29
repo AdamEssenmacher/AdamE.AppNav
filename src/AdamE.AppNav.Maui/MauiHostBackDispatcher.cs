@@ -72,7 +72,19 @@ internal sealed class MauiHostBackDispatcher(
     {
         try
         {
-            MauiHostBackResult result = await BackAsync(windowId).ConfigureAwait(false);
+            MauiHostBackResult result;
+            try
+            {
+                result = await BackAsync(windowId).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+            {
+                if (await runtime.IsShuttingDownAsync().ConfigureAwait(false))
+                    return;
+
+                throw;
+            }
+
             if (result.Status == MauiHostBackStatus.Unhandled && onUnhandled is not null)
                 await MainThread.InvokeOnMainThreadAsync(onUnhandled);
         }
