@@ -128,7 +128,12 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
     /// <summary>Attaches a host that can wait for temporary unavailability before a presentation is staged.</summary>
     /// <param name="surface">The native host attachment.</param>
     /// <param name="waitUntilReady">Waits for the host to be ready. The token cancels on detachment or caller cancellation.</param>
-    public long Attach(IOahuNavigationSurface surface, Func<CancellationToken, Task>? waitUntilReady)
+    public long Attach(IOahuNavigationSurface surface, Func<CancellationToken, Task>? waitUntilReady) =>
+        Attach(surface, waitUntilReady, initializeEpoch: null);
+
+    // The initializer runs under gate. It only assigns the surface's epoch and wires its callbacks.
+    internal long Attach(IOahuNavigationSurface surface, Func<CancellationToken, Task>? waitUntilReady,
+        Action<long>? initializeEpoch)
     {
         ArgumentNullException.ThrowIfNull(surface);
         Attachment? previous;
@@ -137,7 +142,9 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             previous = host;
-            host = current = new(++nextEpoch, surface, waitUntilReady);
+            current = new(++nextEpoch, surface, waitUntilReady);
+            initializeEpoch?.Invoke(current.Epoch);
+            host = current;
             observed = pending = null;
             awaitingSettlement.Clear();
             attached.TrySetResult();
