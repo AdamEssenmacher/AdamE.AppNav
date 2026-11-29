@@ -3953,6 +3953,8 @@ internal sealed class MauiNavigationPresenter :
         private readonly Page[] _previousModals;
         private readonly Dictionary<Page, ModalIdentity> _dismissedModals = new(ReferenceEqualityComparer.Instance);
         private readonly HashSet<Page> _poppedPages = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<NavigationPage, HashSet<string>> _poppedEntriesByStack =
+            new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<NavigationPage, NavigationStackSnapshot> _navigationStacks =
             new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<Page, PageSnapshot> _pageSnapshots =
@@ -3987,6 +3989,7 @@ internal sealed class MauiNavigationPresenter :
                 CapturePage(_previousCurrentPage, visited, ownerModalId: null);
             foreach (Page modal in _previousModals)
                 CapturePage(modal, visited, GetModalId(modal));
+            RecordNativePopsPendingAtStart();
         }
 
         public NavigationState PreviousState { get; }
@@ -4016,6 +4019,39 @@ internal sealed class MauiNavigationPresenter :
                     _dismissedModals.TryAdd(page, new ModalIdentity(modalId, routeEntryId));
         }
 
+        private void RecordNativePopsPendingAtStart()
+        {
+            foreach (SuppressedNavigationPop pop in _presenter._suppressedNavigationPops.Values)
+            {
+                if (!_navigationStacks.TryGetValue(pop.NavigationPage, out NavigationStackSnapshot? snapshot) ||
+                    !_presenter.TryResolveCapturedNavigationHost(PreviousState, pop, out WindowNode window, out _) ||
+                    !ReferenceEquals(window, PreviousState.ActiveWindow))
+                {
+                    continue;
+                }
+
+                // A committed pop can already be missing from the native snapshot while still in PreviousState.
+                foreach (Page page in pop.KnownPages)
+                {
+                    if (pop.RemainingPages.Contains(page, ReferenceEqualityComparer.Instance) ||
+                        snapshot.Pages.Contains(page, ReferenceEqualityComparer.Instance))
+                    {
+                        continue;
+                    }
+
+                    string? entryId = GetRouteEntryId(page);
+                    if (entryId is not null && snapshot.Pages.Any(livePage =>
+                            StringComparer.Ordinal.Equals(_pageSnapshots[livePage].RouteEntryId, entryId)))
+                    {
+                        // The route entry is now represented by a different page in this stack.
+                        entryId = null;
+                    }
+
+                    RecordNativePop(pop.NavigationPage, page, entryId);
+                }
+            }
+        }
+
         public void RecordNativePops(IEnumerable<SuppressedNavigationPop> pendingPops)
         {
             foreach (SuppressedNavigationPop pop in pendingPops)
@@ -4027,8 +4063,19 @@ internal sealed class MauiNavigationPresenter :
                     if (!IsRetired(page) &&
                         snapshot.Pages.Contains(page, ReferenceEqualityComparer.Instance) &&
                         !pop.RemainingPages.Contains(page, ReferenceEqualityComparer.Instance))
-                        _poppedPages.Add(page);
+                        RecordNativePop(pop.NavigationPage, page, _pageSnapshots[page].RouteEntryId);
             }
+        }
+
+        private void RecordNativePop(NavigationPage navigationPage, Page page, string? entryId)
+        {
+            _poppedPages.Add(page);
+            if (entryId is null)
+                return;
+
+            if (!_poppedEntriesByStack.TryGetValue(navigationPage, out HashSet<string>? entries))
+                _poppedEntriesByStack.Add(navigationPage, entries = new HashSet<string>(StringComparer.Ordinal));
+            entries.Add(entryId);
         }
 
         private SuppressedNativeChangeFold GetRollbackChanges(IReadOnlySet<ModalIdentity> dismissedModals)
@@ -4042,20 +4089,12 @@ internal sealed class MauiNavigationPresenter :
             {
                 foreach ((NavigationPage navigationPage, NavigationStackSnapshot snapshot) in _navigationStacks)
                 {
-                    if (!snapshot.Pages.Any(_poppedPages.Contains) ||
+                    if (!_poppedEntriesByStack.TryGetValue(navigationPage, out HashSet<string>? poppedEntryIds) ||
                         _pageSnapshots[navigationPage].HostId is not { } stackId ||
                         FindStack(window, snapshot.OwnerModalId, stackId) is not { } stack)
                     {
                         continue;
                     }
-
-                    HashSet<string> poppedEntryIds = snapshot.Pages
-                        .Where(_poppedPages.Contains)
-                        .Select(page => _pageSnapshots[page].RouteEntryId)
-                        .OfType<string>()
-                        .ToHashSet(StringComparer.Ordinal);
-                    if (poppedEntryIds.Count == 0)
-                        continue;
 
                     string[] remainingEntryIds = stack.Entries
                         .Select(entry => entry.Id)
@@ -4304,6 +4343,7 @@ internal sealed class MauiNavigationPresenter :
             candidates.UnionWith(_retiredPages);
             candidates.UnionWith(_createdPages);
             candidates.UnionWith(_dismissedModals.Keys);
+            candidates.UnionWith(_poppedPages);
             foreach (Page page in candidates)
                 if (_presenter._nativeTreeEpoch.IsOpen && !livePages.Contains(page))
                     await _presenter.ReleaseAndDiagnoseAsync(page);
