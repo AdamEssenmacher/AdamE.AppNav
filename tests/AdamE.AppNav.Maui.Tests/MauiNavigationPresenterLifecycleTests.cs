@@ -2319,6 +2319,64 @@ public sealed class MauiNavigationPresenterLifecycleTests
     }
 
     [UIFact]
+    public async Task StackPopAndModalDismissalsDuringOnePresentationReconcileOnce()
+    {
+        var nativeOperations = new CountingNativeNavigationOperations();
+        var fixture = new PresenterFixture(nativeOperations: nativeOperations);
+        StackNode schools = Stack("schools", Entry("schools"), Entry("school-riverside"), Entry("school-middleton"));
+        await fixture.Presenter.ApplyAsync(
+            new NavigationPlan(ModalState(schools, new ModalNode("cart", Entry("cart")))),
+            Context(new TestPageRoute("cart")));
+        var root = Assert.IsType<NavigationPage>(fixture.Presenter.CurrentPage);
+        Page cartPage = Assert.Single(root.Navigation.ModalStack);
+        Page middletonPage = root.Navigation.NavigationStack[^1];
+        var reconciliations = new List<NavigationReconciliation>();
+        var firstReconciliation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Presenter.ReconciliationRequested += (_, args) =>
+        {
+            reconciliations.Add(args.Reconciliation);
+            firstReconciliation.TrySetResult();
+        };
+        Page? promoPage = null;
+        // While the promo push is in flight the user closes both modals, then goes Back on the root stack.
+        nativeOperations.AfterModalPush = async (host, page) =>
+        {
+            nativeOperations.AfterModalPush = null;
+            promoPage = page;
+            await DismissModalNativelyAsync(fixture, host, page);
+            await DismissModalNativelyAsync(fixture, host, cartPage);
+            await root.Navigation.PopAsync(animated: false);
+        };
+
+        await fixture.Presenter.ApplyAsync(
+            new NavigationPlan(ModalState(
+                schools,
+                new ModalNode("cart", Entry("cart")),
+                new ModalNode("promo", Entry("promo")))),
+            Context(new TestPageRoute("promo")));
+
+        Assert.Empty(root.Navigation.ModalStack);
+        Assert.Equal(
+            new[] { "schools", "school-riverside" },
+            root.Navigation.NavigationStack.Select(MauiPresentationMetadata.GetRouteEntryId));
+        Assert.Equal(1, fixture.Factory.ReleaseCountFor(promoPage!));
+        Assert.Equal(1, fixture.Factory.ReleaseCountFor(cartPage));
+        Assert.Equal(1, fixture.Factory.ReleaseCountFor(middletonPage));
+        await firstReconciliation.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        // Give a second, separate reconciliation the chance to arrive; the drain should publish only one.
+        await Task.Delay(TimeSpan.FromMilliseconds(250));
+        NavigationReconciliation reconciliation = Assert.Single(reconciliations);
+        Assert.Equal(NavigationReconciliationSource.ModalDismissed, reconciliation.Source);
+        Assert.Equal(new TestPageRoute("school-riverside"), reconciliation.Route);
+        WindowNode window = Assert.IsType<WindowNode>(reconciliation.TargetState.ActiveWindow);
+        Assert.Empty(window.Modals);
+        Assert.Equal(
+            new[] { "schools", "school-riverside" },
+            Assert.IsType<StackNode>(window.Root).Entries.Select(entry => entry.Id));
+        await fixture.Presenter.StartShutdown();
+    }
+
+    [UIFact]
     public async Task FoldingOutTheLastModalOfARootlessWindowPresentsNothing()
     {
         var dispatcher = new ControlledMainThreadDispatcher();
