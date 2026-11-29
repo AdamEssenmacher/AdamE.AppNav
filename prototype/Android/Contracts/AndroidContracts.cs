@@ -3,7 +3,14 @@ using Oahu;
 
 namespace PresenterProbe.Android;
 
-public sealed record BackCompletion(long RequestId, bool Unhandled);
+public enum BackDisposition
+{
+    Handled,
+    Unhandled,
+    Failed
+}
+
+public sealed record BackCompletion(long RequestId, BackDisposition Disposition);
 
 [OahuContract]
 public interface IDemoShellViewModel

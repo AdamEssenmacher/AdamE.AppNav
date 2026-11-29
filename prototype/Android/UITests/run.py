@@ -23,6 +23,7 @@ class Probe:
         if serial:
             self.adb += ["-s", serial]
         self.pid = ""
+        self.expected_faults = []
 
     def run(self, *args, timeout=30):
         return subprocess.run(
@@ -32,6 +33,7 @@ class Probe:
     def reset(self, activity=ACTIVITY, split=False):
         # Start each scenario from a new managed router and restrict logs to that process.
         self.run("shell", "am", "force-stop", PACKAGE)
+        self.expected_faults.clear()
         self.activity = activity
         self.run("shell", "am", "start", "-W", "-a", "android.intent.action.MAIN",
                  "-c", "android.intent.category.LAUNCHER", "-n", activity, "--ez", "split", str(split).lower())
@@ -275,10 +277,16 @@ def verify_managed_back_recovery(probe):
     for request_back in (probe.back, lambda: probe.tap("Request managed Back")):
         before_throw = len(probe.logs())
         probe.tap("Throw on next Back")
+        probe.wait_for_log(r"policy back failure armed", after=before_throw)
         request_back()
-        probe.wait_for_log(r"policy back failed: Probe Back callback failed", after=before_throw)
+        request = probe.wait_for_log(r"policy back requested id=(\d+) history=2\b", after=before_throw)
+        failure = rf"policy back failed: Managed Back request {request[1]} failed"
+        probe.wait_for_log(failure, after=before_throw)
+        fault = "System.InvalidOperationException: Probe Back policy failed"
+        probe.wait_for_log(re.escape(f"FAULT {fault}"), after=before_throw)
+        probe.expected_faults.append(fault)
         probe.wait_for_texts("Page: detail")
-        assert "policy back requested" not in probe.logs(), probe.logs()
+        assert len(re.findall(failure, probe.logs()[before_throw:])) == 1, probe.logs()
 
         before_drop = len(probe.logs())
         probe.tap("Drop Back completion")
@@ -694,7 +702,8 @@ def main():
         else:
             scenarios[name](probe)
         log = probe.logs()
-        assert "FAULT" not in log, log
+        faults = re.findall(r"FAULT ([^\r\n]*)", log)
+        assert faults == probe.expected_faults, log
 
 
 if __name__ == "__main__":
