@@ -7,12 +7,12 @@ internal static class MauiPageDiagnostics
     public static readonly DiagnosticDescriptor InvalidPageRoute = Error(
         "APPNAV020",
         "MAUI page route mapping is invalid",
-        "Page '{0}' maps to route '{1}', but that route is not an attributed AppNav route");
+        "Page '{0}' maps to route '{1}', but that route must be an accessible, concrete, non-generic attributed AppNav route");
 
     public static readonly DiagnosticDescriptor InvalidPageType = Error(
         "APPNAV021",
-        "MAUI page mapping must target a Page",
-        "Type '{0}' has MauiRoutePageAttribute but does not derive from Microsoft.Maui.Controls.Page");
+        "MAUI page type is invalid",
+        "Type '{0}' has MauiRoutePageAttribute and {1}");
 
     public static readonly DiagnosticDescriptor AmbiguousPageConstructor = Error(
         "APPNAV022",
@@ -33,6 +33,11 @@ internal static class MauiPageDiagnostics
         "APPNAV025",
         "MAUI page model type is invalid",
         "Page '{0}' uses page model type '{1}', but page model types must be non-generic and accessible from generated code");
+
+    public static readonly DiagnosticDescriptor UnsetRequiredPageMembers = Error(
+        "APPNAV026",
+        "MAUI page constructor does not set required members",
+        "The selected constructor for page '{0}' must be marked with SetsRequiredMembersAttribute because the page has required members");
 
     private static DiagnosticDescriptor Error(string id, string title, string message)
     {

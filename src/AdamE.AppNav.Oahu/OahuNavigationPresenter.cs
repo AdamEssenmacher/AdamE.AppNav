@@ -39,6 +39,8 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
         public void End() => Interlocked.Exchange(ref available, 0);
     }
 
+    private const long MaxAcknowledgementTimeoutMilliseconds = uint.MaxValue - 1;
+
     private readonly object gate = new();
     private readonly TimeSpan timeout;
     private readonly Func<RouteEntry, string>? screenName;
@@ -56,11 +58,19 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
     private long nextRevision;
     private bool disposed;
 
+    /// <summary>Creates a presenter for a replaceable native navigation host.</summary>
+    /// <param name="acknowledgementTimeout">A positive time limit for native presentation and acceptance.
+    /// Defaults to 10 seconds. The value truncated to whole milliseconds must be at most 4,294,967,294.</param>
+    /// <param name="screenName">An optional resolver for screen names used in presentation transitions.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="acknowledgementTimeout"/> is outside the supported range.</exception>
     public OahuNavigationPresenter(TimeSpan? acknowledgementTimeout = null, Func<RouteEntry, string>? screenName = null)
     {
         this.screenName = screenName;
         timeout = acknowledgementTimeout ?? TimeSpan.FromSeconds(10);
-        if (timeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(acknowledgementTimeout));
+        // CancelAfter truncates the delay to whole milliseconds before checking the timer limit.
+        if (timeout <= TimeSpan.Zero || (long)timeout.TotalMilliseconds > MaxAcknowledgementTimeoutMilliseconds)
+            throw new ArgumentOutOfRangeException(nameof(acknowledgementTimeout), acknowledgementTimeout,
+                "The timeout must be positive and at most 4,294,967,294 whole milliseconds.");
     }
 
     // Reconciliation is submitted with an awaitable result through the bound navigator.
@@ -118,7 +128,12 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
     /// <summary>Attaches a host that can wait for temporary unavailability before a presentation is staged.</summary>
     /// <param name="surface">The native host attachment.</param>
     /// <param name="waitUntilReady">Waits for the host to be ready. The token cancels on detachment or caller cancellation.</param>
-    public long Attach(IOahuNavigationSurface surface, Func<CancellationToken, Task>? waitUntilReady)
+    public long Attach(IOahuNavigationSurface surface, Func<CancellationToken, Task>? waitUntilReady) =>
+        Attach(surface, waitUntilReady, initializeEpoch: null);
+
+    // The initializer runs under gate. It only assigns the surface's epoch and wires its callbacks.
+    internal long Attach(IOahuNavigationSurface surface, Func<CancellationToken, Task>? waitUntilReady,
+        Action<long>? initializeEpoch)
     {
         ArgumentNullException.ThrowIfNull(surface);
         Attachment? previous;
@@ -127,7 +142,9 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             previous = host;
-            host = current = new(++nextEpoch, surface, waitUntilReady);
+            current = new(++nextEpoch, surface, waitUntilReady);
+            initializeEpoch?.Invoke(current.Epoch);
+            host = current;
             observed = pending = null;
             awaitingSettlement.Clear();
             attached.TrySetResult();

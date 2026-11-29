@@ -240,16 +240,25 @@ class NavigationSplitTests {
     @Test
     fun displayDefaultBackPopsThePrimaryAndClosesTheDefault() {
         window.value = Folded
+        val scopes = mutableMapOf<String, NavigationEntryScope>()
+        val target = split(listOf("game-a"), primary = listOf("home", "more"), compact = NavigationSplitColumn.Primary)
         compose.setContent {
             FakeWindow {
-                Shell(split(listOf("game-a"), primary = listOf("home", "more"), compact = NavigationSplitColumn.Primary))
+                AppNavNavigationShell(target, observations::add, unavailableContent = {
+                    scopes[it.entryId] = checkNotNull(LocalNavigationEntryScope.current)
+                    Text(it.entryId)
+                })
             }
         }
         compose.onNodeWithText("more").assertExists()
 
-        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.runOnIdle {
+            assertFalse(scopes.getValue("more").isNavigationRoot)
+            compose.activity.onBackPressedDispatcher.onBackPressed()
+        }
         compose.onNodeWithText("home").assertExists()
         compose.runOnIdle {
+            assertTrue(scopes.getValue("home").isNavigationRoot)
             assertEquals(listOf("home"), observations.last().entries)
             assertEquals(emptyList<String>(), observations.last().secondaryEntries)
             assertEquals(NavigationSplitColumn.Primary, observations.last().compactColumn)
@@ -334,8 +343,8 @@ class NavigationSplitTests {
         val target = mutableStateOf(split)
         val calls = mutableListOf<Boolean>()
         val animations = NavigationAnimations(entryMetadata = { _, _ ->
-            NavDisplay.transitionSpec { calls.add(isSplitLayoutChange()); null } +
-                NavDisplay.popTransitionSpec { calls.add(isSplitLayoutChange()); null }
+            NavDisplay.transitionSpec { calls.add(changesSplitSceneType()); null } +
+                NavDisplay.popTransitionSpec { calls.add(changesSplitSceneType()); null }
         })
         compose.setContent {
             FakeWindow {
@@ -358,6 +367,48 @@ class NavigationSplitTests {
         }
         compose.onNodeWithText("game-a").assertExists()
         compose.runOnIdle { assertFalse(true in calls) }
+    }
+
+    @Test
+    fun rootSwapsBetweenPlainAndSplitAreInstantAndReportOncePerRevision() {
+        val split = split(listOf("game-a"), revision = 2)
+            .copy(transition = NavigationPresentationTransition("replace"))
+        val plain = split.copy(revision = 1, split = null, branches = split.branches.map {
+            it.copy(entries = listOf(MountedEntry("settings", 0)))
+        })
+        val target = mutableStateOf(plain)
+        compose.setContent { FakeWindow { Shell(target.value) } }
+        compose.onNodeWithText("settings").assertExists()
+        compose.mainClock.autoAdvance = false
+
+        compose.runOnIdle { target.value = split }
+        val expanded = framesUntil {
+            compose.onAllNodesWithText("settings").fetchSemanticsNodes().isEmpty() &&
+                compose.onAllNodesWithText("home").fetchSemanticsNodes().isNotEmpty() &&
+                compose.onAllNodesWithText("game-a").fetchSemanticsNodes().isNotEmpty() &&
+                compose.runOnIdle { observations.any { it.revision == 2L } }
+        }
+        assertTrue("The plain-to-split swap took $expanded frames", expanded <= 6)
+
+        compose.runOnIdle { target.value = plain.copy(revision = 3) }
+        val collapsed = framesUntil {
+            compose.onAllNodesWithText("home").fetchSemanticsNodes().isEmpty() &&
+                compose.onAllNodesWithText("game-a").fetchSemanticsNodes().isEmpty() &&
+                compose.onAllNodesWithText("settings").fetchSemanticsNodes().isNotEmpty() &&
+                compose.runOnIdle { observations.any { it.revision == 3L } }
+        }
+        assertTrue("The split-to-plain swap took $collapsed frames", collapsed <= 6)
+
+        compose.mainClock.autoAdvance = true
+        compose.runOnIdle {
+            assertEquals(listOf(1L, 2L, 3L), observations.map { it.revision })
+            assertEquals(listOf("home"), observations[1].entries)
+            assertEquals(listOf("game-a"), observations[1].secondaryEntries)
+            assertEquals(NavigationSplitColumn.Secondary, observations[1].compactColumn)
+            assertEquals(listOf("settings"), observations[2].entries)
+            assertTrue(observations[2].secondaryEntries.isEmpty())
+            assertNull(observations[2].compactColumn)
+        }
     }
 
     @Test
@@ -565,6 +616,23 @@ class NavigationSplitTests {
             assertFalse(scopes.getValue("sheet-root").isNavigationRoot)
             assertTrue(scopes.getValue("home").isNavigationRoot)
         }
+    }
+
+    @Test
+    fun retainedPrimaryEntryHidesUpWhenItBecomesTheRoot() {
+        val target = mutableStateOf(split(emptyList(), primary = listOf("home", "more")))
+        compose.setContent {
+            FakeWindow {
+                AppNavNavigationShell(target.value, observations::add, unavailableContent = { entry ->
+                    val scope = checkNotNull(LocalNavigationEntryScope.current)
+                    Text(if (scope.isNavigationRoot) entry.entryId else "${entry.entryId} with Up")
+                })
+            }
+        }
+        compose.onNodeWithText("more with Up").assertExists()
+        compose.runOnIdle { target.value = split(emptyList(), primary = listOf("more"), revision = 2) }
+        compose.onNodeWithText("more").assertExists()
+        compose.onNodeWithText("more with Up").assertDoesNotExist()
     }
 
     @Test

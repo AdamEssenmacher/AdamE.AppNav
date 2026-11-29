@@ -19,6 +19,116 @@ public static class ReferencedMetadataKeys
 public sealed class AppNavSourceGeneratorTests
 {
     [Theory]
+    [InlineData("""
+        [AppNavRoute("/routes/{id}")]
+        file sealed record Route(int Id) : AppRoute;
+        """, "APPNAV012")]
+    [InlineData("""
+        file static class Container
+        {
+            [AppNavRoute("/routes/{id}")]
+            public sealed record Route(int Id) : AppRoute;
+        }
+        """, "APPNAV012")]
+    [InlineData("""
+        file static class Keys
+        {
+            public static RouteMetadataKey<string> Name { get; } = new("name");
+        }
+
+        [AppNavQueryMetadata(typeof(Keys), nameof(Keys.Name))]
+        [AppNavRoute("/routes/{id}")]
+        public sealed record Route(int Id) : AppRoute;
+        """, "APPNAV003")]
+    [InlineData("""
+        [AppNavRoute("/routes/{id}")]
+        public sealed record Route(int Id) : AppRoute
+        {
+            public required string Title { get; init; }
+        }
+        """, "APPNAV006")]
+    [InlineData("""
+        public abstract record BaseRoute : AppRoute
+        {
+            public required string Title;
+        }
+
+        [AppNavRoute("/routes/{id}")]
+        public sealed record Route(int Id) : BaseRoute;
+        """, "APPNAV006")]
+    public void UnconstructibleOrUnnameableRouteReportsDiagnostic(string declaration, string diagnosticId)
+    {
+        string source = """
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+            namespace Commerce.Sample;
+            """ + "\n" + declaration;
+
+        GeneratorResult result = RunGenerator(source);
+
+        Assert.Contains(result.GeneratorDiagnostics, diagnostic =>
+            diagnostic.Id == diagnosticId && diagnostic.Location.IsInSource);
+        AssertCompileClean(result.Compilation);
+    }
+
+    [Fact]
+    public void RouteFactoryBindsConstructorThatSetsInheritedRequiredMembers()
+    {
+        const string source = """
+            #nullable enable
+            using System.Diagnostics.CodeAnalysis;
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            namespace Commerce.Sample;
+
+            public abstract record BaseRoute : AppRoute
+            {
+                public required string Title { get; init; }
+            }
+
+            [AppNavRoute("/routes/{id}")]
+            public sealed record Route : BaseRoute
+            {
+                public int Id { get; }
+
+                [SetsRequiredMembers]
+                public Route(int id, object? title = null) => (Id, Title) = (id, title?.ToString() ?? "Default");
+
+                public Route(int id, string? other = null) => Id = id;
+            }
+            """;
+
+        GeneratorResult result = RunGenerator(source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        Assert.NotEmpty(result.GeneratedSource);
+        AssertCompileClean(result.Compilation);
+    }
+
+    [Fact]
+    public void NoUsableConstructorDiagnosticOmitsPeriodWithoutRequiredMemberGuidance()
+    {
+        const string source = """
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            namespace Commerce.Sample;
+
+            [AppNavRoute("/routes/{id}")]
+            public sealed record TestRoute(int Id, object Value) : AppRoute;
+            """;
+
+        GeneratorResult result = RunGenerator(source);
+
+        string message = Assert.Single(result.GeneratorDiagnostics
+            .Where(static diagnostic => diagnostic.Id == "APPNAV006")
+            .Select(static diagnostic => diagnostic.GetMessage())
+            .Distinct());
+        Assert.Equal("Route 'Commerce.Sample.TestRoute' does not expose a public constructor compatible with route template '/routes/{id}'", message);
+    }
+
+    [Theory]
     [InlineData("object? x = null", "Uri? y")]
     [InlineData("short x = 1", "int y")]
     [InlineData("object? x = null", "Uri? x")]
@@ -181,6 +291,8 @@ public sealed class AppNavSourceGeneratorTests
     public void GeneratedRouteTableReturnsFailedMatchForInvalidEnumValues()
     {
         const string source = """
+            #nullable enable
+            using System.Collections.Generic;
             using AdamE.AppNav;
             using AdamE.AppNav.Routing;
 
@@ -188,12 +300,14 @@ public sealed class AppNavSourceGeneratorTests
 
             public enum OrderStatus
             {
-                Open,
-                Closed
+                Open = 1,
+                Closed = 2,
+                Archived = 3
             }
 
             [AppNavRoute("/orders/{status}")]
-            public sealed record OrderRoute(OrderStatus Status) : AppRoute;
+            [AppNavQuery(nameof(History), Name = "history")]
+            public sealed record OrderRoute(OrderStatus Status, IReadOnlyList<OrderStatus>? History = null) : AppRoute;
             """;
 
         GeneratorResult result = RunGenerator(source);
@@ -203,10 +317,26 @@ public sealed class AppNavSourceGeneratorTests
         Type generatedType = assembly.GetRequiredType("Commerce.Sample.AppNavGenerated");
         var table = Assert.IsType<RouteTable>(generatedType.GetMethod("CreateRouteTable", Type.EmptyTypes)!.Invoke(null, null));
 
-        RouteMatchResult match = table.Match(new Uri("/orders/not-a-status", UriKind.Relative));
+        foreach (string path in new[]
+        {
+            "/orders/not-a-status",
+            "/orders/999",
+            "/orders/-1",
+            "/orders/1",
+            "/orders/%20Open",
+            "/orders/Open%20",
+            "/orders/Open,Closed",
+            "/orders/closed?history=open&history=999"
+        })
+        {
+            RouteMatchResult match = table.Match(new Uri(path, UriKind.Relative));
+            Assert.False(match.IsSuccess);
+            Assert.Contains(match.Diagnostics, static diagnostic => diagnostic.Code == "route.value.invalid");
+        }
 
-        Assert.False(match.IsSuccess);
-        Assert.Contains(match.Diagnostics, static diagnostic => diagnostic.Code == "route.value.invalid");
+        RouteMatchResult valid = table.Match(new Uri("/orders/closed?history=open&history=archived", UriKind.Relative));
+        Assert.NotNull(valid.Route);
+        Assert.Equal("/orders/Closed?history=Open&history=Archived", table.Format(valid.Route));
     }
 
     [Fact]

@@ -1,0 +1,13 @@
+root = true
+
+[src/**.cs]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+indent_style = space
+indent_size = 4
+csharp_style_namespace_declarations = file_scoped:suggestion
+
+[src/AdamE.AppNav.Maui/**.cs]
+# MAUI lifecycle and startup continuations can require the captured UI context.
+dotnet_diagnostic.CA2007.severity = none

@@ -2627,17 +2627,24 @@ public sealed class MauiNavigationPresenterLifecycleTests
     }
 
     [Fact]
-    public async Task RejectedPresentationNavigationContainerDisposesItsScope()
+    public Task RejectedPresentationNavigationContainerDisposesItsScope() =>
+        AssertRejectedPresentationContainerDisposesItsScopeAsync(() => new NavigationPage());
+
+    [Fact]
+    public Task RejectedPresentationShellDisposesItsScope() =>
+        AssertRejectedPresentationContainerDisposesItsScopeAsync(() => new RejectedPresentationShell());
+
+    private static async Task AssertRejectedPresentationContainerDisposesItsScopeAsync<TPage>(
+        Func<TPage> createPage)
+        where TPage : Page
     {
         var services = new ServiceCollection();
         services.AddScoped<PresentationScopeMarker>();
-        RejectedPresentationNavigationPage? createdPage = null;
-        services.AddTransient<RejectedPresentationNavigationPage>(serviceProvider =>
+        PresentationScopeMarker? scopeMarker = null;
+        services.AddTransient<TPage>(serviceProvider =>
         {
-            var page = new RejectedPresentationNavigationPage(
-                serviceProvider.GetRequiredService<PresentationScopeMarker>());
-            createdPage = page;
-            return page;
+            scopeMarker = serviceProvider.GetRequiredService<PresentationScopeMarker>();
+            return createPage();
         });
         using var provider = services.BuildServiceProvider();
         var options = new MauiRoutePresentationOptions { UseScopedPages = true };
@@ -2653,17 +2660,17 @@ public sealed class MauiNavigationPresenterLifecycleTests
         var originalStack = navigationPage.Navigation.NavigationStack.ToArray();
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            presenter.PushAsync<RejectedPresentationNavigationPage>(
+            presenter.PushAsync<TPage>(
                 "invalid",
                 new MauiRoutePresentationPageOptions { Animated = false }).AsTask());
 
-        var page = Assert.IsType<RejectedPresentationNavigationPage>(createdPage);
         Assert.Contains("cannot be a navigation container", exception.Message, StringComparison.Ordinal);
-        Assert.Equal(1, page.Marker.DisposeCount);
+        Assert.NotNull(scopeMarker);
+        Assert.Equal(1, scopeMarker.DisposeCount);
         Assert.Equal(originalStack, navigationPage.Navigation.NavigationStack.ToArray());
 
         _ = presenter.StartShutdown();
-        Assert.Equal(1, page.Marker.DisposeCount);
+        Assert.Equal(1, scopeMarker.DisposeCount);
     }
 
     [Fact]
@@ -3597,9 +3604,8 @@ public sealed class MauiNavigationPresenterLifecycleTests
         }
     }
 
-    private sealed class RejectedPresentationNavigationPage(PresentationScopeMarker marker) : NavigationPage
+    private sealed class RejectedPresentationShell : Shell
     {
-        public PresentationScopeMarker Marker { get; } = marker;
     }
 
     private sealed class RejectedAttachedPresentationPage(PresentationScopeMarker marker) : ContentPage

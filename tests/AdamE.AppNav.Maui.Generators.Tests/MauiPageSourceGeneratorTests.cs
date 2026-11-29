@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
 using System.Reflection;
 using AdamE.AppNav;
 using AdamE.AppNav.Generators;
@@ -8,6 +9,8 @@ using AdamE.AppNav.Routing;
 using AdamE.AppNav.State;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Emit;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui.Controls;
@@ -16,6 +19,269 @@ namespace AdamE.AppNav.Maui.Generators.Tests;
 
 public sealed class MauiPageSourceGeneratorTests
 {
+    [Theory]
+    [InlineData("""
+        [MauiRoutePage(typeof(TestRoute))]
+        file sealed class TestPage(TestRoute route) : ContentPage;
+        """, "APPNAV021")]
+    [InlineData("""
+        file static class Container
+        {
+            [MauiRoutePage(typeof(TestRoute))]
+            public sealed class TestPage(TestRoute route) : ContentPage;
+        }
+        """, "APPNAV021")]
+    [InlineData("""
+        [AppNavRoute("/local/{id}")]
+        file sealed record LocalRoute(int Id) : AppRoute;
+
+        [MauiRoutePage(typeof(LocalRoute), FromServices = true)]
+        public sealed class TestPage : ContentPage;
+        """, "APPNAV020")]
+    [InlineData("""
+        file sealed class Model;
+
+        [MauiRoutePage(typeof(TestRoute), PageModelType = typeof(Model))]
+        public sealed class TestPage : ContentPage;
+        """, "APPNAV025")]
+    [InlineData("""
+        [MauiRoutePage(typeof(TestRoute))]
+        public abstract class TestPage : ContentPage
+        {
+            public TestPage(TestRoute route) { }
+        }
+        """, "APPNAV021")]
+    [InlineData("""
+        [MauiRoutePage(typeof(TestRoute))]
+        public sealed class TestPage(TestRoute route) : ContentPage
+        {
+            public required string TitleText { get; init; }
+        }
+        """, "APPNAV026")]
+    [InlineData("""
+        public abstract class BasePage : ContentPage
+        {
+            public required string TitleText;
+        }
+
+        [MauiRoutePage(typeof(TestRoute))]
+        public sealed class TestPage(TestRoute route) : BasePage;
+        """, "APPNAV026")]
+    public void UnconstructibleOrUnnameablePageMappingReportsDiagnostic(string declaration, string diagnosticId)
+    {
+        GeneratorResult result = RunGenerators(PageSource(declaration));
+
+        Assert.Contains(Errors(result), diagnostic =>
+            diagnostic.Id == diagnosticId && diagnostic.Location.IsInSource);
+        Assert.Empty(result.HintNames);
+        AssertCompileClean(result.Compilation);
+    }
+
+    [Fact]
+    public void PageFactoryBindsSelectedConstructorThatSetsInheritedRequiredMembers()
+    {
+        const string declaration = """
+            public abstract class BasePage : ContentPage
+            {
+                public required string TitleText { get; init; }
+            }
+
+            [MauiRoutePage(typeof(TestRoute))]
+            public sealed class TestPage : BasePage
+            {
+                [ActivatorUtilitiesConstructor, SetsRequiredMembers]
+                public TestPage(AppRoute route) => TitleText = "Test";
+
+                public TestPage(TestRoute route) { }
+            }
+            """;
+
+        GeneratorResult result = RunGenerators(PageSource(declaration));
+
+        Assert.Empty(Errors(result));
+        Assert.Single(result.HintNames);
+        AssertCompileClean(result.Compilation);
+    }
+
+    [Theory]
+    [InlineData("FromServices = true")]
+    [InlineData("PageModelType = typeof(Model)")]
+    public void ServiceResolvedPageMayBeAbstractAndHaveRequiredMembers(string option)
+    {
+        string declaration = $$"""
+            public sealed class Model;
+
+            [MauiRoutePage(typeof(TestRoute), {{option}})]
+            public abstract class TestPage : ContentPage
+            {
+                public required string TitleText { get; init; }
+            }
+            """;
+
+        GeneratorResult result = RunGenerators(PageSource(declaration));
+
+        Assert.Empty(Errors(result));
+        Assert.Single(result.HintNames);
+        AssertCompileClean(result.Compilation);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(", dynamic? dependency = null")]
+    public void PageFactoryBindsMarkedConstructorOverMoreSpecificRouteOverload(string optionalParameter)
+    {
+        string declaration = $$"""
+            [MauiRoutePage(typeof(TestRoute))]
+            public sealed class TestPage : ContentPage
+            {
+                [ActivatorUtilitiesConstructor]
+                public TestPage(AppRoute route{{optionalParameter}}) { }
+
+                public TestPage(TestRoute route{{optionalParameter}}) { }
+            }
+            """;
+
+        GeneratorResult result = RunGenerators(PageSource(declaration));
+
+        Assert.Empty(Errors(result));
+        AssertCompileClean(result.Compilation);
+        ObjectCreationExpressionSyntax creation = Assert.Single(result.Compilation.SyntaxTrees
+            .SelectMany(static tree => tree.GetRoot().DescendantNodes().OfType<ObjectCreationExpressionSyntax>()),
+            static creation => creation.Type.ToString() == "global::Commerce.Sample.TestPage");
+        SemanticModel semanticModel = result.Compilation.GetSemanticModel(creation.SyntaxTree);
+        var constructor = Assert.IsAssignableFrom<IMethodSymbol>(semanticModel.GetSymbolInfo(creation).Symbol);
+        Assert.Equal(typeof(AppRoute).FullName, constructor.Parameters[0].Type.ToDisplayString());
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("public TestPage(TestRoute route) { }")]
+    public void NullableObliviousOptionalServiceCompilesWithoutWarnings(string otherConstructor)
+    {
+        string declaration = $$"""
+            #nullable disable
+            [MauiRoutePage(typeof(TestRoute))]
+            public sealed class TestPage : ContentPage
+            {
+                [ActivatorUtilitiesConstructor]
+                public TestPage(AppRoute route, string title = null) { }
+
+                {{otherConstructor}}
+            }
+            """;
+
+        GeneratorResult result = RunGenerators(PageSource(declaration));
+
+        Assert.Empty(Errors(result));
+        Assert.Single(result.HintNames);
+        Assert.Empty(result.Compilation.GetDiagnostics()
+            .Where(static diagnostic => diagnostic.Severity is DiagnosticSeverity.Warning or DiagnosticSeverity.Error));
+    }
+
+    [Theory]
+    [InlineData("", "", "", true)]
+    [InlineData("", "", "[SetsRequiredMembers]", true)]
+    [InlineData("", "[SetsRequiredMembers]", "", false)]
+    [InlineData(", FromServices = true", "", "", false)]
+    [InlineData(", PageModelType = typeof(object)", "", "", false)]
+    public async Task XamlBaseRequiredMembersAreCheckedAtThePageMapping(
+        string option, string constructorAttributes, string otherConstructorAttributes, bool expectError)
+    {
+        string source = PageSource($$"""
+            public class BasePage : ContentPage
+            {
+                public required string TitleText { get; init; }
+            }
+
+            [MauiRoutePage(typeof(TestRoute){{option}})]
+            public partial class TestPage
+            {
+                [ActivatorUtilitiesConstructor]
+                {{constructorAttributes}}
+                public TestPage(AppRoute route) => TitleText = "Test";
+
+                {{otherConstructorAttributes}}
+                public TestPage(TestRoute route) => TitleText = "Other";
+            }
+            """);
+
+        GeneratorResult result = RunGenerators(source);
+        Assert.Single(result.HintNames);
+        var xamlPartial = CSharpSyntaxTree.ParseText(
+            "namespace Commerce.Sample; public partial class TestPage : BasePage { }",
+            path: "TestPage.xaml.g.cs");
+        SyntaxTree pageTree = result.Compilation.SyntaxTrees.First();
+        SyntaxTree factoryTree = result.Compilation.SyntaxTrees.Last();
+        SyntaxTree renamedFactoryTree = factoryTree.WithFilePath("host/GeneratedFactory.cs");
+        var compilation = result.Compilation.ReplaceSyntaxTree(factoryTree, renamedFactoryTree).AddSyntaxTrees(xamlPartial);
+
+        var documentAnalysis = compilation.WithAnalyzers([new MauiPageConstructionAnalyzer()]);
+        var documentDiagnostics = await documentAnalysis.GetAnalyzerSemanticDiagnosticsAsync(
+            compilation.GetSemanticModel(pageTree), null, CancellationToken.None);
+        var diagnostics = await compilation.WithAnalyzers([new MauiPageConstructionAnalyzer()])
+            .GetAnalyzerDiagnosticsAsync();
+
+        if (expectError)
+        {
+            var diagnostic = Assert.Single(diagnostics);
+            var documentDiagnostic = Assert.Single(documentDiagnostics);
+            Assert.Equal("APPNAV026", diagnostic.Id);
+            Assert.Same(pageTree, diagnostic.Location.SourceTree);
+            Assert.Equal("MauiRoutePage(typeof(TestRoute))",
+                pageTree.GetText().ToString(diagnostic.Location.SourceSpan));
+            Assert.Equal(diagnostic.Id, documentDiagnostic.Id);
+            Assert.Equal(diagnostic.Location, documentDiagnostic.Location);
+        }
+        else
+        {
+            Assert.Empty(documentDiagnostics);
+            Assert.Empty(diagnostics);
+            AssertCompileClean(compilation);
+        }
+    }
+
+    [Fact]
+    public async Task UserCodeWithTheGeneratedModuleNameDoesNotReportAppNav026()
+    {
+        string source = PageSource("""
+            [MauiRoutePage(typeof(TestRoute), FromServices = true)]
+            public class TestPage : ContentPage
+            {
+                public required string TitleText { get; init; }
+            }
+
+            public static class AppNavGenerated
+            {
+                private sealed class GeneratedMauiPageModule
+                {
+                    public TestPage MapPages() => new TestPage { TitleText = "Set by user code" };
+                }
+            }
+            """);
+
+        // Analyze a compilation without any emitted factory.
+        var compilation = CreateCompilation("Commerce.Sample", source);
+        var diagnostics = await compilation.WithAnalyzers([new MauiPageConstructionAnalyzer()])
+            .GetAnalyzerDiagnosticsAsync();
+
+        Assert.Empty(diagnostics);
+        AssertCompileClean(compilation);
+    }
+
+    private static string PageSource(string declaration) => """
+        using System.Diagnostics.CodeAnalysis;
+        using AdamE.AppNav;
+        using AdamE.AppNav.Maui;
+        using AdamE.AppNav.Routing;
+        using Microsoft.Extensions.DependencyInjection;
+        using Microsoft.Maui.Controls;
+
+        namespace Commerce.Sample;
+
+        [AppNavRoute("/test/{id}")]
+        public sealed record TestRoute(int Id) : AppRoute;
+        """ + "\n" + declaration;
+
     [Fact]
     public void RouteAndMauiGeneratorsEmitIndependentComposingSources()
     {
@@ -726,6 +992,7 @@ public sealed class MauiPageSourceGeneratorTests
     {
         MetadataReference[] explicitReferences =
         [
+            MetadataReference.CreateFromFile(typeof(DynamicAttribute).Assembly.Location),
             MetadataReference.CreateFromFile(typeof(AppRoute).Assembly.Location),
             MetadataReference.CreateFromFile(typeof(RouteTable).Assembly.Location),
             MetadataReference.CreateFromFile(typeof(MauiRoutePageAttribute).Assembly.Location),

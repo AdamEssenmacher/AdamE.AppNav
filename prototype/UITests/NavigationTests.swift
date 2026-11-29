@@ -14,7 +14,11 @@ final class NavigationTests: XCTestCase {
         if name.contains("testReplaceHostDuringGamePush") {
             app.launchArguments.append("--probe-replace-host")
         }
-        if name.contains("testHomeGameZoomTakenBackDuringPush") || name.contains("testHomeGameCancelledBackDuringPush") {
+        if name.contains("testHomeGameRestoresTakenBackPushFromSettledStack") {
+            app.launchArguments += ["--probe-hold-game-settlement", "--probe-restore-from-settled-stack"]
+        } else if name.contains("testHomeGameRestoresTakenBackPush") {
+            app.launchArguments += ["--probe-hold-game-settlement", "--probe-replay-cancelled-back-path-writes"]
+        } else if name.contains("testHomeGameZoomTakenBackDuringPush") || name.contains("testHomeGameCancelledBackDuringPush") {
             app.launchArguments.append("--probe-hold-game-settlement")
         }
         if name.contains("testHomeGameCrossFadeCancelAndReturn") || name.contains("testNativeFadeSheetPreservesHistory") {
@@ -167,6 +171,38 @@ final class NavigationTests: XCTestCase {
         // back and there is nothing to restore.
         XCTAssertEqual(app.staticTexts["probe-taken-back"].label, "taken back=0 restored=0")
         XCTAssertTrue(app.staticTexts["page-game"].exists)
+    }
+
+    func testHomeGameRestoresTakenBackPush() {
+        verifyTakenBackPushRestore()
+    }
+
+    func testHomeGameRestoresTakenBackPushFromSettledStack() {
+        verifyTakenBackPushRestore {
+            self.awaitLabel("probe-settled-stack-restore") { $0 == "Settled stack restored Game" }
+        }
+    }
+
+    private func verifyTakenBackPushRestore(verifyRestore: () -> Void = {}) {
+        awaitLabel("probe-status") { $0 == self.home }
+        awaitLabel("probe-native") { $0.hasSuffix("home [home,home-detail]") }
+        app.buttons["probe-open-game"].press(forDuration: 0.22)
+        XCTAssertTrue(app.staticTexts["page-game"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts["probe-status"].label, home, "The shell settled the push before Back")
+
+        edgeSwipe(to: 0.18)
+        awaitLabel("probe-gesture") { $0.hasPrefix("began=1 cancelled=1 completed=0") }
+        awaitLabel("probe-taken-back") { $0 == "taken back=0 restored=1" }
+        verifyRestore()
+        awaitLabel("probe-native") { $0.hasSuffix("home [home,home-detail,game]") }
+        awaitLabel("probe-status") { $0 == self.game }
+        XCTAssertTrue(app.staticTexts["page-game"].exists)
+
+        // One Back reaches Home Detail, so the restore left exactly one Game on the native stack.
+        edgeSwipe(to: 0.9)
+        awaitLabel("probe-status") { $0 == self.returned }
+        awaitLabel("probe-native") { $0.hasSuffix("home [home,home-detail]") }
+        XCTAssertTrue(app.staticTexts["page-game"].waitForNonExistence(timeout: 10))
     }
 
     func testHomeGameCrossFadeCancelAndReturn() {

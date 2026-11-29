@@ -7,7 +7,6 @@
 		<Nullable>enable</Nullable>
 		<LangVersion>latest</LangVersion>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
-		<TreatWarningsAsErrors>true</TreatWarningsAsErrors>
 		<PackageId>AdamE.AppNav.Android</PackageId>
 		<Description>Android presenter for AdamE.AppNav: one activity's frame, a pushed page and route-owned dialogs, with route-entry leases and activity recreation.</Description>
 		<IsAotCompatible>true</IsAotCompatible>

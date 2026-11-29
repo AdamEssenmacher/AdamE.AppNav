@@ -27,6 +27,13 @@ public sealed class RouteTable
         return builder.Build();
     }
 
+    /// <summary>
+    /// Matches a URI and creates the route for its matching template.
+    /// </summary>
+    /// <remarks>
+    /// A route constructor or factory can throw <see cref="FormatException"/> to reject a URI value.
+    /// Match then returns a failure with the <c>route.value.invalid</c> diagnostic.
+    /// </remarks>
     public RouteMatchResult Match(Uri uri)
     {
         ArgumentNullException.ThrowIfNull(uri);

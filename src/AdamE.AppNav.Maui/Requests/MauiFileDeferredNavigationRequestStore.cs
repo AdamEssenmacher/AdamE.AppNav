@@ -22,6 +22,7 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
     private readonly List<StoredRequest> _requests = [];
     private readonly HashSet<RouterNavigationRequest> _deduped = new(MauiNavigationRequestEquivalenceComparer.Instance);
     private readonly HashSet<Guid> _activeReplayRequestIds = [];
+    private long _clearVersion;
     private bool _loaded;
 
     public MauiFileDeferredNavigationRequestStore(
@@ -138,30 +139,26 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
 
     public async ValueTask ClearAsync(CancellationToken cancellationToken = default)
     {
-        await _replayGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            // Clear also recovers invalid persisted data without deserializing the snapshot.
             try
             {
-                // ClearAsync is the recovery escape hatch for invalid persisted data and must
-                // not depend on successfully deserializing the current on-disk snapshot.
-                _requests.Clear();
-                _deduped.Clear();
-                _loaded = true;
-                if (File.Exists(_path))
-                {
-                    File.Delete(_path);
-                }
+                File.Delete(_path);
             }
-            finally
+            catch (DirectoryNotFoundException)
             {
-                _gate.Release();
+                // There is no persisted snapshot to clear.
             }
+
+            ResetInMemory();
+            _loaded = true;
+            Volatile.Write(ref _clearVersion, _clearVersion + 1);
         }
         finally
         {
-            _replayGate.Release();
+            _gate.Release();
         }
     }
 
@@ -326,30 +323,56 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
     {
         cancellationToken.ThrowIfCancellationRequested();
         PersistSelection selection = SelectForPersistence(requests, _timeProvider.GetUtcNow());
-        var retained = selection.Requests.ToList();
+        StoredRequest[] retained = selection.Requests;
         var fileOverflowCount = 0;
+        byte[]? serialized = null;
 
-        for (int index = retained.Count - 1; index >= 0; index--)
+        if (retained.Length > 0)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (SerializeRequests([retained[index]]).LongLength <= _maximumFileSize)
-                continue;
+            DeferredNavigationRequestStoreSnapshot snapshot = _serializer.CreateSnapshot(
+                retained.Select(static stored => stored.Request).ToArray());
+            serialized = SerializeSnapshot(snapshot);
+            if (serialized.LongLength > _maximumFileSize)
+            {
+                // Remove entries that cannot fit alone before evicting older entries.
+                var fittingRequests = retained.ToList();
+                var requestSnapshots = snapshot.Requests.ToList();
+                for (int index = requestSnapshots.Count - 1; index >= 0; index--)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (SerializeSnapshot(snapshot with { Requests = [requestSnapshots[index]] }).LongLength
+                        <= _maximumFileSize)
+                        continue;
 
-            retained.RemoveAt(index);
-            fileOverflowCount++;
-        }
+                    fittingRequests.RemoveAt(index);
+                    requestSnapshots.RemoveAt(index);
+                    fileOverflowCount++;
+                }
 
-        byte[]? serialized = retained.Count == 0 ? null : SerializeRequests(retained);
-        while (serialized is not null && serialized.LongLength > _maximumFileSize)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            retained.RemoveAt(0);
-            fileOverflowCount++;
-            serialized = retained.Count == 0 ? null : SerializeRequests(retained);
+                if (fileOverflowCount > 0)
+                {
+                    serialized = requestSnapshots.Count == 0
+                        ? null
+                        : SerializeSnapshot(snapshot with { Requests = requestSnapshots });
+                }
+
+                while (serialized is not null && serialized.LongLength > _maximumFileSize)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    fittingRequests.RemoveAt(0);
+                    requestSnapshots.RemoveAt(0);
+                    fileOverflowCount++;
+                    serialized = requestSnapshots.Count == 0
+                        ? null
+                        : SerializeSnapshot(snapshot with { Requests = requestSnapshots });
+                }
+
+                retained = fittingRequests.ToArray();
+            }
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        if (retained.Count == 0)
+        if (retained.Length == 0)
         {
             if (File.Exists(_path))
             {
@@ -395,17 +418,13 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
         }
 
         WritePersistenceSelectionDiagnostics(selection, fileOverflowCount);
-        return new PersistResult(retained.ToArray());
+        return new PersistResult(retained);
     }
 
-    private byte[] SerializeRequests(IReadOnlyList<StoredRequest> requests)
-    {
-        DeferredNavigationRequestStoreSnapshot snapshot = _serializer.CreateSnapshot(
-            requests.Select(static stored => stored.Request).ToArray());
-        return JsonSerializer.SerializeToUtf8Bytes(
+    private static byte[] SerializeSnapshot(DeferredNavigationRequestStoreSnapshot snapshot) =>
+        JsonSerializer.SerializeToUtf8Bytes(
             snapshot,
             AppNavJsonSerializerContext.Default.DeferredNavigationRequestStoreSnapshot);
-    }
 
     private async ValueTask AcknowledgeAsync(Guid id, CancellationToken cancellationToken)
     {
@@ -416,9 +435,8 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
             int index = _requests.FindIndex(entry => entry.Id == id);
             if (index < 0)
             {
-                // A bounded concurrent enqueue may already have durably evicted this leased
-                // request. Treat acknowledgement as idempotent because there is nothing left
-                // that could replay after a restart.
+                // Clearing, renewal, or bounded eviction can remove this leased ID
+                // before acknowledgement. Any replacement has its own ID.
                 return;
             }
 
@@ -566,6 +584,7 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
     {
         private readonly MauiFileDeferredNavigationRequestStore _owner;
         private readonly StoredRequest[] _entries;
+        private readonly long _clearVersion;
         private readonly SemaphoreSlim _operationGate = new(1, 1);
         private readonly bool[] _acknowledged;
         private int _disposeStarted;
@@ -574,11 +593,14 @@ internal sealed class MauiFileDeferredNavigationRequestStore : IDeferredNavigati
         {
             _owner = owner;
             _entries = entries;
+            _clearVersion = owner._clearVersion;
             _acknowledged = new bool[entries.Length];
             Requests = Array.AsReadOnly(entries.Select(static entry => entry.Request).ToArray());
         }
 
         public IReadOnlyList<RouterNavigationRequest> Requests { get; }
+
+        public bool IsInvalidated => _clearVersion != Volatile.Read(ref _owner._clearVersion);
 
         public async ValueTask AcknowledgeAsync(
             int requestIndex,

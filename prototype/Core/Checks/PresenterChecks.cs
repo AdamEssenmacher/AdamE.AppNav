@@ -131,12 +131,61 @@ internal static class PresenterChecks
         Assert(router.HistoryCount == 8, "Router failed to recover after rollback");
 
         await CheckRapidNativePops();
+        await CheckEpochInitializedBeforeAttachmentReturns();
         await CheckPresentationReadiness();
         await CheckRollbackSettlementFailure();
         await CheckTransitionContext();
         await CheckTopologies();
         await CheckSplits();
         Console.WriteLine("PASS: attachment epochs, recreation, tab selection, modal stack, rapid native pops, rollback, shape preflight");
+    }
+
+    private static async Task CheckEpochInitializedBeforeAttachmentReturns()
+    {
+        using var presenter = ProbeRouter.CreatePresenter();
+        await using var router = new ProbeRouter(presenter);
+        var timeout = TimeSpan.FromSeconds(5);
+        using var cancellation = new CancellationTokenSource();
+        using var finishDetaching = new ManualResetEventSlim();
+        var oldHostWaiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var oldHostDetaching = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var oldHostReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var oldEpoch = presenter.Attach(new Surface(), token =>
+        {
+            token.Register(() =>
+            {
+                oldHostReady.TrySetCanceled(token);
+                oldHostDetaching.SetResult();
+                finishDetaching.Wait();
+            });
+            oldHostWaiting.SetResult();
+            return oldHostReady.Task;
+        });
+        var start = router.StartAsync(cancellation.Token);
+        Task<long>? attaching = null;
+        try
+        {
+            await oldHostWaiting.Task.WaitAsync(timeout);
+            var replacement = new Surface();
+            long epoch = 0;
+            attaching = Task.Run(() => presenter.Attach(replacement, waitUntilReady: null,
+                initializeEpoch: assignedEpoch => epoch = assignedEpoch));
+
+            // The replacement is visible while Attach is blocked canceling the old host.
+            await oldHostDetaching.Task.WaitAsync(timeout);
+            var frame = await replacement.Next();
+            Assert(epoch > oldEpoch, "The replacement staged before its observation epoch was assigned");
+            await Ack(presenter, epoch, frame);
+            await start.WaitAsync(timeout);
+            Assert(!attaching.IsCompleted, "The first observation must be accepted before Attach returns");
+        }
+        finally
+        {
+            finishDetaching.Set();
+            cancellation.Cancel();
+            if (attaching is not null)
+                await attaching.WaitAsync(timeout);
+        }
     }
 
     private static async Task CheckPresentationReadiness()

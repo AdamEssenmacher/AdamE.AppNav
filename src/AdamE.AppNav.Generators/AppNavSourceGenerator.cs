@@ -628,6 +628,7 @@ internal static class RouteModelFactory
             if (declaringType is null ||
                 string.IsNullOrWhiteSpace(memberName) ||
                 SymbolFacts.ContainsTypeParameters(declaringType) ||
+                !SymbolFacts.IsAccessibleFromGeneratedCode(declaringType, symbols.Compilation) ||
                 member is null ||
                 symbols.RouteMetadataKey is null ||
                 memberType is not INamedTypeSymbol namedMemberType ||
@@ -749,9 +750,11 @@ internal static class RouteModelFactory
         foreach (QueryBinding queryBinding in queryBindings)
             requiredNames.Add(queryBinding.Property.Name);
 
+        bool hasRequiredMembers = SymbolFacts.HasRequiredMembers(routeType);
         IMethodSymbol[] candidates = routeType.Constructors
             .Where(constructor => constructor.DeclaredAccessibility == Accessibility.Public)
-            .Where(constructor => IsUsableConstructor(constructor, requiredNames))
+            .Where(constructor => (!hasRequiredMembers || SymbolFacts.SetsRequiredMembers(constructor)) &&
+                                  IsUsableConstructor(constructor, requiredNames))
             .OrderByDescending(constructor => constructor.Parameters.Length)
             .ToArray();
 
@@ -761,7 +764,10 @@ internal static class RouteModelFactory
                 AppNavDiagnostics.NoUsableConstructor,
                 location,
                 routeType.ToDisplayString(),
-                template.Value));
+                template.Value,
+                hasRequiredMembers
+                    ? ". Routes with required members need a compatible constructor marked with SetsRequiredMembersAttribute."
+                    : string.Empty));
             hasErrors = true;
             return null;
         }
@@ -1923,10 +1929,7 @@ internal static class AppNavSourceEmitter
         for (var i = 0; i < route.ConstructorArguments.Count; i++)
         {
             ConstructorArgument argument = route.ConstructorArguments[i];
-            ITypeSymbol type = argument.Parameter.Type;
-            // The generated file enables nullable annotations, but oblivious parameters can accept null.
-            if (type.IsReferenceType && argument.Parameter.NullableAnnotation == NullableAnnotation.None)
-                type = type.WithNullableAnnotation(NullableAnnotation.Annotated);
+            ITypeSymbol type = SymbolFacts.GetConstructorParameterType(argument.Parameter);
 
             // A dynamic argument would defer constructor overload resolution to runtime.
             string parameterType = type.TypeKind == TypeKind.Dynamic

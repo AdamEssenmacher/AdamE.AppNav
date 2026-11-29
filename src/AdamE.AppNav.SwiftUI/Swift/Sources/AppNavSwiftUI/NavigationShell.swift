@@ -2,9 +2,17 @@
 import OahuRuntime
 import SwiftUI
 
+@_spi(Testing) public enum CancelledBackPathReplay {
+    case none
+    case bindingRestore
+    case settledStackRestore
+}
+
 extension EnvironmentValues {
     /// Lets the simulator probe hold an apply long enough to exercise Back during a staged push.
     @_spi(Testing) @Entry public var appNavHoldsSettlement = false
+    /// Replays the early shorter path when UIKit cancels Back on the held push.
+    @_spi(Testing) @Entry public var appNavCancelledBackPathReplay: CancelledBackPathReplay = .none
 }
 
 /// A SwiftUI window driven by AppNav projections and real UIKit transition observations.
@@ -18,6 +26,7 @@ public struct NavigationShell<EmptyContent: View, Footer: View>: View {
     private let emptyContent: () -> EmptyContent
     private let footer: (NavigationDiagnostics) -> Footer
     @Environment(\.appNavHoldsSettlement) private var holdsSettlement
+    @Environment(\.appNavCancelledBackPathReplay) private var cancelledBackPathReplay
     @StateObject private var surface = NativeSurface()
     @State private var presentedModalStyle: NavigationModalPresentation?
 
@@ -72,7 +81,8 @@ public struct NavigationShell<EmptyContent: View, Footer: View>: View {
             modalContent($0, style: .fullScreenCover)
         }
         .background(FrameObserver(surface: surface, report: report, trace: trace, guardsBack: back?.intercepts,
-                                  isAppNavModalPresented: presentedModalStyle != nil, holdsSettlement: holdsSettlement))
+                                  isAppNavModalPresented: presentedModalStyle != nil, holdsSettlement: holdsSettlement,
+                                  cancelledBackPathReplay: cancelledBackPathReplay))
         .modifier(StageProjection(projection: projection) { next in
             surface.stage(next, animatesSinglePushes: animatesSinglePushes,
                           transactionAnimation: customization?.transactionAnimation)

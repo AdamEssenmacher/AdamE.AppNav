@@ -82,8 +82,11 @@ public sealed class NavigationShellViewModel(
                 reading.ModalId.Length == 0 ? null : reading.ModalId, reading.ModalEntries,
                 reading.SecondaryEntries, ParseCompactColumn(reading.CompactColumn)),
             reportFailure) { PresentsSplits = presentsSplits };
-        shell.Epoch = epoch = presenter.Attach(shell, waitUntilReady);
-        shell.detach = () => presenter.Detach(epoch);
+        presenter.Attach(shell, waitUntilReady, assignedEpoch =>
+        {
+            shell.Epoch = epoch = assignedEpoch;
+            shell.detach = () => presenter.Detach(assignedEpoch);
+        });
         return shell;
     }
 
