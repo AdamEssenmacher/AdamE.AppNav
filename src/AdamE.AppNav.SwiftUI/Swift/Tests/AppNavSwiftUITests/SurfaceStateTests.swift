@@ -29,11 +29,13 @@ private struct Harness {
     var state = SurfaceState()
     var time = 0.0
     var readings: [NavigationReading] = []
+    var failures: [(revision: Int64, reason: String)] = []
     var traces: [String] = []
     var installs: [InstallAnimation] = []
 
     mutating func absorb(_ outcome: SurfaceOutcome) {
         readings += outcome.readings
+        if let failure = outcome.failure { failures.append(failure) }
         traces += outcome.traces
         if let install = outcome.install { installs.append(install) }
     }
@@ -299,6 +301,25 @@ final class SurfaceStateTests: XCTestCase {
         h.absorb(h.state.setPath([], for: .branch("main")))
         XCTAssertEqual(h.state.phase, .abandoned)
         XCTAssertEqual(h.state.paths[.branch("main")], [], "the native state stands")
+        h.frame()
+        XCTAssertEqual(h.failures.map(\.revision), [1])
+        XCTAssertTrue(h.failures.first?.reason.contains("kept overriding") == true)
+    }
+
+    func testNativeStackThatStaysShorterAfterBackReportsFailure() {
+        var h = Harness()
+        h.stage(stack(1, ["home", "detail"]))
+        h.settle()
+        h.stage(stack(2, ["home", "detail", "game"]))
+        h.absorb(h.state.setPath([entry("detail")], for: .branch("main")))
+        let shorter = h.faithfulSample()
+        h.frame(shorter) // The shell puts the staged path back, but UIKit still shows the shorter stack.
+        h.frame(shorter)
+        h.frame(shorter, advance: h.state.stallLimit + 0.1)
+        h.frame(shorter)
+        XCTAssertEqual(h.state.phase, .abandoned)
+        XCTAssertEqual(h.failures.map(\.revision), [2])
+        XCTAssertEqual(h.readings.map(\.revision), [1])
     }
 
     // An animated one-entry push whose page is on screen, still applying.
@@ -450,6 +471,7 @@ final class SurfaceStateTests: XCTestCase {
         XCTAssertFalse(h.state.applying)
         XCTAssertFalse(h.state.isWaitingForTab(.branch("home")), "Back is released on the selected tab")
         XCTAssertTrue(h.readings.isEmpty)
+        XCTAssertTrue(h.failures.isEmpty, "A hidden stack can still appear after the cover is removed")
 
         // Once the stack can be read again it still settles.
         h.settle()

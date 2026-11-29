@@ -55,6 +55,8 @@ public struct ShellScreen: View {
         NavigationShell(projection: projection, report: { reading in
             if testsCallbackReplacement { reportGeneration = generation }
             report(reading)
+        }, reportPresentationFailure: { revision, reason in
+            model.reportPresentationFailure(NativePresentationFailure(revision: revision, reason: reason))
         }, trace: { message in
             if testsCallbackReplacement && message.hasPrefix("settled ") { traceGeneration = generation }
             if cancelledBackPathReplay == .settledStackRestore &&

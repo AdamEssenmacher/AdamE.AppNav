@@ -131,6 +131,7 @@ internal static class PresenterChecks
         Assert(router.HistoryCount == 8, "Router failed to recover after rollback");
 
         await CheckRapidNativePops();
+        await CheckAbandonedPresentation();
         await CheckEpochInitializedBeforeAttachmentReturns();
         await CheckPresentationReadiness();
         await CheckRollbackSettlementFailure();
@@ -186,6 +187,47 @@ internal static class PresenterChecks
             if (attaching is not null)
                 await attaching.WaitAsync(timeout);
         }
+    }
+
+    private static async Task CheckAbandonedPresentation()
+    {
+        const string reason = "Native Back displaced the staged push.";
+        using var presenter = new OahuNavigationPresenter(TimeSpan.FromSeconds(10));
+        await using var router = new ProbeRouter(presenter);
+        var surface = new Surface();
+        var epoch = presenter.Attach(surface);
+        var start = router.StartAsync();
+        var home = await surface.Next();
+        await Ack(presenter, epoch, home);
+        await start;
+
+        var push = router.OpenGameAsync();
+        var game = await surface.Next();
+        await presenter.ObserveAsync(epoch, game.Revision, game.Branch, ["home", "home-detail"]);
+        presenter.ReportPresentationFailure(epoch + 1, game.Revision, "Wrong attachment.");
+        presenter.ReportPresentationFailure(epoch, home.Revision, "Wrong revision.");
+        await surface.NextFailsIfPublished();
+
+        presenter.ReportPresentationFailure(epoch, game.Revision, reason);
+        await Ack(presenter, epoch, game);
+        var rollback = await surface.Next().WaitAsync(TimeSpan.FromSeconds(2));
+        Assert(rollback.Revision > game.Revision && rollback.Transition.Operation == "rollback" && !push.IsCompleted,
+            "The failed push must stage a new rollback revision and wait for it to settle");
+        await Ack(presenter, epoch, rollback);
+        try
+        {
+            await push;
+            throw new Exception("The abandoned push unexpectedly committed");
+        }
+        catch (InvalidOperationException error) when (error.Message.Contains(reason, StringComparison.Ordinal)) { }
+        Assert(router.HistoryCount == 1 && router.CurrentEntryIds.SequenceEqual(["home", "home-detail"]) &&
+            surface.Accepted.All(target => target.Revision != game.Revision),
+            "The rejected revision was accepted or changed the committed state");
+
+        var retry = router.OpenGameAsync();
+        await Ack(presenter, epoch, await surface.Next());
+        await retry;
+        Assert(router.HistoryCount == 2 && router.CurrentEntryIds.Last() == "game", "Navigation failed after rollback");
     }
 
     private static async Task CheckPresentationReadiness()

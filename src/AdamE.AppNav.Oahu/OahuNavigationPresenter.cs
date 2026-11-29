@@ -17,7 +17,8 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
 
     private sealed record Presentation(Attachment Host, NavigationState State, OahuNavigationTarget Target)
     {
-        public TaskCompletionSource Observed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<InvalidOperationException?> Acknowledgement { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     private sealed class Interaction(Presentation origin, RouterNavigationRequest request, string key)
@@ -305,8 +306,10 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
         try
         {
             await current.Surface.ShowAsync(target, lifetime.Token).WaitAsync(lifetime.Token).ConfigureAwait(false);
-            await stage.Observed.Task.WaitAsync(lifetime.Token).ConfigureAwait(false);
+            var rejection = await stage.Acknowledgement.Task.WaitAsync(lifetime.Token).ConfigureAwait(false);
             lifetime.Token.ThrowIfCancellationRequested();
+            if (rejection is not null)
+                throw rejection;
             await AcceptIfCurrentAsync(stage, lifetime.Token).WaitAsync(lifetime.Token).ConfigureAwait(false);
             lifetime.Token.ThrowIfCancellationRequested();
             lock (gate)
@@ -322,6 +325,22 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
         {
             lock (gate)
                 if (ReferenceEquals(pending, stage)) pending = null;
+        }
+    }
+
+    /// <summary>Report that the native renderer has stopped trying to settle a staged revision.</summary>
+    /// <remarks>
+    /// Only a still-pending revision on the reporting attachment can fail. This ends the acknowledgement
+    /// wait and lets the presentation restore the committed surface.
+    /// </remarks>
+    public void ReportPresentationFailure(long epoch, long revision, string reason)
+    {
+        lock (gate)
+        {
+            if (pending is not { } stage || stage.Host.Epoch != epoch || stage.Target.Revision != revision)
+                return;
+            stage.Acknowledgement.TrySetResult(
+                new InvalidOperationException($"The native renderer abandoned revision {revision}: {reason}"));
         }
     }
 
@@ -346,11 +365,11 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
             if (host is null || host.Epoch != epoch || host.Failure != null) return Task.CompletedTask;
             if (pending is { } stage)
             {
-                if (stage.Target.Revision == revision && actual.Matches(stage.Target))
+                if (stage.Target.Revision == revision && actual.Matches(stage.Target) &&
+                    stage.Acknowledgement.TrySetResult(null))
                 {
                     observed = stage;
                     pending = null;
-                    stage.Observed.TrySetResult();
                 }
                 return Task.CompletedTask;
             }

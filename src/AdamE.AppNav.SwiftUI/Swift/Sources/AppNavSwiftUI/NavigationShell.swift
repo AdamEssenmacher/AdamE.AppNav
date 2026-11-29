@@ -19,6 +19,7 @@ extension EnvironmentValues {
 public struct NavigationShell<EmptyContent: View, Footer: View>: View {
     private let projection: NavigationProjection
     private let report: (NavigationReading) -> Void
+    private let reportPresentationFailure: (Int64, String) -> Void
     private let trace: (String) -> Void
     private let animatesSinglePushes: Bool
     private let back: NavigationBackControl?
@@ -30,7 +31,9 @@ public struct NavigationShell<EmptyContent: View, Footer: View>: View {
     @StateObject private var surface = NativeSurface()
     @State private var presentedModalStyle: NavigationModalPresentation?
 
+    /// - Parameter reportPresentationFailure: Reports the revision and reason when native input prevents settlement.
     public init(projection: NavigationProjection, report: @escaping (NavigationReading) -> Void,
+                reportPresentationFailure: @escaping (Int64, String) -> Void = { _, _ in },
                 trace: @escaping (String) -> Void = { _ in },
                 animatesSinglePushes: Bool = false,
                 back: NavigationBackControl? = nil,
@@ -39,6 +42,7 @@ public struct NavigationShell<EmptyContent: View, Footer: View>: View {
                 @ViewBuilder footer: @escaping (NavigationDiagnostics) -> Footer) {
         self.projection = projection
         self.report = report
+        self.reportPresentationFailure = reportPresentationFailure
         self.trace = trace
         self.animatesSinglePushes = animatesSinglePushes
         self.back = back
@@ -80,7 +84,8 @@ public struct NavigationShell<EmptyContent: View, Footer: View>: View {
                          onDismiss: { modalDidDismiss(.fullScreenCover) }) {
             modalContent($0, style: .fullScreenCover)
         }
-        .background(FrameObserver(surface: surface, report: report, trace: trace, guardsBack: back?.intercepts,
+        .background(FrameObserver(surface: surface, report: report, reportPresentationFailure: reportPresentationFailure,
+                                  trace: trace, guardsBack: back?.intercepts,
                                   isAppNavModalPresented: presentedModalStyle != nil, holdsSettlement: holdsSettlement,
                                   cancelledBackPathReplay: cancelledBackPathReplay))
         .modifier(StageProjection(projection: projection) { next in
@@ -289,9 +294,11 @@ public struct NavigationShell<EmptyContent: View, Footer: View>: View {
 
 extension NavigationShell where EmptyContent == EmptyView, Footer == EmptyView {
     public init(projection: NavigationProjection, report: @escaping (NavigationReading) -> Void,
+                reportPresentationFailure: @escaping (Int64, String) -> Void = { _, _ in },
                 animatesSinglePushes: Bool = false, back: NavigationBackControl? = nil,
                 customization: NavigationCustomization? = nil) {
-        self.init(projection: projection, report: report, animatesSinglePushes: animatesSinglePushes, back: back,
+        self.init(projection: projection, report: report, reportPresentationFailure: reportPresentationFailure,
+                  animatesSinglePushes: animatesSinglePushes, back: back,
                   customization: customization, emptyContent: { EmptyView() }, footer: { _ in EmptyView() })
     }
 }
