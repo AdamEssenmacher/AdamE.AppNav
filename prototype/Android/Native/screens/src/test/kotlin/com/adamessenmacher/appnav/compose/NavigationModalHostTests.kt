@@ -60,7 +60,10 @@ class NavigationModalHostTests {
                         content()
                     }
                 },
-                requestBack = { requested++ },
+                requestBack = {
+                    requested++
+                    ManagedBackResult.Handled
+                },
                 unavailableContent = { Text(it.entryId) },
             )
         }
@@ -96,7 +99,10 @@ class NavigationModalHostTests {
                     })
                     ModalBottomSheet(onDismissRequest = presentation.onDismissRequest, sheetState = sheet) { content() }
                 },
-                requestBack = { requested++ },
+                requestBack = {
+                    requested++
+                    ManagedBackResult.Handled
+                },
                 unavailableContent = { Text(it.entryId) },
             )
         }
@@ -129,7 +135,10 @@ class NavigationModalHostTests {
                     if (presentation.id == "first") oldDismiss = presentation.onDismissRequest
                     content()
                 },
-                requestBack = { requested++ },
+                requestBack = {
+                    requested++
+                    ManagedBackResult.Handled
+                },
                 unavailableContent = { Text(it.entryId) },
             )
         }
@@ -154,7 +163,10 @@ class NavigationModalHostTests {
                     if (oldDismiss == null) oldDismiss = presentation.onDismissRequest
                     content()
                 },
-                requestBack = { requested++ },
+                requestBack = {
+                    requested++
+                    ManagedBackResult.Handled
+                },
                 unavailableContent = { Text(it.entryId) },
             )
         }
@@ -175,7 +187,10 @@ class NavigationModalHostTests {
                 target(),
                 observations::add,
                 modalHost = { _, content -> content() },
-                requestBack = { requested++ },
+                requestBack = {
+                    requested++
+                    ManagedBackResult.Handled
+                },
                 unavailableContent = { Text(it.entryId) },
             )
         }

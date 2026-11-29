@@ -1,6 +1,7 @@
 using AdamE.AppNav.Back;
 using AdamE.AppNav.Compose;
 using AdamE.AppNav.Leases;
+using AdamE.AppNav.Navigation;
 using AdamE.AppNav.Oahu;
 using AdamE.AppNav.Oahu.Hosting;
 using Android.App;
@@ -234,7 +235,7 @@ public class MainActivity : ComponentActivity
             Trace("policy back completion drop armed");
         }
 
-        public async Task RequestBackAsync(long request, Action<long> complete, Action<long> reject)
+        public async Task RequestBackAsync(long request, Action<BackCompletion> complete, Action<long> reject)
         {
             var pending = Interlocked.CompareExchange(ref activeBackRequest, request, 0);
             if (pending == request)
@@ -259,7 +260,7 @@ public class MainActivity : ComponentActivity
             }
         }
 
-        private async Task EvaluateBackAsync(long request, Action<long> complete)
+        private async Task EvaluateBackAsync(long request, Action<BackCompletion> complete)
         {
             if (Interlocked.Exchange(ref dropNextBackCompletion, 0) == 1)
             {
@@ -267,11 +268,13 @@ public class MainActivity : ComponentActivity
                 return;
             }
 
+            bool unhandled = false;
             try
             {
                 Trace($"policy back requested id={request} history={Router.HistoryCount}");
                 var result = await Router.Navigator.BackAsync(new BackNavigationRequest("main", BackNavigationSource.Host));
                 Trace($"policy back {result.Status} history={Router.HistoryCount}");
+                unhandled = result.Status == BackNavigationStatus.Unhandled;
                 if (result.NavigationResult is { Presented: true })
                 {
                     OnCommit();
@@ -286,7 +289,7 @@ public class MainActivity : ComponentActivity
                 {
                     try
                     {
-                        complete(request);
+                        complete(new BackCompletion(request, unhandled));
                         Trace($"policy back finished id={request}");
                     }
                     finally
@@ -336,10 +339,10 @@ public class MainActivity : ComponentActivity
     {
         public IOahuState<ShellTarget> Target => shell.Target;
         public IOahuState<string> Status => session.Status;
-        private readonly StateSource<long> completedBack = new(0);
+        private readonly StateSource<BackCompletion> completedBack = new(new BackCompletion(0, false));
         private readonly StateSource<long> rejectedBack = new(0);
 
-        public IOahuState<long> CompletedBack => completedBack;
+        public IOahuState<BackCompletion> CompletedBack => completedBack;
         public IOahuState<long> RejectedBack => rejectedBack;
         public Task RequestBack(long request) => session.RequestBackAsync(request, completedBack.Set, rejectedBack.Set);
         public void Report(NativeObservation observation) => observe(shell, observation);

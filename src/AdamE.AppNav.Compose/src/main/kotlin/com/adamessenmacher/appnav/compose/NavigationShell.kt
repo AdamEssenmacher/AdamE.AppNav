@@ -1,7 +1,8 @@
 package com.adamessenmacher.appnav.compose
 
 import android.util.Log
-import androidx.activity.compose.BackHandler
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.foundation.layout.Box
@@ -46,6 +47,8 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.NavEntryDecorator
 import androidx.navigation3.runtime.rememberDecoratedNavEntries
@@ -66,6 +69,7 @@ import androidx.navigationevent.compose.NavigationEventState
 import com.adamessenmacher.oahu.compose.OahuMount
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -78,12 +82,21 @@ private val BranchKeysSaver = listSaver<MutableSet<String>, String>(
     restore = { it.toMutableSet() },
 )
 
+/** Whether a managed Back request consumed the event or declined it. */
+public enum class ManagedBackResult {
+    /** The router completed or vetoed Back, or its bridge rejected an overlapping request. */
+    Handled,
+
+    /** The router had no Back operation to perform. */
+    Unhandled,
+}
+
 /** Renders the shell using the original positional controls argument. */
 @Composable
 public fun AppNavNavigationShell(
     target: NavigationProjection,
     report: (NavigationObservation) -> Unit,
-    requestBack: (suspend () -> Unit)?,
+    requestBack: (suspend () -> ManagedBackResult)?,
     branchLabel: @Composable (NavigationBranch) -> Unit,
     unavailableContent: @Composable (MountedEntry) -> Unit,
     content: @Composable () -> Unit,
@@ -96,7 +109,7 @@ public fun AppNavNavigationShell(
 public fun AppNavNavigationShell(
     target: NavigationProjection,
     report: (NavigationObservation) -> Unit,
-    requestBack: (suspend () -> Unit)? = null,
+    requestBack: (suspend () -> ManagedBackResult)? = null,
     branchLabel: @Composable (NavigationBranch) -> Unit = { Text(it.title) },
     unavailableContent: @Composable (MountedEntry) -> Unit = { UnavailableContent() },
     animations: NavigationAnimations = DefaultAnimations,
@@ -117,7 +130,10 @@ public fun AppNavNavigationShell(
  * Set [requestBack] when AppNav must evaluate application Back policy before changing the UI.
  * In that mode the callback requests a managed navigation operation and its next projection
  * drives the stack change. Suspend until the managed request finishes, even when the policy
- * refuses Back. The shell holds the Back gate closed while the callback is running.
+ * refuses Back. Return [ManagedBackResult.Handled] for a completion or refusal.
+ * [ManagedBackResult.Unhandled] lets system Back in the main surface continue through Android's
+ * dispatcher. A modal stays visible until AppNav publishes its dismissal.
+ * The shell holds the Back gate closed while the callback is running.
  * If the callback fails, [onBackFailure] receives the error and the gate reopens.
  * This gate belongs to the current composition. If managed work can outlive its caller, the app
  * must reject overlapping Back requests for that window in its retained session until the original
@@ -129,7 +145,7 @@ public fun AppNavNavigationShell(
 public fun AppNavNavigationShell(
     target: NavigationProjection,
     report: (NavigationObservation) -> Unit,
-    requestBack: (suspend () -> Unit)? = null,
+    requestBack: (suspend () -> ManagedBackResult)? = null,
     branchLabel: @Composable (NavigationBranch) -> Unit = { Text(it.title) },
     unavailableContent: @Composable (MountedEntry) -> Unit = { UnavailableContent() },
     animations: NavigationAnimations = DefaultAnimations,
@@ -178,7 +194,7 @@ public fun AppNavNavigationShell(
     target: NavigationProjection,
     report: (NavigationObservation) -> Unit,
     modalHost: @Composable (NavigationModalPresentation, @Composable () -> Unit) -> Unit,
-    requestBack: (suspend () -> Unit)? = null,
+    requestBack: (suspend () -> ManagedBackResult)? = null,
     branchLabel: @Composable (NavigationBranch) -> Unit = { Text(it.title) },
     unavailableContent: @Composable (MountedEntry) -> Unit = { UnavailableContent() },
     animations: NavigationAnimations = DefaultAnimations,
@@ -243,6 +259,7 @@ public fun AppNavNavigationShell(
     var renderedModal by remember { mutableStateOf<StackRender?>(null) }
     val latestReport by rememberUpdatedState(report)
     val latestBackFailure by rememberUpdatedState(onBackFailure)
+    val latestSurface by rememberUpdatedState(surface)
     val observation = NavigationObservation(
         target.revision,
         branch,
@@ -270,15 +287,24 @@ public fun AppNavNavigationShell(
         }
     }
     fun canNavigate() = surface.canNavigate && !managedBackInFlight
-    fun back(modalBack: Boolean) {
-        if (!canNavigate() || !surface.hasBack(modalBack, twoPanes)) return
+    // Branch selection and custom Back plans can apply even when a regular stack has no local pop.
+    // Splits retain their layout-specific exit behavior.
+    val managedRootBack = requestBack != null && target.split == null && expectedPrimary != null
+    fun back(modalBack: Boolean, redispatch: (() -> Unit)? = null) {
+        if (!canNavigate()) return
+        val canPop = surface.hasBack(modalBack, twoPanes)
+        if (!canPop && !(managedRootBack && !modalBack && redispatch != null)) return
         if (requestBack == null) {
             if (modalBack) surface.popModal() else surface.popPrimary(twoPanes)
         } else {
             managedBackInFlight = true
             backScope.launch {
                 try {
-                    requestBack()
+                    val result = requestBack()
+                    if (result == ManagedBackResult.Unhandled && !modalBack && latestSurface === surface) {
+                        currentCoroutineContext().ensureActive()
+                        redispatch?.invoke()
+                    }
                 } catch (failure: Throwable) {
                     if (failure is CancellationException && !currentCoroutineContext().isActive) throw failure
                     latestBackFailure(failure)
@@ -295,10 +321,11 @@ public fun AppNavNavigationShell(
     val allowModalPreview = modalShown && canNavigate() && requestBack == null && modal.size > 1
     // Consume Back within the shell while a managed request or a presentation is pending. A modal
     // host need not have its own window, so while a modal is shown the shell takes Back for it.
-    BackHandler(
-        enabled = if (modalShown) !allowModalPreview else !allowPrimaryPreview && (primaryHasBack || !canNavigate()),
-    ) {
-        back(modalBack = modalShown)
+    ShellBackHandler(
+        enabled = if (modalShown) !allowModalPreview
+            else !allowPrimaryPreview && (primaryHasBack || managedRootBack || !canNavigate()),
+    ) { redispatch ->
+        back(modalBack = modalShown, redispatch = redispatch)
     }
 
     Scaffold(
@@ -355,6 +382,39 @@ public fun AppNavNavigationShell(
                     renderedModal = it
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ShellBackHandler(enabled: Boolean, onBack: (redispatch: () -> Unit) -> Unit) {
+    val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+        ?: error("No OnBackPressedDispatcherOwner was provided")
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val latestOnBack by rememberUpdatedState(onBack)
+    val callback = remember(dispatcher, lifecycleOwner) {
+        object : OnBackPressedCallback(enabled) {
+            override fun handleOnBackPressed() {
+                latestOnBack {
+                    if (isEnabled && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                        // Continue the same press with the next dispatcher callback in precedence order.
+                        isEnabled = false
+                        try {
+                            dispatcher.onBackPressed()
+                        } finally {
+                            isEnabled = true
+                        }
+                    }
+                }
+            }
+        }
+    }
+    SideEffect { callback.isEnabled = enabled }
+    DisposableEffect(dispatcher, lifecycleOwner, callback) {
+        dispatcher.addCallback(lifecycleOwner, callback)
+        onDispose {
+            callback.isEnabled = false
+            callback.remove()
         }
     }
 }

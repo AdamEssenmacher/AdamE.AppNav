@@ -13,7 +13,10 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -165,6 +168,112 @@ class NavigationBranchStateTests {
     }
 
     @Test
+    fun managedBackAtSecondaryRootCanReturnToDefaultBranch() {
+        val target = mutableStateOf(branchRoots("inbox"))
+        var requests = 0
+        compose.setContent {
+            AppNavNavigationShell(target.value, report = {}, unavailableContent = { Text(it.entryId) },
+                requestBack = {
+                    requests++
+                    // Model the projection published by AppNav when it selects the default branch.
+                    target.value = target.value.copy(revision = 2, selectedBranch = "home")
+                    ManagedBackResult.Handled
+                })
+        }
+        compose.onNodeWithText("inbox-entry").assertExists()
+        pressBack()
+        compose.onNodeWithText("home-entry").assertExists()
+        compose.runOnIdle {
+            assertEquals(1, requests)
+            assertFalse(compose.activity.isFinishing)
+        }
+    }
+
+    @Test
+    fun managedBackAtSecondaryRootCanBeVetoed() {
+        var requests = 0
+        compose.setContent {
+            AppNavNavigationShell(branchRoots("inbox"), report = {}, unavailableContent = { Text(it.entryId) },
+                requestBack = {
+                    requests++
+                    ManagedBackResult.Handled
+                })
+        }
+        compose.onNodeWithText("inbox-entry").assertExists()
+        pressBack()
+        compose.onNodeWithText("inbox-entry").assertExists()
+        compose.runOnIdle {
+            assertEquals(1, requests)
+            assertFalse(compose.activity.isFinishing)
+        }
+    }
+
+    @Test
+    fun unhandledManagedBackRedispatchesOnceAndTheShellHandlesTheNextPress() {
+        val result = CompletableDeferred<ManagedBackResult>()
+        var requests = 0
+        var fallbacks = 0
+        compose.runOnIdle {
+            compose.activity.onBackPressedDispatcher.addCallback(compose.activity, object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    fallbacks++
+                }
+            })
+        }
+        compose.setContent {
+            AppNavNavigationShell(branchRoots("home"), report = {}, unavailableContent = { Text(it.entryId) },
+                requestBack = {
+                    requests++
+                    if (requests == 1) result.await() else ManagedBackResult.Handled
+                })
+        }
+        compose.onNodeWithText("home-entry").assertExists()
+        pressBack()
+        pressBack()
+        compose.runOnIdle {
+            assertEquals(1, requests)
+            assertEquals(0, fallbacks)
+            result.complete(ManagedBackResult.Unhandled)
+        }
+        compose.runOnIdle {
+            assertEquals(1, requests)
+            assertEquals(1, fallbacks)
+        }
+        pressBack()
+        compose.runOnIdle {
+            assertEquals(2, requests)
+            assertEquals(1, fallbacks)
+        }
+    }
+
+    @Test
+    fun unhandledManagedBackAtDefaultRootReachesTheActivityFallback() {
+        compose.setContent {
+            AppNavNavigationShell(branchRoots("home"), report = {}, unavailableContent = { Text(it.entryId) },
+                requestBack = { ManagedBackResult.Unhandled })
+        }
+        compose.onNodeWithText("home-entry").assertExists()
+        pressBack()
+        compose.runOnIdle { assertTrue(compose.activity.isFinishing) }
+    }
+
+    @Test
+    fun unhandledManagedBackDoesNotLeaveAfterTheProjectionChanges() {
+        val target = mutableStateOf(branchRoots("home"))
+        val result = CompletableDeferred<ManagedBackResult>()
+        compose.setContent {
+            AppNavNavigationShell(target.value, report = {}, unavailableContent = { Text(it.entryId) },
+                requestBack = { result.await() })
+        }
+        compose.onNodeWithText("home-entry").assertExists()
+        pressBack()
+        compose.runOnIdle { target.value = target.value.copy(revision = 2, selectedBranch = "inbox") }
+        compose.onNodeWithText("inbox-entry").assertExists()
+        compose.runOnIdle { result.complete(ManagedBackResult.Unhandled) }
+        compose.runOnIdle { assertFalse(compose.activity.isFinishing) }
+    }
+
+    @Test
     fun restoreKeepsSurvivingBranchStateAndDiscardsRemovedBranchState() {
         val home = NavigationBranch("home", "Home", listOf(MountedEntry("home-entry", 0)))
         val inbox = NavigationBranch("inbox", "Inbox", listOf(MountedEntry("inbox-entry", 0)))
@@ -201,4 +310,18 @@ class NavigationBranchStateTests {
             Text("${entry.entryId} ${if (edited) "edited" else "fresh"}")
         }
     }
+
+    private fun pressBack() = compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+
+    private fun branchRoots(selected: String) = NavigationProjection(
+        revision = 1,
+        selectedBranch = selected,
+        isBranchHost = true,
+        branches = listOf(
+            NavigationBranch("home", "Home", listOf(MountedEntry("home-entry", 0))),
+            NavigationBranch("inbox", "Inbox", listOf(MountedEntry("inbox-entry", 0))),
+        ),
+        modalId = "",
+        modalEntries = emptyList(),
+    )
 }

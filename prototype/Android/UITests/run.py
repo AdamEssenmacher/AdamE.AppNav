@@ -221,6 +221,47 @@ def verify_managed_back(probe):
     print("PASS managed Back suppresses predictive animation and duplicate requests, then reopens after denial")
 
 
+def verify_managed_root_back(probe):
+    probe.reset()
+    probe.wait_for_texts("Page: home-detail")
+    probe.tap("Catalog")
+    probe.wait_for_texts("Page: catalog")
+    probe.wait_for_log(r"catalog\[catalog\][^\n]*history=2\b")
+    probe.tap("Managed Back: off")
+    probe.wait_for_texts("Managed Back: on")
+
+    # Enabling managed Back arms a veto. The first request must reach it even at a tab root.
+    probe.back()
+    denied = probe.wait_for_log(r"policy back requested id=(\d+) history=2\b")
+    probe.wait_for_log(r"policy back Canceled history=2\b")
+    probe.wait_for_log(rf"policy back finished id={denied[1]}\b")
+    probe.wait_for_texts("Page: catalog")
+
+    start = len(probe.logs())
+    probe.back()
+    probe.wait_for_texts("Page: home-detail")
+    selected = probe.wait_for_log(r"policy back requested id=(\d+) history=2\b", after=start)
+    probe.wait_for_log(r"policy back Completed history=3\b", after=start)
+    probe.wait_for_log(rf"policy back finished id={selected[1]}\b", after=start)
+
+    start = len(probe.logs())
+    probe.back()
+    probe.wait_for_texts("Page: home")
+    popped = probe.wait_for_log(r"policy back requested id=(\d+) history=3\b", after=start)
+    probe.wait_for_log(r"policy back Completed history=4\b", after=start)
+    probe.wait_for_log(rf"policy back finished id={popped[1]}\b", after=start)
+
+    start = len(probe.logs())
+    probe.predictive_back(0.70)
+    probe.wait_for_log(r"policy back Unhandled history=4\b", after=start)
+    deadline = time.monotonic() + 5
+    while PACKAGE in probe.focused() and time.monotonic() < deadline:
+        time.sleep(0.25)
+    assert PACKAGE not in probe.focused(), probe.focused()
+    assert len(re.findall(r"policy back requested", probe.logs()[start:])) == 1
+    print("PASS managed Back vetoes then selects Home at a tab root and falls through at the terminal root")
+
+
 def verify_managed_back_recovery(probe):
     probe.reset()
     probe.wait_for_texts("Page: home-detail")
@@ -626,6 +667,7 @@ SCENARIOS = {
     "recreate-link": verify_recreation,
     "modal": verify_modal_stack,
     "policy-back": verify_managed_back,
+    "policy-root": verify_managed_root_back,
     "policy-recovery": verify_managed_back_recovery,
     "policy-recreate": verify_managed_back_recreation,
     "game-back": verify_game_predictive_back,
