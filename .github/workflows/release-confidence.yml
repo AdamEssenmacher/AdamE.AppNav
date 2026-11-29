@@ -49,12 +49,13 @@ env:
   APPNAV_RELEASE_TAG: ${{ inputs.release_tag || '' }}
 
 jobs:
-  oahu-ios-pins:
-    name: OAHU iOS version pins
+  oahu-pins:
+    name: OAHU version pins
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: python3 eng/verify-oahu-ios-pins.py
+      - run: python3 eng/verify-oahu-pins.py
+      - run: python3 eng/test-verify-oahu-pins.py
 
   oahu-presenter-checks:
     name: OAHU presenter checks
