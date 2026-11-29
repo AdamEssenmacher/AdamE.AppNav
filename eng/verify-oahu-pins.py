@@ -6,8 +6,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SWIFTUI = Path("src/AdamE.AppNav.SwiftUI")
+IOS_RENDERER = SWIFTUI / "AdamE.AppNav.SwiftUI.csproj"
+ANDROID_RENDERER = Path("src/AdamE.AppNav.Compose/AdamE.AppNav.Compose.csproj")
 IOS_HOST = Path("prototype/Host/Host.csproj")
 WORKFLOW = Path(".github/workflows/release-confidence.yml")
+HOSTING = Path("src/AdamE.AppNav.Oahu.Hosting/AdamE.AppNav.Oahu.Hosting.csproj")
+HOSTING_CHECKS = Path("tests/Hosting.Checks/Hosting.Checks.csproj")
 MANIFESTS = (
     SWIFTUI / "Swift/Package.swift",
     Path("prototype/Shell/ProbeScreens/Package.swift"),
@@ -33,6 +37,10 @@ def read_package_version(project_path, package):
     return read_project_value(project_path, reference, "Version")
 
 
+def verify_package_version(project_path, package, expected):
+    require_value(project_path, f"{package} Version", read_package_version(project_path, package), expected)
+
+
 def read_renderer_version(project_path, package):
     version = read_package_version(project_path, package)
     if not re.fullmatch(r"[0-9][0-9A-Za-z.-]*", version):
@@ -41,8 +49,7 @@ def read_renderer_version(project_path, package):
 
 
 def verify_host(host_project, version):
-    codegen_reference = read_package_version(host_project, "Oahu.CodeGen.Build")
-    require_value(host_project, "Oahu.CodeGen.Build Version", codegen_reference, "$(OahuVersion)")
+    verify_package_version(host_project, "Oahu.CodeGen.Build", "$(OahuVersion)")
     host_version = read_project_value(host_project, "./PropertyGroup/OahuVersion")
     require_value(host_project, "OahuVersion", host_version, version)
 
@@ -71,12 +78,8 @@ def read_runtime_checkout_sha():
     return refs[0].strip().lower()
 
 
-def verify_ios():
-    renderer_project = SWIFTUI / "AdamE.AppNav.SwiftUI.csproj"
-    version = read_renderer_version(renderer_project, "Oahu.iOS")
-
-    host_reference = read_package_version(IOS_HOST, "Oahu.iOS")
-    require_value(IOS_HOST, "Oahu.iOS Version", host_reference, "$(OahuVersion)")
+def verify_ios(version):
+    verify_package_version(IOS_HOST, "Oahu.iOS", "$(OahuVersion)")
     verify_host(IOS_HOST, version)
 
     for manifest in MANIFESTS:
@@ -88,23 +91,19 @@ def verify_ios():
 
     revision = re.search(r"\.g([0-9a-fA-F]{8})$", version)
     if not revision:
-        raise ValueError(f"{renderer_project}: expected Oahu.iOS version {version!r} to end in .g<8 hex digits>")
+        raise ValueError(f"{IOS_RENDERER}: expected Oahu.iOS version {version!r} to end in .g<8 hex digits>")
     checkout_sha = read_runtime_checkout_sha()
     if not checkout_sha.startswith(revision[1].lower()):
         raise ValueError(
             f"{WORKFLOW}: swiftui-ios16-build OAHU checkout {checkout_sha!r} "
             f"must start with {revision[1]!r} from Oahu.iOS {version!r}"
         )
+    return checkout_sha
 
-    print(f"Oahu.iOS pins match ({version}, checkout {checkout_sha}).")
 
-
-def verify_android():
-    renderer_project = Path("src/AdamE.AppNav.Compose/AdamE.AppNav.Compose.csproj")
+def verify_android(version):
     host_project = Path("prototype/Android/Host/Host.csproj")
     gradle_properties = Path("prototype/Android/Native/gradle.properties")
-    version = read_renderer_version(renderer_project, "Oahu.Android")
-
     verify_host(host_project, version)
 
     source = (ROOT / gradle_properties).read_text(encoding="utf-8")
@@ -113,12 +112,19 @@ def verify_android():
         raise ValueError(f"{gradle_properties}: expected one oahuAndroidVersion pinned to {version!r}")
     require_value(gradle_properties, "oahuAndroidVersion", matches[0], version)
 
-    print(f"Oahu.Android versions match ({version}).")
+
+def verify():
+    version = read_renderer_version(IOS_RENDERER, "Oahu.iOS")
+    verify_package_version(ANDROID_RENDERER, "Oahu.Android", version)
+    verify_package_version(HOSTING, "Oahu", version)
+    verify_package_version(HOSTING_CHECKS, "Oahu.Testing", version)
+    checkout_sha = verify_ios(version)
+    verify_android(version)
+    print(f"OAHU versions match ({version}, iOS checkout {checkout_sha}).")
 
 
 if __name__ == "__main__":
     try:
-        verify_ios()
-        verify_android()
+        verify()
     except (OSError, ET.ParseError, ValueError) as error:
         sys.exit(str(error))
