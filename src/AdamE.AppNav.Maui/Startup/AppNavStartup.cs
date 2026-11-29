@@ -2,7 +2,6 @@ using AdamE.AppNav.Diagnostics;
 using AdamE.AppNav.Maui.AppLinks;
 using AdamE.AppNav.Navigation;
 using AdamE.AppNav.Requests;
-using Microsoft.Maui.ApplicationModel;
 using Microsoft.Maui.Controls;
 
 namespace AdamE.AppNav.Maui;
@@ -136,7 +135,7 @@ internal sealed class AppNavStartupService : IAppNavStartupService
 
         Page? initialPage = null;
         _ = ObserveScheduledStartAsync(
-            window, windowId, () => MainThread.InvokeOnMainThreadAsync(ScheduleStartAsync), () => initialPage);
+            window, windowId, () => MauiMainThreadDispatcher.Instance.InvokeAsync(ScheduleStartAsync), () => initialPage);
 
         async Task<AppNavStartupResult?> ScheduleStartAsync()
         {
@@ -177,13 +176,8 @@ internal sealed class AppNavStartupService : IAppNavStartupService
         ArgumentNullException.ThrowIfNull(window);
         ArgumentException.ThrowIfNullOrWhiteSpace(windowId);
 
-        if (MainThread.IsMainThread)
-        {
-            return await StartOnMainThreadAsync(window, windowId, cancellationToken).ConfigureAwait(false);
-        }
-
-        return await MainThread
-            .InvokeOnMainThreadAsync(() => StartOnMainThreadAsync(window, windowId, cancellationToken))
+        return await MauiMainThreadDispatcher.Instance
+            .InvokeAsync(() => StartOnMainThreadAsync(window, windowId, cancellationToken))
             .ConfigureAwait(false);
     }
 
@@ -339,7 +333,7 @@ internal sealed class AppNavStartupService : IAppNavStartupService
 
         try
         {
-            await MainThread.InvokeOnMainThreadAsync(() =>
+            await MauiMainThreadDispatcher.Instance.InvokeAsync(() =>
             {
                 if (_options.OnStartupFailed is { } handler)
                 {
