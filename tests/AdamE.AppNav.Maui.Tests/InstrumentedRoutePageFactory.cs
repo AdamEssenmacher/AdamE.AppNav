@@ -16,6 +16,8 @@ internal sealed class InstrumentedRoutePageFactory : IMauiRoutePageFactory
 
     public event Action<Page>? PresentationPageReleased;
 
+    public Func<RouteEntry, Task>? BeforeCreatePageAsync { get; set; }
+
     public IReadOnlyList<Page> CreatedPages => _createdPages.ToArray();
 
     public IReadOnlyList<Page> ReleasedPages => _releasedPages.ToArray();
@@ -37,10 +39,13 @@ internal sealed class InstrumentedRoutePageFactory : IMauiRoutePageFactory
         _updatePage = updatePage;
     }
 
-    public ValueTask<Page> CreatePageAsync(
+    public async ValueTask<Page> CreatePageAsync(
         RouteEntry entry,
         CancellationToken cancellationToken = default)
     {
+        if (BeforeCreatePageAsync is { } beforeCreatePage)
+            await beforeCreatePage(entry);
+
         var page = _createPage?.Invoke(entry) ??
                    new ContentPage
                    {
@@ -49,7 +54,7 @@ internal sealed class InstrumentedRoutePageFactory : IMauiRoutePageFactory
                    };
 
         _createdPages.Add(page);
-        return ValueTask.FromResult(page);
+        return page;
     }
 
     public ValueTask<Page> CreatePresentationPageAsync(

@@ -93,25 +93,42 @@ class Probe:
         self.run("shell", "input", "keyevent", "KEYCODE_BACK")
 
     def predictive_back(self, fraction, *, cancel=False):
+        if cancel:
+            with self.hold_predictive_back(fraction, cancel=True):
+                time.sleep(0.50)
+            return
+        width, height = self.gesture_display_size()
+        y = round(height * 0.48)
+        self.run("shell", "input", "touchscreen", "swipe", "2", str(y), str(round(width * fraction)), str(y), "1000")
+
+    def gesture_display_size(self):
         mode = self.run("shell", "settings", "get", "secure", "navigation_mode")
         if mode != "2":
             raise AssertionError("Predictive Back checks require Android's gesture navigation mode")
         display = self.run("shell", "wm", "size")
-        width, height = map(int, re.findall(r"(\d+)x(\d+)", display)[-1])
+        return tuple(map(int, re.findall(r"(\d+)x(\d+)", display)[-1]))
+
+    @contextmanager
+    def hold_predictive_back(self, fraction, *, cancel=False):
+        width, height = self.gesture_display_size()
         y = round(height * 0.48)
         x = round(width * fraction)
-        if not cancel:
-            self.run("shell", "input", "touchscreen", "swipe", "2", str(y), str(x), str(y), "1000")
-            return
-        # Hold the native preview, then reverse the touch to the edge and lift there.
         edge = 2
-        down = f"input touchscreen motionevent DOWN {edge} {y}"
-        forward = [f"input touchscreen motionevent MOVE {round(edge + (x - edge) * step / 4)} {y}"
-                   for step in range(1, 5)]
-        reverse = [f"input touchscreen motionevent MOVE {round(edge + (x - edge) * step / 6)} {y}"
-                   for step in range(5, -1, -1)]
-        up = f"input touchscreen motionevent UP {edge} {y}"
-        self.run("shell", " && ".join([down, *forward, "sleep .50", *reverse, "sleep .40", up]))
+
+        def motion(event, position):
+            return f"input touchscreen motionevent {event} {position} {y}"
+
+        forward = [motion("MOVE", round(edge + (x - edge) * step / 4)) for step in range(1, 5)]
+        self.run("shell", " && ".join([motion("DOWN", edge), *forward]))
+        try:
+            yield
+        finally:
+            # Inject cancellation directly so the result does not depend on edge-release velocity.
+            if cancel:
+                self.run("shell", motion("CANCEL", x))
+            else:
+                end = round(width * 0.65)
+                self.run("shell", " && ".join([motion("MOVE", end), motion("UP", end)]))
 
     def logs(self):
         return self.run("logcat", "-d", "--pid", self.pid, "-s", "AppNavProbe:V", "*:S")
@@ -435,6 +452,56 @@ def verify_game_predictive_back(probe):
     print("PASS real predictive Back preview, cancellation without commit, and one completed Game return")
 
 
+def verify_predictive_back_projection(probe):
+    for control, cancel in (("Refresh on preview", False), ("Refresh on preview", True), ("Link on preview", False)):
+        probe.reset()
+        probe.wait_for_log(r"home\[home,home-detail\][^\n]*history=1\b")
+        probe.tap("Play Game")
+        probe.wait_for_log(GAME_HISTORY)
+        probe.tap(control)
+        start = len(probe.logs())
+
+        with probe.hold_predictive_back(0.40 if cancel else 0.20, cancel=cancel):
+            revision = wait_for_game_preview(probe, start)
+            if control == "Refresh on preview":
+                probe.wait_for_log(rf"game surface epoch=\d+ rev={revision + 1} operation=refresh", after=start)
+                probe.wait_for_log(r"preview refresh completed", after=start)
+            else:
+                probe.wait_for_log(r"catalog\[catalog,group,item,detail\][^\n]*history=3\b", after=start)
+            held_log = probe.logs()
+            assert "HostReconciliation" not in held_log[start:], held_log
+
+        if control == "Link on preview":
+            probe.wait_for_texts("Page: detail")
+            assert "HostReconciliation" not in probe.logs()[start:], probe.logs()
+        elif cancel:
+            # The cancel must animate back toward the original Game size. A scene reset can
+            # restore Game and history immediately without continuing this size transition.
+            preview_resize = re.search(DISPLAY_RESIZE, held_log[start:])
+            assert preview_resize, held_log[start:]
+            width, game_height, _, preview_height = map(int, preview_resize.groups())
+            probe.wait_for_log(
+                rf"display size transform from={width}x\d+ to={width}x{preview_height}\b",
+                after=len(held_log),
+            )
+            probe.wait_for_texts("Page: game")
+            return_sizes = re.findall(DISPLAY_RESIZE, probe.logs()[len(held_log):])
+            heights = [int(height) for _, height, _, target in return_sizes if int(target) == preview_height]
+            # Leave room for emulators that skip the last few sampled animation frames.
+            assert len(set(heights)) >= 3 and heights[-1] > min(heights), heights
+            assert heights[-1] >= game_height - (game_height - min(heights)) / 4, heights
+            assert "HostReconciliation" not in probe.logs()[start:], probe.logs()
+        else:
+            probe.wait_for_log(rf"game shared predictive commit revision={revision}\b", after=start)
+            probe.wait_for_log(rf"surface epoch=\d+ rev={revision + 1} home \[home,home-detail\]", after=start)
+            probe.wait_for_log(HOME_RETURN_HISTORY, after=start)
+            probe.wait_for_texts("Page: home-detail")
+            assert len(re.findall(r"HostReconciliation@", probe.logs()[start:])) == 1, probe.logs()
+        faults = re.findall(r"FAULT ([^\r\n]*)", probe.logs())
+        assert not faults, probe.logs()
+    print("PASS refresh during predictive Back acknowledges, completion pops once, and cancellation keeps Game; a link supersedes Back")
+
+
 def verify_game_recreation(probe):
     probe.reset()
     probe.wait_for_log(r"home\[home,home-detail\][^\n]*history=1\b")
@@ -679,6 +746,7 @@ SCENARIOS = {
     "policy-recovery": verify_managed_back_recovery,
     "policy-recreate": verify_managed_back_recreation,
     "game-back": verify_game_predictive_back,
+    "game-back-projection": verify_predictive_back_projection,
     "recreate-game": verify_game_recreation,
 }
 
