@@ -10,20 +10,17 @@ fi
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 package="$repo/src/AdamE.AppNav.SwiftUI/Swift"
-scratch="$(mktemp -d)"
-trap 'rm -rf "$scratch"' EXIT
-
-# The shipping manifest targets iOS 17 until the managed OAHU dependency is upgraded.
-# Lower the platform only in the throwaway package used for this availability check.
-cp -R "$package/Sources" "$package/Tests" "$scratch/"
-sed 's/\.iOS(\.v17)/.iOS(.v16)/' "$package/Package.swift" > "$scratch/Package.swift"
-if ! grep -Fq '.iOS(.v16)' "$scratch/Package.swift"; then
-    echo "Expected an iOS 16 deployment target in the temporary Swift package" >&2
+if ! grep -Fq '.iOS(.v16)' "$package/Package.swift"; then
+    echo "Expected an iOS 16 deployment target in $package/Package.swift" >&2
     exit 1
 fi
 
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+
 OAHU_RUNTIME_SWIFT="$runtime" swift build \
-    --package-path "$scratch" \
+    --package-path "$package" \
+    --scratch-path "$scratch" \
     --triple arm64-apple-ios16.0-simulator \
     --sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
     --target AppNavSwiftUI
