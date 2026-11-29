@@ -233,6 +233,10 @@ One common MAUI setup uses:
 - `AddAppNavStartup(...)`
 - `IAppNavStartupService.Start(window, windowId)` from `CreateWindow`
 
+If you need to await the startup result for a cached window that MAUI is
+recreating, call `StartAsync` after the window raises its next `Created` event.
+Use `Start` in `CreateWindow` to let AppNav handle that timing.
+
 Startup ordering depends on the request source:
 
 ```text
