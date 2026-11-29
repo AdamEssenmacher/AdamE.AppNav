@@ -1114,8 +1114,7 @@ internal sealed class MauiNavigationPresenter :
         try
         {
             await transaction.RollbackAsync();
-            if (transaction.HadModalDismissalsAtStart)
-                _modalDismissalReconciliationPending = true;
+            MarkSuppressedNativeChangesPending(transaction.RollbackChanges, modalDismissalChangedState: false);
             _diagnostics.Write(
                 NavigationDiagnosticEventKind.PresentationRollbackCompleted,
                 operationId,
@@ -1135,10 +1134,13 @@ internal sealed class MauiNavigationPresenter :
 
             try
             {
-                await RebuildStateFromScratchAsync(transaction.PreviousNativeState, operationId, _nativeTreeEpoch.CancellationToken);
+                DiscardSuppressedNativeChanges();
+                await RebuildStateFromScratchAsync(
+                    transaction.RollbackChanges.EffectiveState,
+                    operationId,
+                    _nativeTreeEpoch.CancellationToken);
                 await transaction.ReleaseAllNonLivePagesAsync();
-                if (transaction.HadModalDismissalsAtStart)
-                    _modalDismissalReconciliationPending = true;
+                MarkSuppressedNativeChangesPending(transaction.RollbackChanges, modalDismissalChangedState: false);
             }
             catch (Exception) when (!_nativeTreeEpoch.IsOpen)
             {
@@ -1580,6 +1582,7 @@ internal sealed class MauiNavigationPresenter :
         while (navigationPage.Navigation.NavigationStack.Count > retainedNativePageCount)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            _activeTransaction?.Retire(navigationPage.Navigation.NavigationStack[^1]);
             var removed = await _nativeOperations.PopAsync(navigationPage, animatePop);
             cancellationToken.ThrowIfCancellationRequested();
             animatePop = false;
@@ -1858,6 +1861,7 @@ internal sealed class MauiNavigationPresenter :
         while (root.Navigation.ModalStack.Count > commonCount)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            _activeTransaction?.Retire(root.Navigation.ModalStack[^1]);
             var removed = await _nativeOperations.PopModalAsync(root, animatePop);
             animatePop = false;
             if (removed is not null)
@@ -2558,6 +2562,7 @@ internal sealed class MauiNavigationPresenter :
         while (_suppressedNavigationPops.Count > 0)
         {
             SuppressedNavigationPop[] pendingPops = _suppressedNavigationPops.Values.ToArray();
+            transaction?.RecordNativePops(pendingPops);
             _suppressedNavigationPops.Clear();
 
             foreach (SuppressedNavigationPop pendingPop in pendingPops)
@@ -2743,6 +2748,7 @@ internal sealed class MauiNavigationPresenter :
             while (navigationPage.Navigation.NavigationStack.Count > pendingPop.RemainingPages.Count)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                _activeTransaction?.Retire(navigationPage.Navigation.NavigationStack[^1]);
                 Page? removed = await _nativeOperations.PopAsync(navigationPage, animated: false);
                 if (removed is null)
                     throw new InvalidOperationException("Native stack pop did not return the removed page.");
@@ -2931,6 +2937,7 @@ internal sealed class MauiNavigationPresenter :
         while (TakeDismissedModalPages(transaction) is { Count: > 0 } dismissedPages)
         {
             hadDismissal = true;
+            transaction?.RecordNativeDismissals(dismissedPages);
             var dismissedModalIds = new HashSet<string>(StringComparer.Ordinal);
             foreach (Page dismissedPage in dismissedPages)
             {
@@ -4037,8 +4044,9 @@ internal sealed class MauiNavigationPresenter :
         private readonly Window? _previousAttachedWindow;
         private readonly Page? _previousWindowPage;
         private readonly Page[] _previousModals;
-        private readonly Page[] _modalsDismissedAtStart;
-        private readonly Dictionary<NavigationPage, Page[]> _navigationStacks =
+        private readonly Dictionary<Page, string> _dismissedModals = new(ReferenceEqualityComparer.Instance);
+        private readonly HashSet<Page> _poppedPages = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<NavigationPage, NavigationStackSnapshot> _navigationStacks =
             new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<Page, PageSnapshot> _pageSnapshots =
             new(ReferenceEqualityComparer.Instance);
@@ -4059,32 +4067,24 @@ internal sealed class MauiNavigationPresenter :
             _previousAttachedWindow = presenter._attachedWindow;
             _previousWindowPage = _previousAttachedWindow?.Page;
             _previousModals = _previousCurrentPage?.Navigation.ModalStack.ToArray() ?? [];
-            _modalsDismissedAtStart = presenter._pendingModalDismissals
-                .Where(page => presenter._trackedModalPages.Contains(page) && !presenter.IsModalPresented(page))
-                .ToArray();
-            var dismissedModalIds = new HashSet<string>(StringComparer.Ordinal);
-            foreach (Page page in _modalsDismissedAtStart)
-                if (GetModalId(page) is { } modalId)
-                    dismissedModalIds.Add(modalId);
-            PreviousNativeState = TryRemoveModals(PreviousState, dismissedModalIds, out NavigationState nativeState)
-                ? nativeState
-                : PreviousState;
+            foreach (Page page in presenter._pendingModalDismissals)
+                if (presenter._trackedModalPages.Contains(page) && !presenter.IsModalPresented(page) &&
+                    GetModalId(page) is { } modalId)
+                    _dismissedModals.Add(page, modalId);
+
+            RollbackChanges = new(PreviousState, false, false, false, null);
             _previousEntries = CreateRouteEntryMap(PreviousState);
 
             var visited = new HashSet<Page>(ReferenceEqualityComparer.Instance);
             if (_previousCurrentPage is not null)
-                CapturePage(_previousCurrentPage, visited);
+                CapturePage(_previousCurrentPage, visited, ownerModalId: null);
             foreach (Page modal in _previousModals)
-                CapturePage(modal, visited);
+                CapturePage(modal, visited, GetModalId(modal));
         }
 
         public NavigationState PreviousState { get; }
 
-        // PreviousState without the modals the user had already dismissed natively when the transaction began. It is
-        // what is on screen at the start, so rollback and recovery restore it rather than presenting those modals again.
-        public NavigationState PreviousNativeState { get; }
-
-        public bool HadModalDismissalsAtStart => _modalsDismissedAtStart.Length != 0;
+        public SuppressedNativeChangeFold RollbackChanges { get; private set; }
 
         public void TrackCreated(Page page) => _createdPages.Add(page);
 
@@ -4100,6 +4100,80 @@ internal sealed class MauiNavigationPresenter :
         public void Retire(Page page) => _retiredPages.Add(page);
 
         public bool IsRetired(Page page) => _retiredPages.Contains(page);
+
+        public void RecordNativeDismissals(IEnumerable<Page> pages)
+        {
+            foreach (Page page in pages)
+                if (_pageSnapshots.TryGetValue(page, out PageSnapshot? snapshot) && snapshot.ModalId is { } modalId)
+                    _dismissedModals.TryAdd(page, modalId);
+        }
+
+        public void RecordNativePops(IEnumerable<SuppressedNavigationPop> pendingPops)
+        {
+            foreach (SuppressedNavigationPop pop in pendingPops)
+            {
+                if (!_navigationStacks.TryGetValue(pop.NavigationPage, out NavigationStackSnapshot? snapshot))
+                    continue;
+
+                foreach (Page page in pop.KnownPages)
+                    if (!IsRetired(page) &&
+                        snapshot.Pages.Contains(page, ReferenceEqualityComparer.Instance) &&
+                        !pop.RemainingPages.Contains(page, ReferenceEqualityComparer.Instance))
+                        _poppedPages.Add(page);
+            }
+        }
+
+        private SuppressedNativeChangeFold GetRollbackChanges(IReadOnlySet<string> dismissedModalIds)
+        {
+            bool modalChanged = TryRemoveModals(PreviousState, dismissedModalIds, out NavigationState state);
+            WindowNode? window = state.ActiveWindow;
+            bool stackChanged = false;
+            AppRoute? route = null;
+
+            if (window is not null)
+            {
+                foreach ((NavigationPage navigationPage, NavigationStackSnapshot snapshot) in _navigationStacks)
+                {
+                    if (!snapshot.Pages.Any(_poppedPages.Contains) ||
+                        _pageSnapshots[navigationPage].HostId is not { } stackId ||
+                        FindStack(window, snapshot.OwnerModalId, stackId) is not { } stack)
+                    {
+                        continue;
+                    }
+
+                    HashSet<string> poppedEntryIds = snapshot.Pages
+                        .Where(_poppedPages.Contains)
+                        .Select(page => _pageSnapshots[page].RouteEntryId)
+                        .OfType<string>()
+                        .ToHashSet(StringComparer.Ordinal);
+                    if (poppedEntryIds.Count == 0)
+                        continue;
+
+                    string[] remainingEntryIds = stack.Entries
+                        .Select(entry => entry.Id)
+                        .Where(entryId => !poppedEntryIds.Contains(entryId))
+                        .ToArray();
+                    if (remainingEntryIds.Length == stack.Entries.Count)
+                        continue;
+
+                    WindowNode? updatedWindow = UpdateWindowContent(
+                        window,
+                        snapshot.OwnerModalId,
+                        node => UpdateStackFromNative(node, stackId, remainingEntryIds));
+                    if (updatedWindow is not null)
+                    {
+                        window = updatedWindow;
+                        stackChanged = true;
+                        route = FindTopRouteForPresentedNode(window, snapshot.OwnerModalId);
+                    }
+                }
+
+                if (stackChanged)
+                    state = state.ReplaceWindow(window);
+            }
+
+            return new SuppressedNativeChangeFold(state, modalChanged || stackChanged, stackChanged, modalChanged, route);
+        }
 
         public void RecordRootChange() => _rootChanged = true;
 
@@ -4153,6 +4227,14 @@ internal sealed class MauiNavigationPresenter :
 
         public async ValueTask RollbackAsync()
         {
+            // The fold records changes it consumes. Capture any remainder before rollback mutates the native stacks.
+            RecordNativeDismissals(_presenter.TakeDismissedModalPages(this));
+            RecordNativePops(_presenter._suppressedNavigationPops.Values);
+            HashSet<string> dismissedModalIds = _dismissedModals.Values.ToHashSet(StringComparer.Ordinal);
+            RollbackChanges = GetRollbackChanges(dismissedModalIds);
+            bool clearRootHost = RollbackChanges.ModalDismissalStateChanged &&
+                RollbackChanges.EffectiveState.ActiveWindow is { Root: null, Modals.Count: 0 };
+
             Exception? structuralRollbackFailure = null;
             try
             {
@@ -4168,8 +4250,12 @@ internal sealed class MauiNavigationPresenter :
                         _previousAttachedWindow,
                         _previousWindowPage);
 
-                foreach ((NavigationPage navigationPage, Page[] pages) in _navigationStacks)
+                foreach ((NavigationPage navigationPage, NavigationStackSnapshot snapshot) in _navigationStacks)
                 {
+                    if (snapshot.OwnerModalId is { } ownerModalId && dismissedModalIds.Contains(ownerModalId))
+                        continue;
+
+                    Page[] pages = snapshot.Pages;
                     while (navigationPage.Navigation.NavigationStack.Count > 1)
                     {
                         int previousCount = navigationPage.Navigation.NavigationStack.Count;
@@ -4187,7 +4273,8 @@ internal sealed class MauiNavigationPresenter :
                     }
 
                     for (var index = 1; index < pages.Length; index++)
-                        await _presenter._nativeOperations.PushAsync(navigationPage, pages[index], animated: false);
+                        if (!_poppedPages.Contains(pages[index]))
+                            await _presenter._nativeOperations.PushAsync(navigationPage, pages[index], animated: false);
                 }
 
                 if (_previousCurrentPage is not null)
@@ -4201,14 +4288,24 @@ internal sealed class MauiNavigationPresenter :
                     }
 
                     foreach (Page modal in _previousModals)
-                        await _presenter._nativeOperations.PushModalAsync(
-                            _previousCurrentPage,
-                            modal,
-                            animated: false);
+                        if (!_dismissedModals.ContainsKey(modal))
+                            await _presenter._nativeOperations.PushModalAsync(
+                                _previousCurrentPage,
+                                modal,
+                                animated: false);
+                }
+
+                if (clearRootHost)
+                {
+                    _presenter.CurrentPage = null;
+                    _presenter.SetAttachedWindowPage(null);
                 }
 
                 foreach ((Page page, RouteEntry entry) in _updatedPages)
                 {
+                    if (_poppedPages.Contains(page) || _dismissedModals.ContainsKey(page))
+                        continue;
+
                     SetRouteEntryId(page, entry.Id);
                     await _presenter._pageFactory.UpdatePageAsync(
                         page,
@@ -4263,14 +4360,24 @@ internal sealed class MauiNavigationPresenter :
             if (branchHostRollbackFailure is not null)
                 throw branchHostRollbackFailure;
 
-            _presenter._lastState = PreviousNativeState;
+            _presenter._lastState = RollbackChanges.EffectiveState;
             _presenter.RebuildTrackingFromCurrentPage();
-            _presenter.VerifyPresentation(PreviousNativeState, _presenter.LifecycleOperationId());
+            _presenter.VerifyPresentation(RollbackChanges.EffectiveState, _presenter.LifecycleOperationId());
 
             HashSet<Page> livePages = _presenter.CollectLivePages(_presenter.CurrentPage);
-            foreach (Page page in _createdPages.Concat(_modalsDismissedAtStart))
+            var releaseCandidates = new HashSet<Page>(_createdPages, ReferenceEqualityComparer.Instance);
+            releaseCandidates.UnionWith(_retiredPages);
+            releaseCandidates.UnionWith(_dismissedModals.Keys);
+            releaseCandidates.UnionWith(_poppedPages);
+            foreach (Page page in releaseCandidates)
                 if (_presenter._nativeTreeEpoch.IsOpen && !livePages.Contains(page))
                     await _presenter.ReleaseAndDiagnoseAsync(page);
+
+            if (clearRootHost && _presenter._nativeTreeEpoch.IsOpen && _previousCurrentPage is not null)
+            {
+                await _presenter.ReleaseAndDiagnoseAsync(_previousCurrentPage);
+                _presenter.InvokeRootPageChanged(null);
+            }
         }
 
         public async ValueTask ReleaseCreatedPagesAsync()
@@ -4285,7 +4392,7 @@ internal sealed class MauiNavigationPresenter :
             var candidates = new HashSet<Page>(_pageSnapshots.Keys, ReferenceEqualityComparer.Instance);
             candidates.UnionWith(_retiredPages);
             candidates.UnionWith(_createdPages);
-            candidates.UnionWith(_modalsDismissedAtStart);
+            candidates.UnionWith(_dismissedModals.Keys);
             foreach (Page page in candidates)
                 if (_presenter._nativeTreeEpoch.IsOpen && !livePages.Contains(page))
                     await _presenter.ReleaseAndDiagnoseAsync(page);
@@ -4314,7 +4421,7 @@ internal sealed class MauiNavigationPresenter :
                 throw disposalFailure;
         }
 
-        private void CapturePage(Page page, HashSet<Page> visited)
+        private void CapturePage(Page page, HashSet<Page> visited, string? ownerModalId)
         {
             if (!visited.Add(page))
                 return;
@@ -4323,7 +4430,7 @@ internal sealed class MauiNavigationPresenter :
             if (_presenter._branchHostPages.TryGetValue(page, out IMauiBranchHost? host))
             {
                 foreach (MauiBranchHostBranch branch in host.Branches)
-                    CapturePage(branch.Page, visited);
+                    CapturePage(branch.Page, visited, ownerModalId);
                 return;
             }
 
@@ -4331,12 +4438,14 @@ internal sealed class MauiNavigationPresenter :
             {
                 case NavigationPage navigationPage:
                     Page[] stack = navigationPage.Navigation.NavigationStack.ToArray();
-                    _navigationStacks[navigationPage] = stack;
+                    _navigationStacks[navigationPage] = new NavigationStackSnapshot(stack, ownerModalId);
                     foreach (Page child in stack)
-                        CapturePage(child, visited);
+                        CapturePage(child, visited, ownerModalId);
                     break;
             }
         }
+
+        private sealed record NavigationStackSnapshot(Page[] Pages, string? OwnerModalId);
 
         private sealed record PageSnapshot(
             string? HostId,
