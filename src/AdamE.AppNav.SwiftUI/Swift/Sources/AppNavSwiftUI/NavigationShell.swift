@@ -213,7 +213,7 @@ public struct NavigationShell<EmptyContent: View, Footer: View>: View {
         let context = surface.context(for: entry, key: key)
         let transition = destinationTransition(for: context, guarded: intercept || !appliesTransition)
         return styledDestination(context, key: key, appliesTransition: appliesTransition, transition: transition)
-        .background(PageMarker(surface: surface, key: key, entry: entry))
+        .background(PageMarker(surface: surface, key: key, entry: entry, interceptsBack: intercept))
         // Hiding the button also disables the edge swipe and the Back-history menu.
         .navigationBarBackButtonHidden(intercept || surface.withholdsBack(key) || surface.isWaitingForTab(key))
         .toolbar {

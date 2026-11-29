@@ -35,7 +35,7 @@ public sealed class NavigationShellViewModel(
     private volatile bool disposed;
     private Task? teardown;
     private Action? detach;
-    private Action<long, string>? rejectPresentation;
+    private readonly Action<NativePresentationFailure>? rejectPresentation;
 
     /// <summary>Whether the native shell presents a split at the window root. Set it before attaching; the presenter
     /// refuses splits for a shell that does not.</summary>
@@ -52,6 +52,31 @@ public sealed class NavigationShellViewModel(
         Func<NativeObservation, Task> observe, Action<Exception> reportFailure)
         : this(leases, Adapt(mount),
             dispatch, observe, reportFailure)
+    {
+    }
+
+    /// <inheritdoc cref="NavigationShellViewModel(RouteEntryLeaseRegistry, OahuScreenFactory, Func{Action, Task}, Func{NativeObservation, Task}, Action{Exception})"/>
+    /// <param name="rejectPresentation">Forwards renderer abandonment to the presenter using this surface's attachment epoch.</param>
+    /// <param name="detach">Detaches this surface's epoch. Called at most once, explicitly or during disposal.</param>
+    /// <remarks>For manual presenter attachment, capture the epoch in all three presenter callbacks before the
+    /// presenter publishes the surface. Use the presenter's Attach overload that accepts an epoch initializer.</remarks>
+    public NavigationShellViewModel(RouteEntryLeaseRegistry leases,
+        OahuScreenFactory mount, Func<Action, Task> dispatch, Func<NativeObservation, Task> observe,
+        Action<Exception> reportFailure, Action<NativePresentationFailure> rejectPresentation, Action detach)
+        : this(leases, mount, dispatch, observe, reportFailure)
+    {
+        ArgumentNullException.ThrowIfNull(rejectPresentation);
+        ArgumentNullException.ThrowIfNull(detach);
+        this.rejectPresentation = rejectPresentation;
+        this.detach = detach;
+    }
+
+    /// <inheritdoc cref="NavigationShellViewModel(RouteEntryLeaseRegistry, OahuScreenFactory, Func{Action, Task}, Func{NativeObservation, Task}, Action{Exception}, Action{NativePresentationFailure}, Action)"/>
+    public NavigationShellViewModel(RouteEntryLeaseRegistry leases,
+        Func<RouteEntry, RouteEntryLease, OahuMount> mount, Func<Action, Task> dispatch,
+        Func<NativeObservation, Task> observe, Action<Exception> reportFailure,
+        Action<NativePresentationFailure> rejectPresentation, Action detach)
+        : this(leases, Adapt(mount), dispatch, observe, reportFailure, rejectPresentation, detach)
     {
     }
 
@@ -82,14 +107,10 @@ public sealed class NavigationShellViewModel(
             presenter.ObserveAsync(epoch, reading.Revision, reading.Branch, reading.Entries,
                 reading.ModalId.Length == 0 ? null : reading.ModalId, reading.ModalEntries,
                 reading.SecondaryEntries, ParseCompactColumn(reading.CompactColumn)),
-            reportFailure) { PresentsSplits = presentsSplits };
-        presenter.Attach(shell, waitUntilReady, assignedEpoch =>
-        {
-            shell.Epoch = epoch = assignedEpoch;
-            shell.detach = () => presenter.Detach(assignedEpoch);
-            shell.rejectPresentation = (revision, reason) =>
-                presenter.ReportPresentationFailure(assignedEpoch, revision, reason);
-        });
+            reportFailure,
+            failure => presenter.ReportPresentationFailure(epoch, failure.Revision, failure.Reason),
+            () => presenter.Detach(epoch)) { PresentsSplits = presentsSplits };
+        presenter.Attach(shell, waitUntilReady, assignedEpoch => shell.Epoch = epoch = assignedEpoch);
         return shell;
     }
 
@@ -163,7 +184,7 @@ public sealed class NavigationShellViewModel(
             await dispatch(() =>
             {
                 if (!disposed)
-                    rejectPresentation?.Invoke(failure.Revision, failure.Reason);
+                    rejectPresentation?.Invoke(failure);
             }).ConfigureAwait(false);
         }
         catch (Exception error)
@@ -172,10 +193,11 @@ public sealed class NavigationShellViewModel(
         }
     }
 
-    /// <summary>Disconnects immediately and releases remaining mounts on a fresh UI turn.</summary>
+    /// <summary>Disconnects immediately and releases remaining mounts on a fresh UI turn.
+    /// Retries failed cleanup once for mounts whose native close succeeded.</summary>
     public void Dispose()
     {
-        if (StartTeardown(startOnly: true) is { } task)
+        if (StartTeardown(fromSynchronousDispose: true) is { } task)
             _ = ObserveTeardownAsync(task);
     }
 
@@ -202,9 +224,9 @@ public sealed class NavigationShellViewModel(
     /// <summary>Waits for final screen cleanup after the native hosting view has been removed.</summary>
     /// <exception cref="AggregateException">Mount cleanup failed or a native close could not be certified.
     /// Affected lease attachments remain held.</exception>
-    public ValueTask DisposeAsync() => new(StartTeardown(startOnly: false)!);
+    public ValueTask DisposeAsync() => new(StartTeardown(fromSynchronousDispose: false)!);
 
-    private Task? StartTeardown(bool startOnly)
+    private Task? StartTeardown(bool fromSynchronousDispose)
     {
         TaskCompletionSource<Task> scheduled;
         Task attempt;
@@ -214,7 +236,7 @@ public sealed class NavigationShellViewModel(
             firstAttempt = teardown is null;
             if (teardown is { } previous)
             {
-                if (startOnly)
+                if (fromSynchronousDispose)
                     return null;
                 if (!previous.IsFaulted ||
                     previous.Exception!.InnerException is MountedNavigationSurface.RetainedMountsException { CanRetry: false })
@@ -226,11 +248,11 @@ public sealed class NavigationShellViewModel(
         }
 
         // Publish the shared task before calling detach or dispatch, which can reenter the shell.
-        scheduled.SetResult(RunTeardownAsync(firstAttempt));
+        scheduled.SetResult(RunTeardownAsync(firstAttempt, retryOwnerCleanup: fromSynchronousDispose));
         return attempt;
     }
 
-    private async Task RunTeardownAsync(bool firstAttempt)
+    private async Task RunTeardownAsync(bool firstAttempt, bool retryOwnerCleanup)
     {
         try
         {
@@ -241,7 +263,17 @@ public sealed class NavigationShellViewModel(
         finally
         {
             disposed = true;
-            await dispatch(surface.ReleaseAll).ConfigureAwait(false);
+            try
+            {
+                await dispatch(surface.ReleaseAll).ConfigureAwait(false);
+            }
+            catch (MountedNavigationSurface.RetainedMountsException error) when (retryOwnerCleanup && error.CanRetry)
+            {
+                if (error.CurrentFailure is { } failure)
+                    ReportFailure(failure);
+
+                await dispatch(surface.ReleaseAll).ConfigureAwait(false);
+            }
         }
     }
 }

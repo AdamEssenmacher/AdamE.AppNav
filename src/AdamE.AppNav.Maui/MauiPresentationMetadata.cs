@@ -16,6 +16,9 @@ internal static class MauiPresentationMetadata
     private static readonly BindableProperty ModalIdProperty =
         BindableProperty.CreateAttached("RouterModalId", typeof(string), typeof(MauiPresentationMetadata), null);
 
+    private static readonly BindableProperty ModalRouteEntryIdProperty =
+        BindableProperty.CreateAttached("RouterModalRouteEntryId", typeof(string), typeof(MauiPresentationMetadata), null);
+
     private static readonly BindableProperty PresentationOwnerRouteEntryIdProperty =
         BindableProperty.CreateAttached(
             "RouterPresentationOwnerRouteEntryId",
@@ -68,6 +71,16 @@ internal static class MauiPresentationMetadata
     public static string? GetModalId(BindableObject? bindableObject)
     {
         return bindableObject?.GetValue(ModalIdProperty) as string;
+    }
+
+    public static void SetModalRouteEntryId(BindableObject bindableObject, string? id)
+    {
+        bindableObject.SetValue(ModalRouteEntryIdProperty, id);
+    }
+
+    public static string? GetModalRouteEntryId(BindableObject? bindableObject)
+    {
+        return bindableObject?.GetValue(ModalRouteEntryIdProperty) as string;
     }
 
     public static void SetPresentationOwnerRouteEntryId(BindableObject bindableObject, string? id)

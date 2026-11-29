@@ -148,6 +148,7 @@ public sealed class SceneDelegate : UIWindowSceneDelegate
                 case "open-modal": Run(() => current.ModalAsync(token)); break;
                 case "push-review": Run(() => current.PushReviewAsync(token)); break;
                 case "allow-back": homeBack?.Allow(); break;
+                case "start-guarding-game": homeBack?.GuardGame(); break;
                 case "request-back": Run(async () =>
                 {
                     var result = await current.Navigator.BackAsync(cancellationToken: token);
@@ -340,8 +341,10 @@ public sealed class SceneDelegate : UIWindowSceneDelegate
     private sealed class HomeBackPolicy(bool guardsGame) : IBackNavigationPolicy
     {
         private volatile bool allowed;
+        private volatile bool gameGuarded = guardsGame;
 
         public void Allow() => allowed = true;
+        public void GuardGame() => gameGuarded = true;
 
         public ValueTask<BackNavigationPolicyDecision> EvaluateAsync(
             BackNavigationPolicyContext context, CancellationToken cancellationToken = default)
@@ -349,7 +352,7 @@ public sealed class SceneDelegate : UIWindowSceneDelegate
             cancellationToken.ThrowIfCancellationRequested();
             var guarded = context.NavigationContext.Window is
                 { Modals.Count: 0, Root: BranchHostNode { SelectedBranch.Content: StackNode { Top.Id: "home-detail" } } } ||
-                (guardsGame && context.NavigationContext.Window is
+                (gameGuarded && context.NavigationContext.Window is
                     { Modals.Count: 0, Root: SplitNode { Secondary: StackNode { Entries.Count: 1, Top.Id: "game-a" } } } or
                     { Modals.Count: 0, Root: BranchHostNode { SelectedBranch.Content: StackNode { Top.Id: "game" } } });
             return ValueTask.FromResult(guarded && !allowed

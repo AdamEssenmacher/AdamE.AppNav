@@ -24,6 +24,7 @@ loop.Run(async () =>
     await AcceptanceChecks.RunAsync(loop, Dispatch);
     await TakenBackChecks.RunAsync(loop, Dispatch);
     await SplitChecks.RunAsync(loop, Dispatch);
+    await SplitChecks.CheckManualAttachmentAsync(loop, Dispatch);
 
     var leases = new RouteEntryLeaseRegistry(new LeaseHost(Dispatch));
     using var presenter = new OahuNavigationPresenter();

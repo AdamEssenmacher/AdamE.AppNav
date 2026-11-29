@@ -218,6 +218,8 @@ internal static class PresenterChecks
         var rollback = await surface.Next().WaitAsync(TimeSpan.FromSeconds(2));
         Assert(rollback.Revision > game.Revision && rollback.Transition.Operation == "rollback" && !push.IsCompleted,
             "The failed push must stage a new rollback revision and wait for it to settle");
+        presenter.ReportPresentationFailure(epoch, rollback.Revision, "Native Back displaced the rollback.");
+        await presenter.ObserveAsync(epoch, rollback.Revision, rollback.Branch, ["home"]);
         await Ack(presenter, epoch, rollback);
         try
         {
@@ -228,6 +230,8 @@ internal static class PresenterChecks
         Assert(router.HistoryCount == 1 && router.CurrentEntryIds.SequenceEqual(["home", "home-detail"]) &&
             surface.Accepted.All(target => target.Revision != game.Revision),
             "The rejected revision was accepted or changed the committed state");
+        Assert(surface.Accepted.Any(target => target.Revision == rollback.Revision),
+            "The matching rollback was not accepted after its abandonment was reported");
 
         var retry = router.OpenGameAsync();
         await Ack(presenter, epoch, await surface.Next());

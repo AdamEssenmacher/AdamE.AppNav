@@ -1,6 +1,7 @@
 using AdamE.AppNav.Leases;
 using AdamE.AppNav.Oahu;
 using AdamE.AppNav.Oahu.Hosting;
+using AdamE.AppNav.State;
 using AppNav.SwiftUI.Prototype;
 using Oahu;
 using Oahu.Testing;
@@ -124,6 +125,65 @@ internal static class SplitChecks
             await shell.DisposeAsync();
         }
         Console.WriteLine("PASS a split's secondary column is mounted, replaced, observed and released after a native close");
+    }
+
+    internal static async Task CheckManualAttachmentAsync(OahuTestLoop loop, Func<Action, Task> dispatch)
+    {
+        var leases = new RouteEntryLeaseRegistry(new LeaseHost(dispatch));
+        using var presenter = new OahuNavigationPresenter(TimeSpan.FromSeconds(10));
+        await using var router = new ProbeRouter(presenter, leases, split: true);
+        List<Exception> failures = [];
+        NavigationShellViewModel? manual = null;
+        long epoch = 0;
+        int detachCalls = 0;
+        await using var shell = manual = new NavigationShellViewModel(leases,
+            (_, _) => loop.Mount<INavigationShellViewModel>(manual!), dispatch,
+            reading => presenter.ObserveAsync(epoch, reading.Revision, reading.Branch, reading.Entries,
+                reading.ModalId, reading.ModalEntries, reading.SecondaryEntries,
+                reading.CompactColumn == "primary" ? SplitColumn.Primary : SplitColumn.Secondary),
+            failures.Add,
+            failure => presenter.ReportPresentationFailure(epoch, failure.Revision, failure.Reason),
+            () =>
+            {
+                detachCalls++;
+                presenter.Detach(epoch);
+            }) { PresentsSplits = true };
+        presenter.Attach(shell, waitUntilReady: null, assignedEpoch => epoch = assignedEpoch);
+
+        var start = router.StartAsync();
+        var home = await StagedAsync(shell, 0);
+        Report(loop, shell, home, ["home"], [], "primary");
+        await start.WaitAsync(TimeSpan.FromSeconds(5));
+        var history = router.HistoryCount;
+
+        const string reason = "The manually hosted renderer abandoned its selection.";
+        var selection = router.SelectGameAsync("game-a", "", default);
+        var pending = await StagedAsync(shell, home.Revision);
+        await shell.ReportPresentationFailure(new(pending.Revision, reason));
+        var rollback = await StagedAsync(shell, pending.Revision).WaitAsync(TimeSpan.FromSeconds(2));
+        Check(rollback.Transition.Operation == "rollback", "Manual attachment did not forward the renderer failure");
+        Report(loop, shell, rollback, ["home"], [], "primary");
+        try
+        {
+            await selection.WaitAsync(TimeSpan.FromSeconds(5));
+            throw new InvalidOperationException("The abandoned manual selection unexpectedly committed.");
+        }
+        catch (InvalidOperationException error) when (error.Message.Contains(reason, StringComparison.Ordinal)) { }
+        Check(router.HistoryCount == history && failures.Count == 0, "Manual rollback changed history or reported a callback error");
+
+        NavigationShellViewModel? replacement = null;
+        await using var next = replacement = NavigationShellViewModel.Attach(presenter, leases,
+            (_, _) => loop.Mount<INavigationShellViewModel>(replacement!), dispatch, failures.Add, presentsSplits: true);
+        await shell.DisposeAsync();
+        shell.Detach();
+        Check(detachCalls == 1, "Manual disposal must detach exactly once");
+
+        var retry = router.SelectGameAsync("game-a", "", default);
+        var retried = await StagedAsync(next, rollback.Revision);
+        Report(loop, next, retried, ["home"], ["game-a"], "secondary");
+        await retry.WaitAsync(TimeSpan.FromSeconds(5));
+        Check(router.HistoryCount == history + 1 && failures.Count == 0, "Manual disposal affected the replacement host");
+        Console.WriteLine("PASS a manually attached shell forwards abandonment and detaches only its own epoch");
     }
 
     private static void Report(OahuTestLoop loop, NavigationShellViewModel shell, ShellTarget target, OahuList<string> primary,

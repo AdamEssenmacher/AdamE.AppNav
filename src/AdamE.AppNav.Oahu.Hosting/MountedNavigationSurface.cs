@@ -43,8 +43,10 @@ internal sealed class MountedNavigationSurface(RouteEntryLeaseRegistry leases, O
     private readonly List<(ScreenMount Mount, Exception Failure)> uncertifiedCloses = [];
 
     internal sealed class RetainedMountsException(
-        IEnumerable<Exception> previousFailures, AggregateException? currentFailure, bool canRetry)
-        : AggregateException("Native close could not be certified for one or more mounts. Their lease attachments remain held.",
+        IEnumerable<Exception> previousFailures, AggregateException? currentFailure, bool hasUncertifiedCloses, bool canRetry)
+        : AggregateException(hasUncertifiedCloses
+                ? "Native close could not be certified for one or more mounts. Their lease attachments remain held."
+                : "Navigation mount teardown failed. Affected lease attachments remain held.",
             previousFailures.Concat(currentFailure?.InnerExceptions.AsEnumerable() ?? []))
     {
         public AggregateException? CurrentFailure { get; } = currentFailure;
@@ -121,11 +123,10 @@ internal sealed class MountedNavigationSurface(RouteEntryLeaseRegistry leases, O
     {
         var previouslyUncertified = uncertifiedCloses.Count;
         var failure = ReleaseExcept([]);
-        if (uncertifiedCloses.Count != 0)
+        var hasUncertifiedCloses = uncertifiedCloses.Count != 0;
+        if (hasUncertifiedCloses || failure is not null)
             throw new RetainedMountsException(uncertifiedCloses.Take(previouslyUncertified).Select(close => close.Failure),
-                failure, pendingReleases.Count != 0);
-        if (failure is not null)
-            throw failure;
+                failure, hasUncertifiedCloses, pendingReleases.Count != 0);
     }
 
     private RouteEntryLease GetLease(RouteEntry entry, out bool opened)

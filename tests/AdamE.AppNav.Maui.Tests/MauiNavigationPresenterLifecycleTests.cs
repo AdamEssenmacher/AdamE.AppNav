@@ -2600,6 +2600,104 @@ public sealed class MauiNavigationPresenterLifecycleTests
     }
 
     [UIFact]
+    public Task NativeModalDismissalDuringRootBuildKeepsReplacementWithSameModalId() =>
+        AssertModalReplacementSurvivesNativeDismissalAsync(content: null);
+
+    [UIFact]
+    public Task NativeModalDismissalDuringRootBuildKeepsReplacementWithSameModalIdAndNestedContent() =>
+        AssertModalReplacementSurvivesNativeDismissalAsync(Stack("cart-stack", Entry("cart-content")));
+
+    [UIFact]
+    public async Task NativeDismissalOfReusedModalContentUsesItsUpdatedShellEntry()
+    {
+        var fixture = new PresenterFixture();
+        try
+        {
+            StackNode rootState = Stack("schools", Entry("schools"));
+            StackNode content = Stack("cart-stack", Entry("cart-content"));
+            var original = ModalState(rootState, new ModalNode("cart", Entry("old-cart"), content));
+            await fixture.Presenter.ApplyAsync(new NavigationPlan(original), Context(new TestPageRoute("old-cart")));
+            var root = Assert.IsType<NavigationPage>(fixture.Presenter.CurrentPage);
+            Page modal = Assert.Single(root.Navigation.ModalStack);
+
+            var target = ModalState(rootState, new ModalNode("cart", Entry("new-cart"), content));
+            await fixture.Presenter.ApplyAsync(new NavigationPlan(target), Context(new TestPageRoute("new-cart"), original));
+            Assert.Same(modal, Assert.Single(root.Navigation.ModalStack));
+
+            NavigationReconciliation dismissal = await ReconcileAfterNativeMutationAsync(
+                fixture.Presenter,
+                () => DismissModalNativelyAsync(fixture, root, modal));
+
+            Assert.Same(target, dismissal.BaseState);
+            Assert.Equal(NavigationReconciliationSource.ModalDismissed, dismissal.Source);
+            Assert.Empty(dismissal.TargetState.ActiveWindow!.Modals);
+        }
+        finally
+        {
+            await fixture.Presenter.StartShutdown();
+        }
+    }
+
+    private static async Task AssertModalReplacementSurvivesNativeDismissalAsync(NavigationNode? content)
+    {
+        var dispatcher = new ControlledMainThreadDispatcher();
+        NavigationPage root = null!;
+        Page oldModal = null!;
+        PresenterFixture fixture = null!;
+        fixture = new PresenterFixture(mainThreadDispatcher: dispatcher, createPage: entry =>
+        {
+            if (entry.Id == "school-riverside")
+            {
+                Task<Page> pop = root.Navigation.PopModalAsync(animated: false);
+                Assert.True(pop.IsCompletedSuccessfully);
+                Assert.Same(oldModal, pop.Result);
+                fixture.Presenter.ScheduleModalDismissalReconciliation(oldModal);
+            }
+
+            return new ContentPage { Title = entry.Id };
+        });
+
+        try
+        {
+            var original = ModalState(
+                Stack("schools", Entry("schools")),
+                new ModalNode("cart", Entry("old-cart"), content));
+            await fixture.Presenter.ApplyAsync(new NavigationPlan(original), Context(new TestPageRoute("old-cart")));
+            root = Assert.IsType<NavigationPage>(fixture.Presenter.CurrentPage);
+            oldModal = Assert.Single(root.Navigation.ModalStack);
+            Page oldRoutePage = oldModal is NavigationPage host ? Assert.Single(host.Navigation.NavigationStack) : oldModal;
+            var reconciliations = new List<NavigationReconciliation>();
+            fixture.Presenter.ReconciliationRequested += (_, args) => reconciliations.Add(args.Reconciliation);
+
+            var target = ModalState(
+                Stack("schools", Entry("schools"), Entry("school-riverside")),
+                new ModalNode("cart", Entry("new-cart"), content));
+            await fixture.Presenter.ApplyAsync(
+                new NavigationPlan(target),
+                Context(new TestPageRoute("new-cart"), original));
+            dispatcher.RunPendingCallbacks();
+
+            Page replacement = Assert.Single(root.Navigation.ModalStack);
+            Assert.NotSame(oldModal, replacement);
+            Assert.Empty(reconciliations);
+            Assert.Equal(1, fixture.Factory.ReleaseCountFor(oldRoutePage));
+
+            Assert.Same(replacement, await root.Navigation.PopModalAsync(animated: false));
+            fixture.Presenter.ScheduleModalDismissalReconciliation(replacement);
+            dispatcher.RunPendingCallbacks();
+
+            NavigationReconciliation dismissal = Assert.Single(reconciliations);
+            Assert.Same(target, dismissal.BaseState);
+            Assert.Equal(NavigationReconciliationSource.ModalDismissed, dismissal.Source);
+            Assert.Empty(dismissal.TargetState.ActiveWindow!.Modals);
+        }
+        finally
+        {
+            await fixture.Presenter.StartShutdown();
+        }
+    }
+
+    [UIFact]
     public async Task NativeDismissalOfModalPushedByTheSamePresentationIsFoldedIntoIt()
     {
         var nativeOperations = new CountingNativeNavigationOperations();
