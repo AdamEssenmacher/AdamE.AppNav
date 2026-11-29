@@ -2283,13 +2283,15 @@ public sealed class MauiNavigationPresenterLifecycleTests
     }
 
     [UIFact]
-    public async Task RollbackRestoresPagesRemovedByTheFailedPresentation()
+    public async Task RollbackRestoresPagesRemovedByTheFailedPresentationWithAModalDismissalCandidate()
     {
         var verifier = new TogglePresentationVerifier { FailOnce = true };
         var dispatcher = new ControlledMainThreadDispatcher();
         var fixture = new PresenterFixture(presentationVerifier: verifier, mainThreadDispatcher: dispatcher);
         try
         {
+            var window = new Window();
+            await fixture.Presenter.AttachWindowAsync(window);
             var schools = Stack("schools", Entry("schools"), Entry("school-riverside"));
             var original = ModalState(schools, new ModalNode("cart", Entry("cart")));
             await fixture.Presenter.ApplyAsync(new NavigationPlan(original), Context(new TestPageRoute("cart")));
@@ -2298,13 +2300,26 @@ public sealed class MauiNavigationPresenterLifecycleTests
             Page riversidePage = root.Navigation.NavigationStack[^1];
             var reconciliations = new List<NavigationReconciliation>();
             fixture.Presenter.ReconciliationRequested += (_, args) => reconciliations.Add(args.Reconciliation);
+            var modalPoppedBeforeVerification = new List<bool>();
+            window.ModalPopped += (_, args) =>
+            {
+                if (ReferenceEquals(cartPage, args.Modal))
+                    modalPoppedBeforeVerification.Add(verifier.Fail);
+            };
+
+            fixture.Presenter.ScheduleModalDismissalReconciliation(cartPage);
+            dispatcher.RunPendingCallbacks();
+            Assert.Same(cartPage, Assert.Single(window.Navigation.ModalStack));
+            Assert.Empty(reconciliations);
 
             verifier.Fail = true;
             await Assert.ThrowsAsync<InvalidOperationException>(async () => await fixture.Presenter.ApplyAsync(
                 new NavigationPlan(ModalState(Stack("schools", Entry("schools")))),
                 Context(new TestPageRoute("schools"), original)));
+            Assert.False(verifier.Fail);
             dispatcher.RunPendingCallbacks();
 
+            Assert.True(Assert.Single(modalPoppedBeforeVerification));
             Assert.Same(cartPage, Assert.Single(root.Navigation.ModalStack));
             Assert.Same(riversidePage, root.Navigation.NavigationStack[^1]);
             Assert.Equal(0, fixture.Factory.ReleaseCountFor(cartPage));
