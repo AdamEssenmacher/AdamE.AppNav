@@ -847,14 +847,29 @@ internal static class PresenterChecks
             "Restoring the stack did not restore routed sheet presentation.");
         await ApplyAsync(presenter, rootState, sheetState, token);
 
+        await ApplyAsync(presenter, pushedState, rootState, token);
+        var routedStack = navigation.ViewControllers;
+        Require(routedStack is [_, _] && ReferenceEquals(routedStack[0], root),
+            "The routed push did not install a two-controller stack.");
+        navigation.SetViewControllers([root, foreign], false);
+        try
+        {
+            await RequireForeignStackRefusedAsync(pushedState, [root, foreign], NavigationPlanKind.Refresh, pushedState);
+        }
+        finally
+        {
+            navigation.SetViewControllers(routedStack!, false);
+        }
+
         async Task RequireForeignStackRefusedAsync(
             NavigationState target,
             UIViewController[] expectedStack,
-            NavigationPlanKind kind = NavigationPlanKind.Navigate)
+            NavigationPlanKind kind = NavigationPlanKind.Navigate,
+            NavigationState? current = null)
         {
             try
             {
-                await ApplyAsync(presenter, target, rootState, token, kind);
+                await ApplyAsync(presenter, target, current ?? rootState, token, kind);
                 throw new InvalidOperationException("The presenter accepted a foreign stack edit.");
             }
             catch (InvalidOperationException failure) when (
