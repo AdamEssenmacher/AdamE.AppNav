@@ -98,8 +98,9 @@ internal sealed class AppNavRuntime(
 
     public async ValueTask DisposeAsync()
     {
-        Interlocked.Exchange(ref _disposed, 1);
+        // Core rejects reentrant disposal synchronously, before the runtime or presenter starts shutdown.
         ValueTask navigatorShutdown = navigator.DisposeAsync();
+        Interlocked.Exchange(ref _disposed, 1);
         Task presenterShutdown = presenter.StartShutdown();
         Exception? navigatorFailure = null;
         try
