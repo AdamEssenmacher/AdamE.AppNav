@@ -15,7 +15,7 @@ TRoute>
     private readonly IReadOnlyDictionary<string, PropertyInfo> _pathProperties;
     private readonly IReadOnlyList<ConventionQueryBinding> _queryBindings;
     private readonly IReadOnlyDictionary<string, ConventionQueryCollectionShape?> _queryCollections;
-    private readonly IReadOnlyList<ConventionMetadataQueryBinding> _metadataQueryBindings;
+    private readonly IReadOnlyList<MetadataQueryBinding> _metadataQueryBindings;
 
     private ConventionRouteBinder(
         RouteTemplate template,
@@ -24,7 +24,7 @@ TRoute>
         IReadOnlyDictionary<string, PropertyInfo> pathProperties,
         IReadOnlyList<ConventionQueryBinding> queryBindings,
         IReadOnlyDictionary<string, ConventionQueryCollectionShape?> queryCollections,
-        IReadOnlyList<ConventionMetadataQueryBinding> metadataQueryBindings)
+        IReadOnlyList<MetadataQueryBinding> metadataQueryBindings)
     {
         _template = template;
         _constructor = constructor;
@@ -80,7 +80,7 @@ TRoute>
             foreach (ConventionQueryBinding binding in _queryBindings)
                 AddValueType(types, binding.Property.PropertyType, _queryCollections[binding.Property.Name]);
 
-            foreach (ConventionMetadataQueryBinding binding in _metadataQueryBindings)
+            foreach (MetadataQueryBinding binding in _metadataQueryBindings)
                 types.Add(RouteValueCodecRegistry.Normalize(binding.ValueType));
 
             return types;
@@ -99,19 +99,19 @@ TRoute>
 
     public void ApplyMetadata(RouteMatchContext context)
     {
-        foreach (ConventionMetadataQueryBinding binding in _metadataQueryBindings)
+        foreach (MetadataQueryBinding binding in _metadataQueryBindings)
         {
-            if (!context.QueryValues.TryGetValue(binding.QueryName, out string? value))
+            if (!context.QueryValues.TryGetValue(binding.Name, out string? value))
             {
                 if (!binding.OmitWhenNull)
-                    context.AddMetadata(binding.MetadataName, null, false);
+                    context.AddMetadata(binding.Name, null, false);
 
                 continue;
             }
 
             context.AddMetadata(
-                binding.MetadataName,
-                context.ConvertValue(value, binding.ValueType, binding.QueryName),
+                binding.Name,
+                context.ConvertValue(value, binding.ValueType, binding.Name),
                 binding.OmitWhenNull);
         }
     }
@@ -137,30 +137,17 @@ TRoute>
         string path = _template.Format(pathValues);
         var query = new List<string>();
         foreach (ConventionQueryBinding binding in _queryBindings)
-            query.AddRange(from value in RouteValueFormatting.FormatMany(
-                    ReadProperty(binding.Property, route),
-                    binding.Property.PropertyType,
-                    binding.QueryName,
-                    codecs,
-                    _queryCollections[binding.Property.Name]?.ElementType)
-                           where value is not null || !binding.OmitWhenNull
-                           select $"{Uri.EscapeDataString(binding.QueryName)}={Uri.EscapeDataString(value ?? string.Empty)}");
-
-        foreach (ConventionMetadataQueryBinding binding in _metadataQueryBindings)
         {
-            object? metadataValue = null;
-            metadata?.TryGetValue(binding.MetadataName, out metadataValue);
-            string? value = RouteValueFormatting.Format(
-                metadataValue,
-                binding.ValueType,
+            IEnumerable<string?> values = RouteValueFormatting.FormatMany(
+                ReadProperty(binding.Property, route),
+                binding.Property.PropertyType,
                 binding.QueryName,
-                codecs);
-            if (value is not null || !binding.OmitWhenNull)
-                query.Add(
-                    $"{Uri.EscapeDataString(binding.QueryName)}={Uri.EscapeDataString(value ?? string.Empty)}");
+                codecs,
+                _queryCollections[binding.Property.Name]?.ElementType);
+            RouteQueryFormatter.AppendValues(query, binding.QueryName, values, binding.OmitWhenNull);
         }
 
-        return query.Count == 0 ? path : $"{path}?{string.Join("&", query)}";
+        return RouteQueryFormatter.Complete(path, query, _metadataQueryBindings, metadata, codecs);
     }
 
     private static object? ReadProperty(PropertyInfo property, TRoute route)

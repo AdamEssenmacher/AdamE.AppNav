@@ -916,6 +916,36 @@ public sealed class RouteTableTests
         Assert.Equal("/declared/one", table.Format(withoutOptionalValues.Route!));
     }
 
+    [Theory]
+    [InlineData(true, "/search?tag%20%26=a%2Bb%20%26&tag%20%26=&tag%20%26=%E9%9B%AA%2F%23&context%23=x%3Dy%25")]
+    [InlineData(false, "/search?tag%20%26=a%2Bb%20%26&tag%20%26=&tag%20%26=&tag%20%26=%E9%9B%AA%2F%23&filter%3D=&context%23=x%3Dy%25&missing%3F=")]
+    public void ConventionAndDelegateRoutesFormatTheSameQuery(bool omitWhenNull, string expected)
+    {
+        var context = new RouteMetadataKey<string>("context#");
+        var missing = new RouteMetadataKey<string>("missing?");
+        var convention = RouteTable.Create(routes => routes.MapRoute<QueryFormattingRoute>(
+            "/search",
+            format => format
+                .Query(route => route.Tags, "tag &", omitWhenNull)
+                .Query(route => route.Filter, "filter=", omitWhenNull)
+                .QueryMetadata(context, omitWhenNull)
+                .QueryMetadata(missing, omitWhenNull)));
+        var delegates = RouteTable.Create(routes => routes.Map<QueryFormattingRoute>(
+            "/search",
+            match => new QueryFormattingRoute(match.QueryAll<string>("tag &"), match.Query<string>("filter=")),
+            format => format
+                .QueryParam<IReadOnlyList<string?>?>("tag &", route => route.Tags, omitWhenNull)
+                .QueryParam<string?>("filter=", route => route.Filter, omitWhenNull)
+                .QueryMetadata(context, omitWhenNull)
+                .QueryMetadata(missing, omitWhenNull)));
+
+        var route = new QueryFormattingRoute(["a+b &", null, "", "雪/#"], null);
+        var metadata = new Dictionary<string, object?> { [context.Name] = "x=y%" };
+
+        Assert.Equal(expected, convention.Format(route, metadata));
+        Assert.Equal(expected, delegates.Format(route, metadata));
+    }
+
     [Fact]
     public void ExplicitRouteFormattersRetainDeclaredBaseTypesAndNullEmission()
     {
@@ -1727,6 +1757,8 @@ public sealed class RouteTableTests
     private sealed record DocsIndexRoute : AppRoute;
 
     private sealed record SearchRoute(string? LastTag, IReadOnlyList<string> Tags) : AppRoute;
+
+    private sealed record QueryFormattingRoute(IReadOnlyList<string?>? Tags, string? Filter) : AppRoute;
 
     private sealed record ValueRoute(string Value) : AppRoute;
 
