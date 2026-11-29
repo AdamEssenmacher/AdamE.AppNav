@@ -9,6 +9,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,6 +46,7 @@ internal class GameActions(val command: (String) -> Unit, val trace: (String) ->
     var previewRevision: Long? = null
     var cancellationsBeforePreview: Long = 0
     var predictiveTransformTraced = false
+    var commandOnPreview: String? = null
 }
 internal val LocalGameActions = staticCompositionLocalOf<GameActions?> { null }
 
@@ -114,6 +116,15 @@ internal fun GameControls() {
 }
 
 @Composable
+internal fun GamePreviewControls() {
+    val actions = LocalGameActions.current ?: return
+    Row {
+        TextButton(onClick = { actions.commandOnPreview = "refresh" }) { Text("Refresh on preview") }
+        TextButton(onClick = { actions.commandOnPreview = "deep-link" }) { Text("Link on preview") }
+    }
+}
+
+@Composable
 internal fun GameCover(expanded: Boolean) {
     val entry = LocalNavigationEntryScope.current
     val actions = LocalGameActions.current
@@ -145,6 +156,10 @@ internal fun GameCover(expanded: Boolean) {
                         actions.previewRevision = entry.revision
                         actions.cancellationsBeforePreview = cancellations
                         actions.trace("game shared predictive preview revision=${entry.revision} progress=$progress")
+                        actions.commandOnPreview?.let { command ->
+                            actions.commandOnPreview = null
+                            actions.command(command)
+                        }
                     }
                     if (matched && progress == null && actions.pushRevision != entry.revision &&
                         currentEntry.transition.isGamePush() && entering

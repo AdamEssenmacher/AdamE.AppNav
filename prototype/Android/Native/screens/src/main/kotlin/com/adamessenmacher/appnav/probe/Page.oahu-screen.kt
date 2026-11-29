@@ -49,7 +49,10 @@ public fun PageScreen(model: PageModel) {
             Text("Page: $title", style = MaterialTheme.typography.headlineMedium)
             when (title) {
                 "home-detail" -> GameControls()
-                "game" -> GameCover(expanded = true)
+                "game" -> {
+                    GameCover(expanded = true)
+                    GamePreviewControls()
+                }
             }
             TextButton(onClick = { localCount++ }) { Text("Local count $localCount") }
         }
