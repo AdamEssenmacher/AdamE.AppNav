@@ -149,6 +149,11 @@ public sealed class MauiExternalNavigationOptions
         return true;
     }
 
+    internal bool IsPendingRequestExpired(RouterNavigationRequest request, DateTimeOffset now)
+    {
+        return request.Timestamp <= now && now - request.Timestamp >= MaximumRequestAge;
+    }
+
     internal MauiExternalNavigationFailureDisposition Classify(Exception exception)
     {
         ArgumentNullException.ThrowIfNull(exception);
