@@ -87,22 +87,21 @@ public sealed class MauiExternalNavigationDispatcherTests
     public async Task DispatchWhileBackgrounded_WaitsForForegroundAndCollapsesDuplicates()
     {
         var request = RouterNavigationRequest.FromRoute(new TestRoute("first"), NavigationRequestSource.AppLink);
+        var diagnostics = new NavigationDiagnostics();
+        var events = new ConcurrentQueue<NavigationDiagnosticEvent>();
+        diagnostics.EventWritten += (_, diagnosticEvent) => events.Enqueue(diagnosticEvent);
         var navigator = new RecordingRouterNavigator();
-        var services = new ServiceCollection();
-        services.AddSingleton(new NavigationDiagnostics());
-        services.AddSingleton<IRouterNavigator>(navigator);
-        services.AddSingleton<MauiExternalNavigationDispatcher>();
-        services.AddSingleton<IMauiExternalNavigationDispatcher>(provider =>
-            provider.GetRequiredService<MauiExternalNavigationDispatcher>());
-
-        using var provider = services.BuildServiceProvider();
+        using var provider = CreateDispatcherProvider(navigator, diagnostics);
         var dispatcher = provider.GetRequiredService<IMauiExternalNavigationDispatcher>();
         var runtimeDispatcher = provider.GetRequiredService<MauiExternalNavigationDispatcher>();
         runtimeDispatcher.MarkReady();
         runtimeDispatcher.SetForegrounded(false);
 
         Assert.True(dispatcher.TryDispatch(request));
-        Assert.False(dispatcher.TryDispatch(request with { Timestamp = request.Timestamp.AddMinutes(1) }));
+        Assert.False(dispatcher.TryDispatch(request with { Timestamp = request.Timestamp.AddMinutes(-1) }));
+        var duplicate = Assert.Single(events, diagnosticEvent =>
+            diagnosticEvent.Kind == NavigationDiagnosticEventKind.ExternalNavigationDeduplicated);
+        Assert.Equal("EquivalentRequestPending", duplicate.Data[NavigationDiagnosticDataKeys.ExternalNavigationReason]);
         await Task.Delay(150);
         Assert.Empty(navigator.Calls);
 
@@ -185,23 +184,21 @@ public sealed class MauiExternalNavigationDispatcherTests
                 provider: "firebase-push",
                 correlationId: "notification-456")
         };
+        var diagnostics = new NavigationDiagnostics();
+        var events = new ConcurrentQueue<NavigationDiagnosticEvent>();
+        diagnostics.EventWritten += (_, diagnosticEvent) => events.Enqueue(diagnosticEvent);
         var navigator = new RecordingRouterNavigator();
-        var services = new ServiceCollection();
-        services.AddSingleton(new NavigationDiagnostics());
-        services.AddSingleton(TrustedOptions());
-        services.AddSingleton<IRouterNavigator>(navigator);
-        services.AddSingleton<MauiExternalNavigationDispatcher>();
-        services.AddSingleton<IMauiExternalNavigationDispatcher>(provider =>
-            provider.GetRequiredService<MauiExternalNavigationDispatcher>());
-
-        using var provider = services.BuildServiceProvider();
+        using var provider = CreateDispatcherProvider(navigator, diagnostics, TrustedOptions());
         var dispatcher = provider.GetRequiredService<IMauiExternalNavigationDispatcher>();
         var runtimeDispatcher = provider.GetRequiredService<MauiExternalNavigationDispatcher>();
         runtimeDispatcher.MarkReady();
         runtimeDispatcher.SetForegrounded(false);
 
         Assert.True(dispatcher.TryDispatch(firstRequest));
-        Assert.False(dispatcher.TryDispatch(firstRequest with { Timestamp = firstRequest.Timestamp.AddMinutes(1) }));
+        Assert.False(dispatcher.TryDispatch(firstRequest with { Timestamp = firstRequest.Timestamp.AddMinutes(-1) }));
+        var duplicate = Assert.Single(events, diagnosticEvent =>
+            diagnosticEvent.Kind == NavigationDiagnosticEventKind.ExternalNavigationDeduplicated);
+        Assert.Equal("EquivalentRequestPending", duplicate.Data[NavigationDiagnosticDataKeys.ExternalNavigationReason]);
         Assert.True(dispatcher.TryDispatch(secondRequest));
         await Task.Delay(150);
         Assert.Empty(navigator.Calls);
