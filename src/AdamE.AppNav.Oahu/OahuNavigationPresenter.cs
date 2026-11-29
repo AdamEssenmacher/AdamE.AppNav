@@ -39,6 +39,8 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
         public void End() => Interlocked.Exchange(ref available, 0);
     }
 
+    private const long MaxAcknowledgementTimeoutMilliseconds = uint.MaxValue - 1;
+
     private readonly object gate = new();
     private readonly TimeSpan timeout;
     private readonly Func<RouteEntry, string>? screenName;
@@ -56,11 +58,19 @@ public sealed class OahuNavigationPresenter : INavigationPresenter, INavigationP
     private long nextRevision;
     private bool disposed;
 
+    /// <summary>Creates a presenter for a replaceable native navigation host.</summary>
+    /// <param name="acknowledgementTimeout">A positive time limit for native presentation and acceptance.
+    /// Defaults to 10 seconds. The value truncated to whole milliseconds must be at most 4,294,967,294.</param>
+    /// <param name="screenName">An optional resolver for screen names used in presentation transitions.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="acknowledgementTimeout"/> is outside the supported range.</exception>
     public OahuNavigationPresenter(TimeSpan? acknowledgementTimeout = null, Func<RouteEntry, string>? screenName = null)
     {
         this.screenName = screenName;
         timeout = acknowledgementTimeout ?? TimeSpan.FromSeconds(10);
-        if (timeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(acknowledgementTimeout));
+        // CancelAfter truncates the delay to whole milliseconds before checking the timer limit.
+        if (timeout <= TimeSpan.Zero || (long)timeout.TotalMilliseconds > MaxAcknowledgementTimeoutMilliseconds)
+            throw new ArgumentOutOfRangeException(nameof(acknowledgementTimeout), acknowledgementTimeout,
+                "The timeout must be positive and at most 4,294,967,294 whole milliseconds.");
     }
 
     // Reconciliation is submitted with an awaitable result through the bound navigator.
