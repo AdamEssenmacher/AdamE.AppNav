@@ -94,7 +94,7 @@ class Probe:
 
     def predictive_back(self, fraction, *, cancel=False):
         if cancel:
-            with self.hold_predictive_back(fraction, cancel=True):
+            with self.hold_predictive_back(fraction, release="reverse"):
                 time.sleep(0.50)
             return
         width, height = self.gesture_display_size()
@@ -109,7 +109,7 @@ class Probe:
         return tuple(map(int, re.findall(r"(\d+)x(\d+)", display)[-1]))
 
     @contextmanager
-    def hold_predictive_back(self, fraction, *, cancel=False):
+    def hold_predictive_back(self, fraction, *, release="complete"):
         width, height = self.gesture_display_size()
         y = round(height * 0.48)
         x = round(width * fraction)
@@ -123,9 +123,11 @@ class Probe:
         try:
             yield
         finally:
-            if cancel:
+            if release == "reverse":
                 moves = [motion("MOVE", round(edge + (x - edge) * step / 6)) for step in range(5, -1, -1)]
                 self.run("shell", " && ".join([*moves, "sleep .40", motion("UP", edge)]))
+            elif release == "cancel":
+                self.run("shell", motion("CANCEL", x))
             else:
                 end = round(width * 0.65)
                 self.run("shell", " && ".join([motion("MOVE", end), motion("UP", end)]))
@@ -461,22 +463,37 @@ def verify_predictive_back_projection(probe):
         probe.tap(control)
         start = len(probe.logs())
 
-        with probe.hold_predictive_back(0.20, cancel=cancel):
+        with probe.hold_predictive_back(0.40 if cancel else 0.20, release="cancel" if cancel else "complete"):
             revision = wait_for_game_preview(probe, start)
             if control == "Refresh on preview":
                 probe.wait_for_log(rf"game surface epoch=\d+ rev={revision + 1} operation=refresh", after=start)
                 probe.wait_for_log(r"preview refresh completed", after=start)
             else:
                 probe.wait_for_log(r"catalog\[catalog,group,item,detail\][^\n]*history=3\b", after=start)
-            assert "HostReconciliation" not in probe.logs()[start:], probe.logs()
+            held_log = probe.logs()
+            assert "HostReconciliation" not in held_log[start:], held_log
 
         if control == "Link on preview":
             probe.wait_for_texts("Page: detail")
             assert "HostReconciliation" not in probe.logs()[start:], probe.logs()
         elif cancel:
+            # The cancel must animate back toward the original Game size. A scene reset can
+            # restore Game and history immediately without continuing this size transition.
+            preview_resize = re.search(DISPLAY_RESIZE, held_log[start:])
+            assert preview_resize, held_log[start:]
+            width, game_height, _, preview_height = map(int, preview_resize.groups())
+            restored = "|".join(str(height) for height in range(game_height - 2, game_height + 1))
+            probe.wait_for_log(
+                rf"display size transform from={width}x(?:{restored}) to={width}x{preview_height}\b",
+                after=len(held_log),
+            )
+            returning = re.findall(DISPLAY_RESIZE, probe.logs()[len(held_log):])
+            assert len({height for _, height, _, target in returning if int(target) == preview_height}) >= 3, returning
             probe.wait_for_texts("Page: game")
             assert "HostReconciliation" not in probe.logs()[start:], probe.logs()
         else:
+            probe.wait_for_log(rf"game shared predictive commit revision={revision}\b", after=start)
+            probe.wait_for_log(rf"surface epoch=\d+ rev={revision + 1} home \[home,home-detail\]", after=start)
             probe.wait_for_log(HOME_RETURN_HISTORY, after=start)
             probe.wait_for_texts("Page: home-detail")
             assert len(re.findall(r"HostReconciliation@", probe.logs()[start:])) == 1, probe.logs()

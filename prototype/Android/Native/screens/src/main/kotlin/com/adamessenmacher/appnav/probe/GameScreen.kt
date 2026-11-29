@@ -46,6 +46,7 @@ internal class GameActions(val command: (String) -> Unit, val trace: (String) ->
     var previewRevision: Long? = null
     var cancellationsBeforePreview: Long = 0
     var predictiveTransformTraced = false
+    var predictiveCommitTraced = false
     var commandOnPreview: String? = null
 }
 internal val LocalGameActions = staticCompositionLocalOf<GameActions?> { null }
@@ -144,17 +145,25 @@ internal fun GameCover(expanded: Boolean) {
                     CoverMotion(
                         isTransitionActive && cover.isMatchFound, scope.predictiveBackProgress,
                         scope.predictiveBackCancellationCount, sceneLifecycle == Lifecycle.State.RESUMED, entering,
+                        transition.targetState == EnterExitState.PostExit,
                     )
-                }.collect { (matched, progress, cancellations, resumed, entering) ->
+                }.collect { (matched, progress, cancellations, resumed, entering, exiting) ->
                     if (actions.previewRevision == entry.revision && progress == null && resumed &&
                         cancellations > actions.cancellationsBeforePreview
                     ) {
                         actions.previewRevision = null
                         actions.trace("game shared predictive settled revision=${entry.revision}")
                     }
+                    if (actions.previewRevision == entry.revision && progress == null && matched && exiting &&
+                        cancellations == actions.cancellationsBeforePreview && !actions.predictiveCommitTraced
+                    ) {
+                        actions.predictiveCommitTraced = true
+                        actions.trace("game shared predictive commit revision=${entry.revision}")
+                    }
                     if (matched && progress != null && progress > 0f && actions.previewRevision != entry.revision) {
                         actions.previewRevision = entry.revision
                         actions.cancellationsBeforePreview = cancellations
+                        actions.predictiveCommitTraced = false
                         actions.trace("game shared predictive preview revision=${entry.revision} progress=$progress")
                         actions.commandOnPreview?.let { command ->
                             actions.commandOnPreview = null
@@ -190,4 +199,5 @@ private data class CoverMotion(
     val cancellations: Long,
     val resumed: Boolean,
     val entering: Boolean,
+    val exiting: Boolean,
 )
