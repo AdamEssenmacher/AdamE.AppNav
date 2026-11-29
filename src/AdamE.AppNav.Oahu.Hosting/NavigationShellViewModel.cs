@@ -193,10 +193,11 @@ public sealed class NavigationShellViewModel(
         }
     }
 
-    /// <summary>Disconnects immediately and releases remaining mounts on a fresh UI turn.</summary>
+    /// <summary>Disconnects immediately and releases remaining mounts on a fresh UI turn.
+    /// Retries failed cleanup once for mounts whose native close succeeded.</summary>
     public void Dispose()
     {
-        if (StartTeardown(startOnly: true) is { } task)
+        if (StartTeardown(fromSynchronousDispose: true) is { } task)
             _ = ObserveTeardownAsync(task);
     }
 
@@ -223,9 +224,9 @@ public sealed class NavigationShellViewModel(
     /// <summary>Waits for final screen cleanup after the native hosting view has been removed.</summary>
     /// <exception cref="AggregateException">Mount cleanup failed or a native close could not be certified.
     /// Affected lease attachments remain held.</exception>
-    public ValueTask DisposeAsync() => new(StartTeardown(startOnly: false)!);
+    public ValueTask DisposeAsync() => new(StartTeardown(fromSynchronousDispose: false)!);
 
-    private Task? StartTeardown(bool startOnly)
+    private Task? StartTeardown(bool fromSynchronousDispose)
     {
         TaskCompletionSource<Task> scheduled;
         Task attempt;
@@ -235,7 +236,7 @@ public sealed class NavigationShellViewModel(
             firstAttempt = teardown is null;
             if (teardown is { } previous)
             {
-                if (startOnly)
+                if (fromSynchronousDispose)
                     return null;
                 if (!previous.IsFaulted ||
                     previous.Exception!.InnerException is MountedNavigationSurface.RetainedMountsException { CanRetry: false })
@@ -247,11 +248,11 @@ public sealed class NavigationShellViewModel(
         }
 
         // Publish the shared task before calling detach or dispatch, which can reenter the shell.
-        scheduled.SetResult(RunTeardownAsync(firstAttempt));
+        scheduled.SetResult(RunTeardownAsync(firstAttempt, retryOwnerCleanup: fromSynchronousDispose));
         return attempt;
     }
 
-    private async Task RunTeardownAsync(bool firstAttempt)
+    private async Task RunTeardownAsync(bool firstAttempt, bool retryOwnerCleanup)
     {
         try
         {
@@ -262,7 +263,17 @@ public sealed class NavigationShellViewModel(
         finally
         {
             disposed = true;
-            await dispatch(surface.ReleaseAll).ConfigureAwait(false);
+            try
+            {
+                await dispatch(surface.ReleaseAll).ConfigureAwait(false);
+            }
+            catch (MountedNavigationSurface.RetainedMountsException error) when (retryOwnerCleanup && error.CanRetry)
+            {
+                if (error.CurrentFailure is { } failure)
+                    ReportFailure(failure);
+
+                await dispatch(surface.ReleaseAll).ConfigureAwait(false);
+            }
         }
     }
 }
