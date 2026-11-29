@@ -4138,7 +4138,9 @@ internal sealed class MauiNavigationPresenter :
             RecordNativeDismissals(_presenter.TakeDismissedModalPages(this));
             RecordNativePops(_presenter._suppressedNavigationPops.Values);
             RollbackChanges = GetRollbackChanges(_dismissedModals.Values.ToHashSet());
-            HashSet<string> dismissedModalIds = _dismissedModals.Values.Select(modal => modal.Id)
+            HashSet<string> dismissedModalIds = _previousModals
+                .Where(_dismissedModals.ContainsKey)
+                .Select(page => _dismissedModals[page].Id)
                 .ToHashSet(StringComparer.Ordinal);
             bool clearRootHost = RollbackChanges.ModalDismissalStateChanged &&
                 RollbackChanges.EffectiveState.ActiveWindow is { Root: null, Modals.Count: 0 };
