@@ -77,7 +77,7 @@ internal sealed class MauiHostBackDispatcher(
             {
                 result = await BackAsync(windowId).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
             {
                 if (await runtime.IsShuttingDownAsync().ConfigureAwait(false))
                     return;

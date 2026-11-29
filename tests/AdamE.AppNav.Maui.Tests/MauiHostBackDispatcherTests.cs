@@ -206,22 +206,25 @@ public sealed class MauiHostBackDispatcherTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void TryBackSuppressesOnlyShutdownCancellation(bool shuttingDown)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void TryBackSuppressesCancellationOrDisposalDuringShutdown(bool shuttingDown, bool disposedException)
     {
         var logger = new RecordingLogger();
         var diagnostics = new NavigationDiagnostics(logger);
         var events = new List<NavigationDiagnosticEvent>();
         diagnostics.EventWritten += (_, diagnosticEvent) => events.Add(diagnosticEvent);
-        using var cancellation = new CancellationTokenSource();
-        cancellation.Cancel();
+        Exception backFailure = disposedException
+            ? new ObjectDisposedException("RouterNavigator")
+            : new OperationCanceledException(new CancellationToken(canceled: true));
         var runtime = new RecordingRuntime();
         runtime.OnBack = () =>
         {
-            // Model the interval between cancellation and publication of runtime disposal.
+            // Model Back observing navigator shutdown before the runtime publishes disposal.
             runtime.ShuttingDown = shuttingDown;
-            cancellation.Token.ThrowIfCancellationRequested();
+            throw backFailure;
         };
         using var dispatcher = new MauiHostBackDispatcher(
             runtime,
@@ -245,6 +248,7 @@ public sealed class MauiHostBackDispatcherTests
             NavigationDiagnosticEvent failure = Assert.Single(events);
             Assert.Equal(NavigationDiagnosticEventKind.BackFailed, failure.Kind);
             Assert.Equal(LogLevel.Error, failure.Severity);
+            Assert.Equal(backFailure.GetType().FullName, failure.Data[NavigationDiagnosticDataKeys.ExceptionType]);
             Assert.Single(logger.Exceptions);
         }
     }
