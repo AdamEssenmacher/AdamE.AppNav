@@ -3022,17 +3022,24 @@ public sealed class MauiNavigationPresenterLifecycleTests
         Assert.Equal(1, scopeMarker.DisposeCount);
     }
 
-    [Fact]
-    public async Task RejectedAttachedPresentationPageDisposesItsScopeAndPreservesItsTree()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RejectedAttachedPresentationPageDisposesItsScopeAndPreservesItsTreeAndBindingContext(
+        bool inheritBindingContext)
     {
         var services = new ServiceCollection();
         services.AddScoped<PresentationScopeMarker>();
+        var originalBindingContext = new object();
         RejectedAttachedPresentationPage? createdPage = null;
         NavigationPage? externalNavigationPage = null;
         services.AddTransient<RejectedAttachedPresentationPage>(serviceProvider =>
         {
             var page = new RejectedAttachedPresentationPage(
-                serviceProvider.GetRequiredService<PresentationScopeMarker>());
+                serviceProvider.GetRequiredService<PresentationScopeMarker>())
+            {
+                BindingContext = originalBindingContext
+            };
             createdPage = page;
             externalNavigationPage = new NavigationPage(page);
             return page;
@@ -3058,14 +3065,14 @@ public sealed class MauiNavigationPresenterLifecycleTests
                 new MauiRoutePresentationPageOptions
                 {
                     Animated = false,
-                    InheritBindingContext = true
+                    InheritBindingContext = inheritBindingContext
                 }).AsTask());
 
         var page = Assert.IsType<RejectedAttachedPresentationPage>(createdPage);
         var externalOwner = Assert.IsType<NavigationPage>(externalNavigationPage);
         Assert.Contains("already attached to a visual tree", exception.Message, StringComparison.Ordinal);
         Assert.Equal(1, page.Marker.DisposeCount);
-        Assert.Null(page.BindingContext);
+        Assert.Same(originalBindingContext, page.BindingContext);
         Assert.Same(externalOwner, page.Parent);
         Assert.Same(page, Assert.Single(externalOwner.Navigation.NavigationStack));
         Assert.Equal(originalStack, navigationPage.Navigation.NavigationStack.ToArray());
