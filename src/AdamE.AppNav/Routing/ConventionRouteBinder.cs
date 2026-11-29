@@ -503,33 +503,11 @@ internal sealed record ConventionQueryCollectionShape(
         if (type == typeof(string))
             return null;
 
-        if (type.IsArray)
-        {
-            if (type.GetArrayRank() != 1)
-                throw Unsupported(description, type);
+        if (type.IsArray && type.GetArrayRank() != 1)
+            throw Unsupported(description, type);
 
-            return Create(type.GetElementType()!, RouteQueryCollectionMaterialization.Array, description);
-        }
-
-        if (type.IsGenericType)
-        {
-            Type definition = type.GetGenericTypeDefinition();
-            if (definition == typeof(IEnumerable<>) ||
-                definition == typeof(IReadOnlyCollection<>) ||
-                definition == typeof(IReadOnlyList<>) ||
-                definition == typeof(ICollection<>) ||
-                definition == typeof(IList<>))
-                return Create(
-                    type.GetGenericArguments()[0],
-                    RouteQueryCollectionMaterialization.Array,
-                    description);
-
-            if (definition == typeof(List<>))
-                return Create(
-                    type.GetGenericArguments()[0],
-                    RouteQueryCollectionMaterialization.List,
-                    description);
-        }
+        if (QueryCollectionShape.GetElementType(type, out var materialization) is { } elementType)
+            return Create(elementType, materialization, description);
 
         if (typeof(System.Collections.IEnumerable).IsAssignableFrom(type))
             throw Unsupported(description, type);

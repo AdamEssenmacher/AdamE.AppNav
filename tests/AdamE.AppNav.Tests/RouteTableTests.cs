@@ -1030,6 +1030,30 @@ public sealed class RouteTableTests
     }
 
     [Fact]
+    public void ExplicitTypedFormatterFormatsCollectionsThatConventionBindingRejects()
+    {
+        var route = new ExplicitCollectionShapeRoute(
+            new[,] { { 1, 2 }, { 3, 4 } },
+            ["tag"],
+            [5, null, 6],
+            [["one", "two"]]);
+        var table = RouteTable.Create(routes => routes
+            .AddValueCodec<string[]>(static value => value.Split('-'), static value => string.Join("-", value))
+            .Map<ExplicitCollectionShapeRoute>(
+                "/collections",
+                _ => route,
+                format => format
+                    .QueryParam<int[,]>("matrix", value => value.Matrix)
+                    .QueryParam<HashSet<string>>("set", value => value.Set)
+                    .QueryParam<IReadOnlyList<int?>>("nullable", value => value.Nullable, omitWhenNull: false)
+                    .QueryParam<IReadOnlyList<string[]>>("nested", value => value.Nested)));
+
+        Assert.Equal(
+            "/collections?matrix=1&matrix=2&matrix=3&matrix=4&set=tag&nullable=5&nullable=&nullable=6&nested=one-two",
+            table.Format(route));
+    }
+
+    [Fact]
     public void ExplicitTypedFormatterReportsMissingExactRuntimeCodec()
     {
         var table = RouteTable.Create(routes => routes
@@ -1800,6 +1824,12 @@ public sealed class RouteTableTests
 
         public IReadOnlyList<int>? Values { get; }
     }
+
+    private sealed record ExplicitCollectionShapeRoute(
+        int[,] Matrix,
+        HashSet<string> Set,
+        IReadOnlyList<int?> Nullable,
+        IReadOnlyList<string[]> Nested) : AppRoute;
 
     private sealed record ConventionQueryRoute(
         string StoreId,

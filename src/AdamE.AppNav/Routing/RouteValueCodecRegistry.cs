@@ -309,12 +309,6 @@ internal sealed class RouteValueCodec<TValue>(
     }
 }
 
-internal enum RouteQueryCollectionMaterialization
-{
-    Array,
-    List
-}
-
 internal static class RouteValueFormatting
 {
     public static string? Format(object? value, string name, RouteValueCodecRegistry codecs)

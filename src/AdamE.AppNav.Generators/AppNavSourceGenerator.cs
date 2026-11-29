@@ -1538,24 +1538,17 @@ internal static class RouteValueSourceEmitter
             return true;
         }
 
-        if (type is INamedTypeSymbol namedType && namedType.IsGenericType)
+        if (type is INamedTypeSymbol { IsGenericType: true } namedType &&
+            namedType.OriginalDefinition is { ContainingType: null } definition)
         {
-            string definition = namedType.OriginalDefinition.ToDisplayString();
-            if (definition is "System.Collections.Generic.IEnumerable<T>" or
-                "System.Collections.Generic.IReadOnlyCollection<T>" or
-                "System.Collections.Generic.IReadOnlyList<T>" or
-                "System.Collections.Generic.ICollection<T>" or
-                "System.Collections.Generic.IList<T>")
+            string metadataName = definition.ContainingNamespace.ToDisplayString() + "." + definition.MetadataName;
+            if (QueryCollectionShape.GetGenericMaterialization(metadataName, static (name, supported) =>
+                    name == supported.FullName) is { } materialization)
             {
                 elementType = namedType.TypeArguments[0];
-                kind = QueryCollectionKind.Array;
-                return true;
-            }
-
-            if (definition == "System.Collections.Generic.List<T>")
-            {
-                elementType = namedType.TypeArguments[0];
-                kind = QueryCollectionKind.List;
+                kind = materialization == RouteQueryCollectionMaterialization.List
+                    ? QueryCollectionKind.List
+                    : QueryCollectionKind.Array;
                 return true;
             }
         }
