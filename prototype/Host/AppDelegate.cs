@@ -42,7 +42,8 @@ public sealed class SceneDelegate : UIWindowSceneDelegate
     private NativeObservation? heldReading;
     private UIAlertController? pushAlert;
     private UILabel? fullScreenStatus;
-    private bool useCurrentContextCover;
+    private UIModalPresentationStyle uikitCoverStyle = UIModalPresentationStyle.FullScreen;
+    private RemovingCoverTransitionDelegate? removingCoverTransition;
     public override UIWindow? Window { get; set; }
 
     public override void WillConnect(UIScene scene, UISceneSession session, UISceneConnectionOptions connectionOptions)
@@ -55,7 +56,11 @@ public sealed class SceneDelegate : UIWindowSceneDelegate
         leases = new RouteEntryLeaseRegistry(new SwiftUIRouteEntryLeaseHost(OnFault, OnFault));
         presenter = ProbeRouter.CreatePresenter();
         homeBack = new HomeBackPolicy(NSProcessInfo.ProcessInfo.Arguments.Contains("--probe-guard-game"));
-        useCurrentContextCover = NSProcessInfo.ProcessInfo.Arguments.Contains("--probe-uikit-current-context");
+        var arguments = NSProcessInfo.ProcessInfo.Arguments;
+        if (arguments.Contains("--probe-uikit-current-context"))
+            uikitCoverStyle = UIModalPresentationStyle.CurrentContext;
+        else if (arguments.Contains("--probe-uikit-custom"))
+            uikitCoverStyle = UIModalPresentationStyle.Custom;
         // The split probe shows Home beside the selected game's own stack.
         var split = NSProcessInfo.ProcessInfo.Arguments.Contains("--probe-split");
         var currentRouter = new ProbeRouter(presenter, leases, [homeBack], split: split);
@@ -76,7 +81,7 @@ public sealed class SceneDelegate : UIWindowSceneDelegate
             (entry, _) => OahuScreens.Mount<IPageViewModel>(new PageViewModel(entry.Id)),
             navigation => shell = new ShellViewModel(navigation, OnNativeTrace, OnCommand, HoldNativeReading), OnFault);
         var hostingController = host.ViewController;
-        if (!useCurrentContextCover)
+        if (uikitCoverStyle != UIModalPresentationStyle.CurrentContext)
         {
             window.RootViewController = hostingController;
             return;
@@ -157,9 +162,12 @@ public sealed class SceneDelegate : UIWindowSceneDelegate
 
     private void ShowUIKitCover(UIViewController hostingController, ProbeRouter current, CancellationToken token)
     {
-        var style = useCurrentContextCover ? UIModalPresentationStyle.CurrentContext : UIModalPresentationStyle.FullScreen;
-        var presenter = useCurrentContextCover ? hostingController.ParentViewController! : hostingController;
+        var style = uikitCoverStyle;
+        var presenter = style == UIModalPresentationStyle.CurrentContext
+            ? hostingController.ParentViewController! : hostingController;
         var cover = new UIViewController { ModalPresentationStyle = style };
+        if (style == UIModalPresentationStyle.Custom)
+            cover.TransitioningDelegate = removingCoverTransition ??= new RemovingCoverTransitionDelegate();
         var view = cover.View!;
         view.BackgroundColor = UIColor.SystemBackground;
         var status = new UILabel { AccessibilityIdentifier = "probe-uikit-cover-status", Lines = 0 };
@@ -195,6 +203,19 @@ public sealed class SceneDelegate : UIWindowSceneDelegate
                 : hostingController.ViewIfLoaded?.Window is not null ? "Host still attached"
                 : current.Status;
         });
+    }
+
+    private sealed class RemovingCoverTransitionDelegate : UIViewControllerTransitioningDelegate
+    {
+        public override UIPresentationController GetPresentationControllerForPresentedViewController(
+            UIViewController presentedViewController, UIViewController? presentingViewController, UIViewController sourceViewController) =>
+            new RemovingCoverPresentationController(presentedViewController, presentingViewController);
+    }
+
+    private sealed class RemovingCoverPresentationController(UIViewController presented, UIViewController? presenting)
+        : UIPresentationController(presented, presenting)
+    {
+        public override bool ShouldRemovePresentersView => true;
     }
 
     private void OnNativeTrace(string message)

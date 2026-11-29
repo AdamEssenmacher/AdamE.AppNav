@@ -102,8 +102,11 @@ public sealed class SwiftUINavigationHost : IDisposable
         {
             if (ancestor.PresentedViewController is not { } cover ||
                 cover.PresentingViewController != ancestor ||
-                cover.PresentationController?.PresentationStyle is not
-                    (UIModalPresentationStyle.FullScreen or UIModalPresentationStyle.CurrentContext))
+                cover.PresentationController is not { } presentation)
+                continue;
+            if (presentation.PresentationStyle is not
+                    (UIModalPresentationStyle.FullScreen or UIModalPresentationStyle.CurrentContext) &&
+                !presentation.ShouldRemovePresentersView)
                 continue;
             for (var presented = cover; presented is not null; presented = presented.PresentedViewController)
                 if (presented.ViewIfLoaded?.Window is not null)
