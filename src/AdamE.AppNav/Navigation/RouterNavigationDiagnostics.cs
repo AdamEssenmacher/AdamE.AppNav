@@ -95,6 +95,20 @@ internal sealed class RouterNavigationDiagnostics(
         }
     }
 
+    public void WritePresentationFailure(
+        string operationId,
+        NavigationPlanKind planKind,
+        Exception exception,
+        long startedAt)
+    {
+        string name = planKind.ToString();
+        WriteFailure(NavigationDiagnosticEventKind.PresentationFailed, operationId, name,
+            exception, startedAt, (NavigationDiagnosticDataKeys.PlanKind, name));
+    }
+
+    public static bool IsOperationCancellation(Exception exception, CancellationToken operationToken) =>
+        exception is OperationCanceledException && operationToken.IsCancellationRequested;
+
     public void WriteFailure(
         NavigationDiagnosticEventKind kind,
         string operationId,

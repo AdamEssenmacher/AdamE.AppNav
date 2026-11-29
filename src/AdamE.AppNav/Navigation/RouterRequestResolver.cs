@@ -145,7 +145,7 @@ internal sealed class RouterRequestResolver(
                     NavigationDiagnosticPhase.RequestTransformation);
                 return new RequestStageResult(effectiveRequest, true);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!RouterNavigationDiagnostics.IsOperationCancellation(ex, cancellationToken))
             {
                 _diagnostics.WriteFailure(
                     NavigationDiagnosticEventKind.RequestTransformFailed,
@@ -229,7 +229,7 @@ internal sealed class RouterRequestResolver(
                     NavigationDiagnosticPhase.RequestPolicy);
                 return new RequestStageResult(effectiveRequest, true);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!RouterNavigationDiagnostics.IsOperationCancellation(ex, cancellationToken))
             {
                 _diagnostics.WriteFailure(
                     NavigationDiagnosticEventKind.RequestPolicyFailed,
