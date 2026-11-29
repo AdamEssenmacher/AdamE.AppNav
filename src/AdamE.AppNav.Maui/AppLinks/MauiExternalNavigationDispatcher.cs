@@ -374,14 +374,10 @@ internal sealed class MauiExternalNavigationDispatcher : IMauiExternalNavigation
         }
         catch (Exception ex)
         {
-            _diagnostics.WriteWithException(
+            _diagnostics.WriteFailure(
                 NavigationDiagnosticEventKind.AppLinkFailed,
                 OperationId(),
                 "The external navigation queue stopped unexpectedly.",
-                new Dictionary<string, object?>
-                {
-                    [NavigationDiagnosticDataKeys.ExceptionType] = ex.GetType().FullName
-                },
                 ex);
         }
         finally
@@ -715,17 +711,16 @@ internal sealed class MauiExternalNavigationDispatcher : IMauiExternalNavigation
     {
         var data = RequestData(request, PendingCount());
         data[NavigationDiagnosticDataKeys.ExternalNavigationReason] = reason.ToString();
-        if (exception is not null)
-            data[NavigationDiagnosticDataKeys.ExceptionType] = exception.GetType().FullName;
+        var kind = reason == MauiExternalNavigationRejectionReason.Expired
+            ? NavigationDiagnosticEventKind.ExternalNavigationExpired
+            : NavigationDiagnosticEventKind.ExternalNavigationRejected;
+        string operationId = OperationId();
+        const string message = "An external navigation request was rejected.";
 
-        _diagnostics.WriteWithException(
-            reason == MauiExternalNavigationRejectionReason.Expired
-                ? NavigationDiagnosticEventKind.ExternalNavigationExpired
-                : NavigationDiagnosticEventKind.ExternalNavigationRejected,
-            OperationId(),
-            "An external navigation request was rejected.",
-            data,
-            exception);
+        if (exception is null)
+            _diagnostics.Write(kind, operationId, message, data);
+        else
+            _diagnostics.WriteFailure(kind, operationId, message, exception, data);
     }
 
     private void WriteRejected(MauiExternalNavigationRejectionReason reason)
@@ -790,13 +785,12 @@ internal sealed class MauiExternalNavigationDispatcher : IMauiExternalNavigation
     {
         var data = RequestData(request, PendingCount());
         data[NavigationDiagnosticDataKeys.DispatchAttempt] = attempt;
-        data[NavigationDiagnosticDataKeys.ExceptionType] = exception.GetType().FullName;
-        _diagnostics.WriteWithException(
+        _diagnostics.WriteFailure(
             NavigationDiagnosticEventKind.AppLinkFailed,
             OperationId(),
             "An external navigation dispatch attempt failed.",
-            data,
-            exception);
+            exception,
+            data);
     }
 
     private void WriteRetrying(RouterNavigationRequest request, int attempt, int pendingCount)
