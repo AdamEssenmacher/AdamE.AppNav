@@ -9,6 +9,7 @@ final class MarkerView: UIView {
     weak var surface: NativeSurface?
     var key: StackKey?
     var entry: NavigationEntry?
+    var interceptsBack = false
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -24,6 +25,7 @@ struct PageMarker: UIViewRepresentable {
     let surface: NativeSurface
     let key: StackKey
     let entry: NavigationEntry
+    let interceptsBack: Bool
 
     func makeUIView(context: Context) -> MarkerView {
         let view = MarkerView()
@@ -35,6 +37,7 @@ struct PageMarker: UIViewRepresentable {
         view.surface = surface
         view.key = key
         view.entry = entry
+        view.interceptsBack = interceptsBack
         surface.add(view)
     }
 }
@@ -258,6 +261,11 @@ final class NativeSurface: ObservableObject {
                     state.selectedModal.map({ key == .modal($0.id) }) == true {
                     track(transition)
                 }
+            } else if #available(iOS 18, *), marker.interceptsBack,
+                      nav.topViewController === controller, nav.viewControllers.first !== controller,
+                      controller.preferredTransition != nil {
+                // SwiftUI can keep the zoom installed on an already-pushed controller after selecting .automatic.
+                controller.preferredTransition = nil
             }
             identities.setObject(entry.id as NSString, forKey: controller)
             pages.append((marker, nav, controller, key, entry))

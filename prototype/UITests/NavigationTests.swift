@@ -39,6 +39,9 @@ final class NavigationTests: XCTestCase {
         if name.contains("testSplitGuardedGame") || name.contains("testGuardedZoomedGame") {
             app.launchArguments.append("--probe-guard-game")
         }
+        if name.contains("testZoomedGameGuardedAfterPush") {
+            app.launchArguments.append("--probe-guard-game-after-push")
+        }
         if name.contains("testSplitSelectionTakenBack") {
             app.launchArguments.append("--probe-hold-game-settlement")
         }
@@ -811,6 +814,59 @@ final class NavigationTests: XCTestCase {
         edgeSwipe(to: 0.9)
         XCTAssertTrue(app.staticTexts["page-game"].exists, "The edge swipe popped a guarded page")
         XCTAssertEqual(app.staticTexts["probe-status"].label, game)
+    }
+
+    func testZoomedGameGuardedAfterPush() {
+        func openGame() -> String {
+            awaitLabel("probe-status") { $0 == self.home }
+            app.buttons["probe-open-game"].press(forDuration: 0.22)
+            awaitLabel("probe-status") { $0 == self.game }
+            return awaitLabel("probe-native") { $0.hasSuffix("home [home,home-detail,game]") }
+        }
+
+        func dismissZoom() {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.4)
+        }
+
+        // Verify this gesture dismisses a settled zoom before trying it with the guard active.
+        let page = app.staticTexts["page-game"]
+        _ = openGame()
+        dismissZoom()
+        awaitLabel("probe-status") { $0 == self.returned }
+
+        app.terminate()
+        app.launch()
+        let presented = openGame()
+        let counter = app.buttons["probe-destination-state"]
+        counter.tap()
+        XCTAssertEqual(counter.label, "Count 1")
+        let back = app.buttons["appnav-request-back"]
+        XCTAssertFalse(back.exists)
+        app.buttons["probe-start-guarding-game"].tap()
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+
+        let gestures = app.staticTexts["probe-gesture"]
+        let beforeGestures = gestures.label
+        dismissZoom()
+        XCTAssertTrue(page.exists, "The zoom gesture popped Game after the guard started")
+        XCTAssertEqual(gestures.label, beforeGestures, "The zoom gesture started a native dismissal")
+        edgeSwipe(to: 0.9)
+        XCTAssertTrue(page.exists, "An edge swipe popped Game after the guard started")
+        XCTAssertEqual(gestures.label, beforeGestures, "The edge swipe started a native dismissal")
+        XCTAssertEqual(app.staticTexts["probe-native"].label, presented)
+        XCTAssertEqual(app.staticTexts["probe-status"].label, game)
+        XCTAssertEqual(counter.label, "Count 1")
+
+        back.tap()
+        awaitLabel("probe-status") { $0 == self.game + " back=Canceled" }
+        XCTAssertEqual(app.staticTexts["probe-native"].label, presented)
+
+        app.buttons["probe-allow-back"].tap()
+        back.tap()
+        awaitLabel("probe-status") { $0.hasPrefix("home[home,home-detail] history=3 ") && $0.hasSuffix("back=Completed") }
+        awaitLabel("probe-native") { $0.hasSuffix("home [home,home-detail]") }
     }
 
     // When the app stops intercepting the root while it shows, the guard puts back the system Back and the swipes.

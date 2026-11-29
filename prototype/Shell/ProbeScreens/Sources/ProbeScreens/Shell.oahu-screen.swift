@@ -86,6 +86,14 @@ public struct ShellScreen: View {
                     Button("Stop guarding") { guardsGame = false }
                         .accessibilityIdentifier("probe-stop-guarding")
                 }
+                if ProcessInfo.processInfo.arguments.contains("--probe-guard-game-after-push"), !guardsGame,
+                   diagnostics.lastReading?.entries.last == "game" {
+                    Button("Start guarding Game") {
+                        model.runCommand("start-guarding-game")
+                        guardsGame = true
+                    }
+                    .accessibilityIdentifier("probe-start-guarding-game")
+                }
                 if ProcessInfo.processInfo.arguments.contains("--probe-animation-style") {
                     Text(animationEvidence).accessibilityIdentifier("probe-animation-style")
                     Text(supportsNativeCrossFade ? "crossFade" : "automatic")
