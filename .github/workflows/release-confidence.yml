@@ -46,6 +46,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: python3 eng/verify-oahu-pins.py
+      - run: python3 eng/test-verify-oahu-pins.py
 
   unit-api-allocation:
     name: Unit, API, and allocation contracts

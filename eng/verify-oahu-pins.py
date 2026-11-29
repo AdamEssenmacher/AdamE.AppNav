@@ -39,14 +39,20 @@ def read_renderer_version(project_path, package):
     return version
 
 
+def verify_host(host_project, version):
+    codegen_reference = read_package_version(host_project, "Oahu.CodeGen.Build")
+    require_value(host_project, "Oahu.CodeGen.Build Version", codegen_reference, "$(OahuVersion)")
+    host_version = read_project_value(host_project, "./PropertyGroup/OahuVersion")
+    require_value(host_project, "OahuVersion", host_version, version)
+
+
 def verify_ios():
     renderer_project = SWIFTUI / "AdamE.AppNav.SwiftUI.csproj"
     version = read_renderer_version(renderer_project, "Oahu.iOS")
 
     host_reference = read_package_version(IOS_HOST, "Oahu.iOS")
     require_value(IOS_HOST, "Oahu.iOS Version", host_reference, "$(OahuVersion)")
-    host_version = read_project_value(IOS_HOST, "./PropertyGroup/OahuVersion")
-    require_value(IOS_HOST, "OahuVersion", host_version, version)
+    verify_host(IOS_HOST, version)
 
     for manifest in MANIFESTS:
         source = (ROOT / manifest).read_text(encoding="utf-8")
@@ -64,10 +70,7 @@ def verify_android():
     gradle_project = Path("prototype/Android/Native/screens/build.gradle.kts")
     version = read_renderer_version(renderer_project, "Oahu.Android")
 
-    codegen_reference = read_package_version(host_project, "Oahu.CodeGen.Build")
-    require_value(host_project, "Oahu.CodeGen.Build Version", codegen_reference, "$(OahuVersion)")
-    host_version = read_project_value(host_project, "./PropertyGroup/OahuVersion")
-    require_value(host_project, "OahuVersion", host_version, version)
+    verify_host(host_project, version)
 
     source = (ROOT / gradle_project).read_text(encoding="utf-8")
     matches = re.findall(r'^\s*"\$it/oahu\.android/([^/"]+)/lib/[^/"]+"\s*$', source, re.MULTILINE)
