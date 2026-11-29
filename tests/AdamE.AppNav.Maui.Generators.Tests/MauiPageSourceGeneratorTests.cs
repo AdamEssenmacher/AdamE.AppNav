@@ -122,12 +122,13 @@ public sealed class MauiPageSourceGeneratorTests
     }
 
     [Theory]
-    [InlineData("", "", true)]
-    [InlineData("", "[SetsRequiredMembers]", false)]
-    [InlineData(", FromServices = true", "", false)]
-    [InlineData(", PageModelType = typeof(object)", "", false)]
+    [InlineData("", "", "", true)]
+    [InlineData("", "", "[SetsRequiredMembers]", true)]
+    [InlineData("", "[SetsRequiredMembers]", "", false)]
+    [InlineData(", FromServices = true", "", "", false)]
+    [InlineData(", PageModelType = typeof(object)", "", "", false)]
     public async Task XamlBaseRequiredMembersAreCheckedAtThePageMapping(
-        string option, string constructorAttributes, bool expectError)
+        string option, string constructorAttributes, string otherConstructorAttributes, bool expectError)
     {
         string source = PageSource($$"""
             public class BasePage : ContentPage
@@ -141,7 +142,9 @@ public sealed class MauiPageSourceGeneratorTests
                 [ActivatorUtilitiesConstructor]
                 {{constructorAttributes}}
                 public TestPage(AppRoute route) => TitleText = "Test";
-                public TestPage(TestRoute route) { }
+
+                {{otherConstructorAttributes}}
+                public TestPage(TestRoute route) => TitleText = "Other";
             }
             """);
 
