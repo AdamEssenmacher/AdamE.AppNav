@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using AdamE.AppNav.Diagnostics;
@@ -298,6 +299,58 @@ public sealed class MauiFileDeferredNavigationRequestStoreTests
             NavigationDiagnosticEvent quarantined = Assert.Single(events, diagnosticEvent =>
                 diagnosticEvent.Kind == NavigationDiagnosticEventKind.DeferredRequestStoreQuarantined);
             Assert.Equal(NavigationDiagnosticPhase.Persistence, quarantined.Phase);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("{\"schemaVersion\":\"3\"}")]
+    [InlineData("{\"schemaVersion\":null}")]
+    [InlineData("{\"schemaVersion\":true}")]
+    [InlineData("{\"schemaVersion\":{}}")]
+    [InlineData("{\"schemaVersion\":[]}")]
+    [InlineData("{\"schemaVersion\":3.5}")]
+    [InlineData("{\"schemaVersion\":99999999999}")]
+    public async Task NonIntegerSchemaVersion_QuarantinesOriginalBytesAndAcceptsNewRequests(string json)
+    {
+        var routes = RouteTable.Create(builder => builder.MapRoute<TestRoute>("/stores/{id}"));
+        var directory = CreateStoreDirectory();
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, "deferred-requests.json");
+
+        try
+        {
+            byte[] originalBytes = Encoding.UTF8.GetBytes(json);
+            await File.WriteAllBytesAsync(path, originalBytes);
+            var diagnostics = new NavigationDiagnostics();
+            var events = new ConcurrentQueue<NavigationDiagnosticEvent>();
+            diagnostics.EventWritten += (_, diagnosticEvent) => events.Enqueue(diagnosticEvent);
+            var store = new MauiFileDeferredNavigationRequestStore(
+                routes,
+                new MauiFileDeferredNavigationRequestStoreOptions
+                {
+                    Path = path,
+                    BaseUri = BaseUri
+                },
+                diagnostics);
+
+            Assert.False(await store.HasDeferredRequestsAsync());
+            Assert.False(File.Exists(path));
+            string quarantinePath = Assert.Single(Directory.GetFiles(
+                directory,
+                "deferred-requests.json.invalid-*"));
+            Assert.Equal(originalBytes, await File.ReadAllBytesAsync(quarantinePath));
+            NavigationDiagnosticEvent quarantined = Assert.Single(events, diagnosticEvent =>
+                diagnosticEvent.Kind == NavigationDiagnosticEventKind.DeferredRequestStoreQuarantined);
+            Assert.Equal(NavigationDiagnosticPhase.Persistence, quarantined.Phase);
+
+            var request = RouterNavigationRequest.FromRoute(new TestRoute("northwind"), NavigationRequestSource.AppLink);
+            await store.EnqueueAsync(request);
+            await using var lease = await store.AcquireReplayLeaseAsync();
+            Assert.Equal(request.Route, Assert.Single(lease.Requests).Route);
         }
         finally
         {

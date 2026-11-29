@@ -8,6 +8,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Operations;
 using Microsoft.CodeAnalysis.Text;
 
 namespace AdamE.AppNav.Generators;
@@ -47,7 +48,7 @@ public sealed class AppNavSourceGenerator : IIncrementalGenerator
             sawAppNavDeclaration = true;
             if (type.IsAbstract ||
                 SymbolFacts.ContainsTypeParameters(type) ||
-                !SymbolFacts.IsAccessibleFromGeneratedCode(type) ||
+                !SymbolFacts.IsAccessibleFromGeneratedCode(type, compilation) ||
                 !SymbolFacts.InheritsFrom(type, symbols.AppRoute))
             {
                 context.ReportDiagnostic(Diagnostic.Create(
@@ -188,37 +189,33 @@ public sealed class AppNavFluentRegistrationAnalyzer : DiagnosticAnalyzer
     {
         context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
         context.EnableConcurrentExecution();
-        context.RegisterSyntaxNodeAction(AnalyzeInvocation, SyntaxKind.InvocationExpression);
+        context.RegisterOperationAction(AnalyzeInvocation, OperationKind.Invocation);
     }
 
-    private static void AnalyzeInvocation(SyntaxNodeAnalysisContext context)
+    private static void AnalyzeInvocation(OperationAnalysisContext context)
     {
-        if (context.Node is not InvocationExpressionSyntax invocation)
-            return;
-
-        if (context.SemanticModel.GetSymbolInfo(invocation, context.CancellationToken).Symbol is not IMethodSymbol method)
-            return;
-
+        var invocation = (IInvocationOperation)context.Operation;
+        IMethodSymbol method = invocation.TargetMethod;
         if (method.Name != "MapRoute" ||
             method.TypeArguments.Length != 1 ||
             method.ContainingType?.ToDisplayString() != "AdamE.AppNav.Routing.RouteTableBuilder")
             return;
 
-        if (invocation.ArgumentList.Arguments.Count == 0)
+        IArgumentOperation? templateArgument = invocation.Arguments
+            .FirstOrDefault(static argument => argument.Parameter?.Name == "template");
+        if (templateArgument?.Value.ConstantValue is not { HasValue: true, Value: string template })
             return;
 
-        Optional<object?> constant = context.SemanticModel.GetConstantValue(
-            invocation.ArgumentList.Arguments[0].Expression,
-            context.CancellationToken);
-        if (!constant.HasValue || constant.Value is not string template)
-            return;
+        IArgumentOperation? configureArgument = invocation.Arguments
+            .FirstOrDefault(static argument => argument.Parameter?.Name == "configure");
+        bool hasNoConfigureCallback = configureArgument is null ||
+            configureArgument.Value.ConstantValue is { HasValue: true, Value: null };
 
-        var symbols = AppNavSymbols.Create(context.Compilation);
         RouteModelFactory.ValidateFluentRoute(
             method.TypeArguments[0] as INamedTypeSymbol,
             template,
-            invocation.GetLocation(),
-            symbols,
+            hasNoConfigureCallback,
+            invocation.Syntax.GetLocation(),
             context.ReportDiagnostic);
     }
 }
@@ -289,132 +286,6 @@ internal static class SymbolWalker
     }
 }
 
-internal static class SymbolFacts
-{
-    private static readonly SymbolDisplayFormat FullyQualifiedNullableTypeFormat =
-        SymbolDisplayFormat.FullyQualifiedFormat.WithMiscellaneousOptions(
-            SymbolDisplayFormat.FullyQualifiedFormat.MiscellaneousOptions |
-            SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
-
-    public static bool InheritsFrom(ITypeSymbol? type, INamedTypeSymbol baseType)
-    {
-        for (ITypeSymbol? current = type; current is not null; current = current.BaseType)
-        {
-            if (SymbolEqualityComparer.Default.Equals(current, baseType))
-                return true;
-        }
-
-        return false;
-    }
-
-    public static AttributeData? GetAttribute(ISymbol symbol, string metadataName)
-    {
-        return symbol.GetAttributes()
-            .FirstOrDefault(attribute => IsAttribute(attribute, metadataName));
-    }
-
-    public static IEnumerable<AttributeData> GetAttributes(ISymbol symbol, string metadataName)
-    {
-        return symbol.GetAttributes()
-            .Where(attribute => IsAttribute(attribute, metadataName));
-    }
-
-    private static bool IsAttribute(AttributeData attribute, string metadataName)
-    {
-        INamedTypeSymbol? attributeClass = attribute.AttributeClass;
-        if (attributeClass is null)
-            return false;
-
-        return attributeClass.ToDisplayString() == metadataName ||
-               attributeClass.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) == "global::" + metadataName;
-    }
-
-    public static Location? GetLocation(ISymbol symbol, AttributeData? attribute = null)
-    {
-        SyntaxReference? syntaxReference = attribute?.ApplicationSyntaxReference;
-        return syntaxReference?.GetSyntax().GetLocation() ?? symbol.Locations.FirstOrDefault();
-    }
-
-    public static bool IsDeclaredInSource(ISymbol symbol)
-    {
-        return symbol.Locations.Any(static location => location.IsInSource);
-    }
-
-    public static bool ContainsTypeParameters(INamedTypeSymbol type)
-    {
-        for (INamedTypeSymbol? current = type; current is not null; current = current.ContainingType)
-        {
-            if (current.TypeParameters.Length > 0)
-                return true;
-        }
-
-        return false;
-    }
-
-    public static bool IsAccessibleFromGeneratedCode(INamedTypeSymbol type)
-    {
-        for (INamedTypeSymbol? current = type; current is not null; current = current.ContainingType)
-        {
-            if (current.IsFileLocal || !IsAccessibleFromGeneratedCode(current.DeclaredAccessibility))
-                return false;
-        }
-
-        return true;
-    }
-
-    public static bool HasRequiredMembers(INamedTypeSymbol type)
-    {
-        for (INamedTypeSymbol? current = type; current is not null; current = current.BaseType)
-        {
-            if (current.GetMembers().Any(static member =>
-                member is IPropertySymbol { IsRequired: true } or IFieldSymbol { IsRequired: true }))
-                return true;
-        }
-
-        return false;
-    }
-
-    public static bool SetsRequiredMembers(IMethodSymbol constructor)
-    {
-        return GetAttribute(constructor, "System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute") is not null;
-    }
-
-    private static bool IsAccessibleFromGeneratedCode(Accessibility accessibility)
-    {
-        return accessibility is Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal;
-    }
-
-    public static string TypeName(ITypeSymbol type)
-    {
-        return type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-    }
-
-    public static string FormatterTypeName(ITypeSymbol type)
-    {
-        return type.ToDisplayString(FullyQualifiedNullableTypeFormat);
-    }
-
-    public static string Identifier(string name)
-    {
-        return SyntaxFacts.IsValidIdentifier(name) &&
-               SyntaxFacts.GetKeywordKind(name) == SyntaxKind.None &&
-               SyntaxFacts.GetContextualKeywordKind(name) == SyntaxKind.None
-            ? name
-            : "@" + name;
-    }
-
-    public static bool IsAssignableTo(ITypeSymbol source, ITypeSymbol target)
-    {
-        for (ITypeSymbol? current = source; current is not null; current = current.BaseType)
-        {
-            if (SymbolEqualityComparer.Default.Equals(current, target))
-                return true;
-        }
-
-        return source.AllInterfaces.Any(candidate => SymbolEqualityComparer.Default.Equals(candidate, target));
-    }
-}
-
 internal static class RouteModelFactory
 {
     public static RouteModel? TryCreate(
@@ -444,8 +315,8 @@ internal static class RouteModelFactory
     public static void ValidateFluentRoute(
         INamedTypeSymbol? routeType,
         string template,
+        bool hasNoConfigureCallback,
         Location? location,
-        AppNavSymbols symbols,
         Action<Diagnostic> reportDiagnostic)
     {
         if (routeType is null)
@@ -465,13 +336,13 @@ internal static class RouteModelFactory
             return;
         }
 
-        var hasPropertyErrors = false;
+        var hasErrors = false;
         Dictionary<string, IPropertySymbol> properties = GetPublicProperties(
             routeType,
             location,
             reportDiagnostic,
-            ref hasPropertyErrors);
-        if (hasPropertyErrors)
+            ref hasErrors);
+        if (hasErrors)
             return;
 
         foreach (TemplateParameter parameter in parsedTemplate!.Parameters)
@@ -484,11 +355,22 @@ internal static class RouteModelFactory
                     routeType.ToDisplayString(),
                     parameter.Name,
                     parsedTemplate.Value));
+                hasErrors = true;
                 continue;
             }
 
             ReportUnsupportedValueType(routeType, property.Type, parameter.Name, location, reportDiagnostic);
         }
+
+        // A configure callback can add query bindings that change constructor selection.
+        if (hasErrors || !hasNoConfigureCallback)
+            return;
+
+        IMethodSymbol? constructor = SelectConstructor(
+            routeType, parsedTemplate, Array.Empty<QueryBinding>(), location, reportDiagnostic, ref hasErrors);
+        if (constructor is not null)
+            ValidateOptionalPathConstructorParameters(
+                routeType, constructor, parsedTemplate, location, reportDiagnostic, ref hasErrors, IsConventionPathMissingSafe);
     }
 
     private static RouteModel? TryCreate(
@@ -746,7 +628,7 @@ internal static class RouteModelFactory
             if (declaringType is null ||
                 string.IsNullOrWhiteSpace(memberName) ||
                 SymbolFacts.ContainsTypeParameters(declaringType) ||
-                !SymbolFacts.IsAccessibleFromGeneratedCode(declaringType) ||
+                !SymbolFacts.IsAccessibleFromGeneratedCode(declaringType, symbols.Compilation) ||
                 member is null ||
                 symbols.RouteMetadataKey is null ||
                 memberType is not INamedTypeSymbol namedMemberType ||
@@ -884,7 +766,7 @@ internal static class RouteModelFactory
                 routeType.ToDisplayString(),
                 template.Value,
                 hasRequiredMembers
-                    ? " Routes with required members need a compatible constructor marked with SetsRequiredMembersAttribute."
+                    ? ". Routes with required members need a compatible constructor marked with SetsRequiredMembersAttribute."
                     : string.Empty));
             hasErrors = true;
             return null;
@@ -973,8 +855,10 @@ internal static class RouteModelFactory
         ParsedRouteTemplate template,
         Location? location,
         Action<Diagnostic> reportDiagnostic,
-        ref bool hasErrors)
+        ref bool hasErrors,
+        Func<IParameterSymbol, bool>? isMissingSafe = null)
     {
+        isMissingSafe ??= IsMissingSafeParameter;
         Dictionary<string, IParameterSymbol> parameters = constructor.Parameters.ToDictionary(
             static parameter => parameter.Name,
             StringComparer.OrdinalIgnoreCase);
@@ -982,7 +866,7 @@ internal static class RouteModelFactory
         foreach (TemplateParameter pathParameter in template.Parameters)
         {
             if ((!pathParameter.IsOptional && !pathParameter.IsCatchAll) ||
-                IsMissingSafeParameter(parameters[pathParameter.Name]))
+                isMissingSafe(parameters[pathParameter.Name]))
                 continue;
 
             reportDiagnostic(Diagnostic.Create(
@@ -1004,6 +888,32 @@ internal static class RouteModelFactory
             return parameter.Type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
 
         return parameter.NullableAnnotation == NullableAnnotation.Annotated;
+    }
+
+    private static bool IsConventionPathMissingSafe(IParameterSymbol parameter)
+    {
+        if (parameter.HasExplicitDefaultValue || parameter.IsOptional || parameter.Type.IsValueType)
+            return IsMissingSafeParameter(parameter);
+
+        // ConventionRouteNullability uses reflection's read state, which these attributes override.
+        var isMaybeNull = false;
+        foreach (AttributeData attribute in parameter.GetAttributes())
+        {
+            if (attribute.AttributeClass?.ContainingNamespace.ToDisplayString() != "System.Diagnostics.CodeAnalysis")
+                continue;
+
+            if (attribute.AttributeClass.Name == "NotNullAttribute")
+                return false;
+
+            if (attribute.AttributeClass.Name is "MaybeNullAttribute" or "MaybeNullWhenAttribute")
+                isMaybeNull = true;
+        }
+
+        // Reflection reads nullability from the declaration of a generic constructor parameter.
+        // Defer to the binder when a type substitution is involved.
+        return isMaybeNull ||
+            parameter.OriginalDefinition.Type is ITypeParameterSymbol ||
+            parameter.NullableAnnotation == NullableAnnotation.Annotated;
     }
 
     private static IReadOnlyList<ConstructorArgument> BindConstructorParameters(
@@ -1779,7 +1689,7 @@ internal static class RouteValueSourceEmitter
         return kind switch
         {
             QueryCollectionKind.List => "new global::System.Collections.Generic.List<" +
-                                        SymbolFacts.TypeName(elementType) + ">(" + select + ")",
+                                        SymbolFacts.FormatterTypeName(elementType) + ">(" + select + ")",
             _ => "global::System.Linq.Enumerable.ToArray(" + select + ")"
         };
     }
@@ -2074,14 +1984,13 @@ internal static class AppNavSourceEmitter
             }
         }
 
-        // Give overload resolution the selected parameter types for calls that rely on SetsRequiredMembers.
-        bool bindSelectedOverload = route.RouteType.InstanceConstructors.Length > 1 &&
-            SymbolFacts.SetsRequiredMembers(route.Constructor) && SymbolFacts.HasRequiredMembers(route.RouteType);
+        // Preserve the generator's constructor selection during C# overload resolution.
+        bool bindSelectedOverload = route.RouteType.InstanceConstructors.Length > 1;
         string arguments = string.Join(", ", route.ConstructorArguments.Select((argument, index) =>
         {
             string expression = EmitConstructorArgument(argument, index);
             return bindSelectedOverload
-                ? "(" + SymbolFacts.FormatterTypeName(argument.Parameter.Type) + ")(" + expression + ")"
+                ? SymbolFacts.CastConstructorArgument(argument.Parameter.Type, expression)
                 : expression;
         }));
         builder.AppendLine("                    return new " + routeTypeName + "(" + arguments + ");");

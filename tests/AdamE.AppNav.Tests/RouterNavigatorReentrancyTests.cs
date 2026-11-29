@@ -110,6 +110,34 @@ public sealed class RouterNavigatorReentrancyTests
     }
 
     [Fact]
+    public async Task ReentrantDisposeAsyncFailsPromptlyWithoutStartingShutdown()
+    {
+        var presenter = new RecordingNavigationPresenter();
+        var navigator = new RouterNavigator(
+            TestRoutes.CreateTable(),
+            TestNavigationPlanner.EchoStack(),
+            presenter);
+        presenter.OnApplyAsync = async (_, _, _) => await navigator.DisposeAsync();
+
+        Task<NavigationResult> navigation = navigator
+            .NavigateAsync(new TestRoutes.StoreRoute("outer"))
+            .AsTask();
+
+        InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => navigation.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Contains("DisposeAsync", exception.Message, StringComparison.Ordinal);
+        Assert.Same(NavigationState.Empty, navigator.CurrentState);
+        Assert.Empty(navigator.History.Entries);
+
+        presenter.OnApplyAsync = null;
+        NavigationResult laterNavigation = await navigator
+            .NavigateAsync(new TestRoutes.StoreRoute("later"))
+            .AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(new TestRoutes.StoreRoute("later"), laterNavigation.Route);
+        await navigator.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
     public async Task IndependentlyStartedNavigationOperationsRemainSerialized()
     {
         var firstPresentationStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

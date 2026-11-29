@@ -1,6 +1,7 @@
 using AdamE.AppNav.Back;
 using AdamE.AppNav.Compose;
 using AdamE.AppNav.Leases;
+using AdamE.AppNav.Navigation;
 using AdamE.AppNav.Oahu;
 using AdamE.AppNav.Oahu.Hosting;
 using Android.App;
@@ -150,6 +151,10 @@ public class MainActivity : ComponentActivity
             case "deny-next-back":
                 current.Policy.DenyNext();
                 break;
+            case "throw-next-back":
+                current.Policy.ThrowNext();
+                Trace("policy back failure armed");
+                break;
             case "step-policy-back":
                 current.StepPolicyBack();
                 break;
@@ -234,7 +239,7 @@ public class MainActivity : ComponentActivity
             Trace("policy back completion drop armed");
         }
 
-        public async Task RequestBackAsync(long request, Action<long> complete, Action<long> reject)
+        public async Task RequestBackAsync(long request, Action<BackCompletion> complete, Action<long> reject)
         {
             var pending = Interlocked.CompareExchange(ref activeBackRequest, request, 0);
             if (pending == request)
@@ -259,7 +264,7 @@ public class MainActivity : ComponentActivity
             }
         }
 
-        private async Task EvaluateBackAsync(long request, Action<long> complete)
+        private async Task EvaluateBackAsync(long request, Action<BackCompletion> complete)
         {
             if (Interlocked.Exchange(ref dropNextBackCompletion, 0) == 1)
             {
@@ -267,6 +272,7 @@ public class MainActivity : ComponentActivity
                 return;
             }
 
+            var disposition = BackDisposition.Failed;
             try
             {
                 Trace($"policy back requested id={request} history={Router.HistoryCount}");
@@ -279,6 +285,8 @@ public class MainActivity : ComponentActivity
                     if (stepPolicyBack)
                         await policySteps.WaitAsync();
                 }
+                disposition = result.Status == BackNavigationStatus.Unhandled
+                    ? BackDisposition.Unhandled : BackDisposition.Handled;
             }
             finally
             {
@@ -286,7 +294,7 @@ public class MainActivity : ComponentActivity
                 {
                     try
                     {
-                        complete(request);
+                        complete(new BackCompletion(request, disposition));
                         Trace($"policy back finished id={request}");
                     }
                     finally
@@ -317,7 +325,9 @@ public class MainActivity : ComponentActivity
     private sealed class DenyNextBackPolicy(Func<CancellationToken, Task> wait) : IBackNavigationPolicy
     {
         private int denyNext;
+        private int throwNext;
 
+        public void ThrowNext() => Interlocked.Exchange(ref throwNext, 1);
         public void DenyNext() => Interlocked.Exchange(ref denyNext, 1);
 
         public async ValueTask<BackNavigationPolicyDecision> EvaluateAsync(
@@ -325,6 +335,8 @@ public class MainActivity : ComponentActivity
         {
             Trace("policy back evaluating");
             await wait(cancellationToken);
+            if (Interlocked.Exchange(ref throwNext, 0) == 1)
+                throw new InvalidOperationException("Probe Back policy failed");
             return Interlocked.Exchange(ref denyNext, 0) == 1
                 ? BackNavigationPolicyDecision.Cancel
                 : BackNavigationPolicyDecision.Continue;
@@ -336,10 +348,10 @@ public class MainActivity : ComponentActivity
     {
         public IOahuState<ShellTarget> Target => shell.Target;
         public IOahuState<string> Status => session.Status;
-        private readonly StateSource<long> completedBack = new(0);
+        private readonly StateSource<BackCompletion> completedBack = new(new BackCompletion(0, BackDisposition.Handled));
         private readonly StateSource<long> rejectedBack = new(0);
 
-        public IOahuState<long> CompletedBack => completedBack;
+        public IOahuState<BackCompletion> CompletedBack => completedBack;
         public IOahuState<long> RejectedBack => rejectedBack;
         public Task RequestBack(long request) => session.RequestBackAsync(request, completedBack.Set, rejectedBack.Set);
         public void Report(NativeObservation observation) => observe(shell, observation);

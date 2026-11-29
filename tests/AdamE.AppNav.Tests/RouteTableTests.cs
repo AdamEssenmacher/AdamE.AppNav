@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using AdamE.AppNav.Routing;
 
 namespace AdamE.AppNav.Tests;
@@ -1051,6 +1052,29 @@ public sealed class RouteTableTests
     }
 
     [Fact]
+    public void ConventionRouteRejectsUnmarkedConstructorForRequiredPropertyAtRegistration()
+    {
+        var error = Assert.Throws<InvalidOperationException>(() => RouteTable.Create(routes =>
+            routes.MapRoute<RequiredTitleRoute>("/routes/{id}")));
+
+        Assert.Contains(nameof(RequiredTitleRoute), error.Message);
+        Assert.Contains(nameof(SetsRequiredMembersAttribute), error.Message);
+    }
+
+    [Theory]
+    [InlineData("/routes/{id}", "/routes/5")]
+    [InlineData("/routes/{id}/{section}", "/routes/5/books")]
+    public void ConventionRouteSelectsMarkedConstructorForInheritedRequiredField(string template, string path)
+    {
+        var table = RouteTable.Create(routes => routes.MapRoute<InheritedTitleRoute>(template));
+
+        var route = Assert.IsType<InheritedTitleRoute>(table.Match(new Uri(path, UriKind.Relative)).Route);
+
+        Assert.Equal(5, route.Id);
+        Assert.Equal(route.Section ?? "Default", route.Title);
+    }
+
+    [Fact]
     public void ConventionRouteRejectsNonNullableReferenceTypeQueryConstructorParameterAtRegistration()
     {
         var exception = Assert.Throws<InvalidOperationException>(() => RouteTable.Create(routes =>
@@ -1675,6 +1699,30 @@ public sealed class RouteTableTests
     private sealed record NewProductRoute : AppRoute;
 
     private sealed record NoUsableConstructorRoute(string Value, string Extra) : AppRoute;
+
+    private sealed record RequiredTitleRoute(int Id) : AppRoute
+    {
+        public required string Title { get; init; }
+    }
+
+    private abstract record RouteWithRequiredField : AppRoute
+    {
+        public required string Title;
+    }
+
+    private sealed record InheritedTitleRoute : RouteWithRequiredField
+    {
+        public int Id { get; }
+        public string? Section { get; }
+
+        [SetsRequiredMembers]
+        public InheritedTitleRoute(int id, string? section = null) =>
+            (Id, Section, Title) = (id, section, section ?? "Default");
+
+        public InheritedTitleRoute(int id, object? other = null) => Id = id;
+
+        public InheritedTitleRoute(int id, string section, int extra = 0) => (Id, Section) = (id, section);
+    }
 
     private sealed record ModuleRoute(string Value) : AppRoute;
 
