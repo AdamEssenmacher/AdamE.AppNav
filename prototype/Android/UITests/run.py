@@ -2,6 +2,7 @@
 """Exercise an installed AppNav Compose probe on an Android emulator."""
 
 import argparse
+from contextlib import contextmanager
 from datetime import datetime
 import os
 from pathlib import Path
@@ -548,24 +549,41 @@ def verify_split_modal(probe):
     print("PASS a modal covers the split and Back dismisses it, leaving both panes")
 
 
-def verify_split_sideways(probe):
-    start_split(probe, folded=False)
-    probe.tap("Game A")
-    probe.wait_for_log(GAME_A)
+@contextmanager
+def preserve_rotation(probe):
+    # Folding and unfolding can change rotation settings even before a test rotates the display.
     settings = ("shell", "settings")
     original = {key: probe.run(*settings, "get", "system", key)
                 for key in ("user_rotation", "accelerometer_rotation")}
     try:
-        probe.run(*settings, "put", "system", "accelerometer_rotation", "0")
-        probe.run(*settings, "put", "system", "user_rotation", "1")
-        time.sleep(3)
-        probe.wait_for_texts("Page: home", "Page: game-a")
+        yield
     finally:
-        for key, value in original.items():
-            if value == "null":
-                probe.run(*settings, "delete", "system", key)
-            else:
-                probe.run(*settings, "put", "system", key, value)
+        # WindowManager can write the rotation settings asynchronously after a posture
+        # or angle change. Restore changed values and verify them after it settles.
+        deadline = time.monotonic() + 5
+        while True:
+            current = {key: probe.run(*settings, "get", "system", key) for key in original}
+            if current == original:
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"Could not restore rotation settings: wanted {original}, got {current}")
+            for key, value in original.items():
+                if current[key] != value:
+                    if value == "null":
+                        probe.run(*settings, "delete", "system", key)
+                    else:
+                        probe.run(*settings, "put", "system", key, value)
+            time.sleep(0.25)
+
+
+def verify_split_sideways(probe):
+    start_split(probe, folded=False)
+    probe.tap("Game A")
+    probe.wait_for_log(GAME_A)
+    probe.run("shell", "settings", "put", "system", "accelerometer_rotation", "0")
+    probe.run("shell", "settings", "put", "system", "user_rotation", "1")
+    time.sleep(3)
+    probe.wait_for_texts("Page: home", "Page: game-a")
     print("PASS unfolded sideways (883x852 dp) keeps two panes")
 
 
@@ -620,7 +638,11 @@ def main():
         probe.run("install", "-r", str(args.apk), timeout=120)
     scenarios = {**SCENARIOS, **SPLIT_SCENARIOS}
     for name in args.case or (SPLIT_SCENARIOS if args.split else SCENARIOS):
-        scenarios[name](probe)
+        if name in SPLIT_SCENARIOS:
+            with preserve_rotation(probe):
+                scenarios[name](probe)
+        else:
+            scenarios[name](probe)
         log = probe.logs()
         assert "FAULT" not in log, log
 
