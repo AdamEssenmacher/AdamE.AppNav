@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace AdamE.AppNav.Routing;
 
@@ -218,8 +219,10 @@ TRoute>
         IReadOnlyList<ConventionQueryBinding> queryBindings)
     {
         IReadOnlySet<string> requiredNames = GetRequiredConstructorNames(template, queryBindings);
+        bool hasRequiredMembers = HasRequiredMembers();
         var candidates = typeof(TRoute)
             .GetConstructors(BindingFlags.Instance | BindingFlags.Public)
+            .Where(constructor => !hasRequiredMembers || constructor.IsDefined(typeof(SetsRequiredMembersAttribute), inherit: false))
             .Select(constructor => new
             {
                 Constructor = constructor,
@@ -231,6 +234,9 @@ TRoute>
 
         return candidates.Length switch
         {
+            0 when hasRequiredMembers => throw new InvalidOperationException(
+                $"Route type '{typeof(TRoute).FullName}' has required members and needs a compatible public constructor " +
+                $"marked with {nameof(SetsRequiredMembersAttribute)} for route template '{template.Value}'."),
             0 => throw new InvalidOperationException(
                 $"Route type '{typeof(TRoute).FullName}' does not expose a public constructor compatible with route template '{template.Value}'."),
             > 1 when candidates[0].Parameters.Length == candidates[1].Parameters.Length => throw
@@ -238,6 +244,16 @@ TRoute>
                     $"Route type '{typeof(TRoute).FullName}' has multiple public constructors compatible with route template '{template.Value}'."),
             _ => candidates[0].Constructor
         };
+    }
+
+    private static bool HasRequiredMembers()
+    {
+        // The compiler marks each type that declares a required field or property.
+        for (Type? type = typeof(TRoute); type is not null; type = type.BaseType)
+            if (type.IsDefined(typeof(RequiredMemberAttribute), inherit: false))
+                return true;
+
+        return false;
     }
 
     private static void ValidateQueryBoundConstructorParameters(
