@@ -355,11 +355,28 @@ internal static class SymbolFacts
     {
         for (INamedTypeSymbol? current = type; current is not null; current = current.ContainingType)
         {
-            if (!IsAccessibleFromGeneratedCode(current.DeclaredAccessibility))
+            if (current.IsFileLocal || !IsAccessibleFromGeneratedCode(current.DeclaredAccessibility))
                 return false;
         }
 
         return true;
+    }
+
+    public static bool HasRequiredMembers(INamedTypeSymbol type)
+    {
+        for (INamedTypeSymbol? current = type; current is not null; current = current.BaseType)
+        {
+            if (current.GetMembers().Any(static member =>
+                member is IPropertySymbol { IsRequired: true } or IFieldSymbol { IsRequired: true }))
+                return true;
+        }
+
+        return false;
+    }
+
+    public static bool SetsRequiredMembers(IMethodSymbol constructor)
+    {
+        return GetAttribute(constructor, "System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute") is not null;
     }
 
     private static bool IsAccessibleFromGeneratedCode(Accessibility accessibility)
@@ -729,6 +746,7 @@ internal static class RouteModelFactory
             if (declaringType is null ||
                 string.IsNullOrWhiteSpace(memberName) ||
                 SymbolFacts.ContainsTypeParameters(declaringType) ||
+                !SymbolFacts.IsAccessibleFromGeneratedCode(declaringType) ||
                 member is null ||
                 symbols.RouteMetadataKey is null ||
                 memberType is not INamedTypeSymbol namedMemberType ||
@@ -850,9 +868,11 @@ internal static class RouteModelFactory
         foreach (QueryBinding queryBinding in queryBindings)
             requiredNames.Add(queryBinding.Property.Name);
 
+        bool hasRequiredMembers = SymbolFacts.HasRequiredMembers(routeType);
         IMethodSymbol[] candidates = routeType.Constructors
             .Where(constructor => constructor.DeclaredAccessibility == Accessibility.Public)
-            .Where(constructor => IsUsableConstructor(constructor, requiredNames))
+            .Where(constructor => (!hasRequiredMembers || SymbolFacts.SetsRequiredMembers(constructor)) &&
+                                  IsUsableConstructor(constructor, requiredNames))
             .OrderByDescending(constructor => constructor.Parameters.Length)
             .ToArray();
 
@@ -862,7 +882,10 @@ internal static class RouteModelFactory
                 AppNavDiagnostics.NoUsableConstructor,
                 location,
                 routeType.ToDisplayString(),
-                template.Value));
+                template.Value,
+                hasRequiredMembers
+                    ? " Routes with required members need a compatible constructor marked with SetsRequiredMembersAttribute."
+                    : string.Empty));
             hasErrors = true;
             return null;
         }
@@ -2051,7 +2074,16 @@ internal static class AppNavSourceEmitter
             }
         }
 
-        string arguments = string.Join(", ", route.ConstructorArguments.Select(EmitConstructorArgument));
+        // Give overload resolution the selected parameter types for calls that rely on SetsRequiredMembers.
+        bool bindSelectedOverload = route.RouteType.InstanceConstructors.Length > 1 &&
+            SymbolFacts.SetsRequiredMembers(route.Constructor) && SymbolFacts.HasRequiredMembers(route.RouteType);
+        string arguments = string.Join(", ", route.ConstructorArguments.Select((argument, index) =>
+        {
+            string expression = EmitConstructorArgument(argument, index);
+            return bindSelectedOverload
+                ? "(" + SymbolFacts.FormatterTypeName(argument.Parameter.Type) + ")(" + expression + ")"
+                : expression;
+        }));
         builder.AppendLine("                    return new " + routeTypeName + "(" + arguments + ");");
         builder.AppendLine("                },");
         builder.AppendLine("                static format =>");

@@ -259,11 +259,29 @@ internal static class SymbolFacts
     {
         for (INamedTypeSymbol? current = type; current is not null; current = current.ContainingType)
         {
-            if (current.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal))
+            if (current.IsFileLocal ||
+                current.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal))
                 return false;
         }
 
         return true;
+    }
+
+    public static bool HasRequiredMembers(INamedTypeSymbol type)
+    {
+        for (INamedTypeSymbol? current = type; current is not null; current = current.BaseType)
+        {
+            if (current.GetMembers().Any(static member =>
+                member is IPropertySymbol { IsRequired: true } or IFieldSymbol { IsRequired: true }))
+                return true;
+        }
+
+        return false;
+    }
+
+    public static bool SetsRequiredMembers(IMethodSymbol constructor)
+    {
+        return GetAttribute(constructor, "System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute") is not null;
     }
 
     public static bool IsDeclaredInSource(ISymbol symbol)
@@ -291,6 +309,13 @@ internal static class SymbolFacts
     public static string TypeName(ITypeSymbol type)
     {
         return type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+    }
+
+    public static string NullableTypeName(ITypeSymbol type)
+    {
+        SymbolDisplayFormat format = SymbolDisplayFormat.FullyQualifiedFormat;
+        return type.ToDisplayString(format.AddMiscellaneousOptions(
+            SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier));
     }
 }
 
@@ -329,7 +354,8 @@ internal static class PageModelFactory
             reportDiagnostic(Diagnostic.Create(
                 MauiPageDiagnostics.InvalidPageType,
                 location,
-                pageType.ToDisplayString()));
+                pageType.ToDisplayString(),
+                "must be non-generic and accessible from generated code"));
             return null;
         }
 
@@ -340,7 +366,8 @@ internal static class PageModelFactory
             reportDiagnostic(Diagnostic.Create(
                 MauiPageDiagnostics.InvalidPageType,
                 location,
-                pageType.ToDisplayString()));
+                pageType.ToDisplayString(),
+                "must derive from Microsoft.Maui.Controls.Page"));
             return null;
         }
 
@@ -374,6 +401,16 @@ internal static class PageModelFactory
         IParameterSymbol? routeParameter = null;
         if (!fromServices && pageModelType is null)
         {
+            if (pageType.IsAbstract)
+            {
+                reportDiagnostic(Diagnostic.Create(
+                    MauiPageDiagnostics.InvalidPageType,
+                    location,
+                    pageType.ToDisplayString(),
+                    "must be concrete when the generator constructs the page"));
+                return null;
+            }
+
             constructor = SelectPageConstructor(pageType, routeType, location, reportDiagnostic);
             if (constructor is null)
                 return null;
@@ -427,6 +464,15 @@ internal static class PageModelFactory
         {
             reportDiagnostic(Diagnostic.Create(
                 MauiPageDiagnostics.AmbiguousPageConstructor,
+                location,
+                pageType.ToDisplayString()));
+            return null;
+        }
+
+        if (SymbolFacts.HasRequiredMembers(pageType) && !SymbolFacts.SetsRequiredMembers(selected))
+        {
+            reportDiagnostic(Diagnostic.Create(
+                MauiPageDiagnostics.UnsetRequiredPageMembers,
                 location,
                 pageType.ToDisplayString()));
             return null;
@@ -630,25 +676,37 @@ internal static class MauiPageSourceEmitter
             return;
         }
 
-        string arguments = string.Join(", ", page.Constructor!.Parameters.Select(parameter =>
+        IMethodSymbol constructor = page.Constructor!;
+        // Give overload resolution the selected parameter types for calls that rely on SetsRequiredMembers.
+        bool bindSelectedOverload = page.PageType.InstanceConstructors.Length > 1 &&
+            SymbolFacts.SetsRequiredMembers(constructor) && SymbolFacts.HasRequiredMembers(page.PageType);
+        string arguments = string.Join(", ", constructor.Parameters.Select(parameter =>
         {
-            if (SymbolEqualityComparer.Default.Equals(parameter, page.RouteParameter))
-                return "route";
-
-            if (parameter.Type.ToDisplayString() == "System.IServiceProvider")
-                return "services";
-
-            if (parameter.HasExplicitDefaultValue)
-                return ConstantEmitter.Emit(parameter.Type, parameter.ExplicitDefaultValue);
-
-            if (parameter.IsOptional)
-                return "default(" + SymbolFacts.TypeName(parameter.Type) + ")";
-
-            return "global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<" +
-                   SymbolFacts.TypeName(parameter.Type) + ">(services)";
+            string expression = EmitConstructorArgument(page, parameter);
+            return bindSelectedOverload
+                ? "(" + SymbolFacts.NullableTypeName(parameter.Type) + ")(" + expression + ")"
+                : expression;
         }));
 
         builder.AppendLine("            pages.MapPage<" + routeTypeName + ">(static (services, route) =>");
         builder.AppendLine("                new " + pageTypeName + "(" + arguments + "));");
+    }
+
+    private static string EmitConstructorArgument(PageModel page, IParameterSymbol parameter)
+    {
+        if (SymbolEqualityComparer.Default.Equals(parameter, page.RouteParameter))
+            return "route";
+
+        if (parameter.Type.ToDisplayString() == "System.IServiceProvider")
+            return "services";
+
+        if (parameter.HasExplicitDefaultValue)
+            return ConstantEmitter.Emit(parameter.Type, parameter.ExplicitDefaultValue);
+
+        if (parameter.IsOptional)
+            return "default(" + SymbolFacts.TypeName(parameter.Type) + ")";
+
+        return "global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<" +
+               SymbolFacts.TypeName(parameter.Type) + ">(services)";
     }
 }
