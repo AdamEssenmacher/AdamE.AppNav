@@ -746,12 +746,15 @@ public sealed class MauiPresentationTransactionTests
         await presenter.StartShutdown();
     }
 
-    [Fact]
-    public async Task FailedFirstPresentationPopsModalBeforeRestoringStartupPageAndReleasingIt()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedFirstPresentationPopsModalBeforeDetachingHostAndReleasingIt(bool failFirstPop)
     {
         var nativeOperations = new FaultingNativeOperations
         {
-            FaultAfterMutation = NativeMutation.PushModal
+            FaultAfterMutation = NativeMutation.PushModal,
+            PopModalFailuresRemaining = failFirstPop ? 1 : 0
         };
         var factory = new InstrumentedRoutePageFactory();
         var presenter = new MauiNavigationPresenter(factory, nativeOperations: nativeOperations);
@@ -772,6 +775,7 @@ public sealed class MauiPresentationTransactionTests
                 Context("first", NavigationState.Empty)).AsTask());
 
         Assert.Equal("Injected PushModal failure after mutation.", failure.Message);
+        Assert.Equal(0, nativeOperations.PopModalFailuresRemaining);
         Page modal = Assert.Single(factory.CreatedPages, page =>
             MauiPresentationMetadata.GetRouteEntryId(page) == "first-entry");
         var pop = Assert.Single(modalPops);
@@ -780,7 +784,8 @@ public sealed class MauiPresentationTransactionTests
         Assert.Same(pushHost, pop.WindowPage);
         Assert.Equal(0, pop.ReleaseCount);
         Assert.Null(presenter.CurrentPage);
-        Assert.Same(startupPage, window.Page);
+        if (!failFirstPop)
+            Assert.Same(startupPage, window.Page);
         Assert.Empty(window.Navigation.ModalStack);
         Assert.Equal(1, factory.ReleaseCountFor(modal));
         await presenter.StartShutdown();
