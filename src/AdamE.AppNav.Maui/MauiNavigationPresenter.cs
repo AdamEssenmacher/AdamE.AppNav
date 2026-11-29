@@ -2073,25 +2073,6 @@ internal sealed class MauiNavigationPresenter :
             .ToArray();
     }
 
-    private async ValueTask ReleaseNavigationPagesRemovedFromNativeStackAsync(NavigationPage navigationPage)
-    {
-        var currentPages = navigationPage.Navigation.NavigationStack
-            .ToHashSet(ReferenceEqualityComparer.Instance);
-
-        if (_navigationPageKnownPages.TryGetValue(navigationPage, out var knownPages))
-        {
-            foreach (var removedPage in knownPages
-                         .Where(page => !currentPages.Contains(page))
-                         .Reverse()
-                         .ToArray())
-            {
-                await DetachPageTreeAsync(removedPage);
-            }
-        }
-
-        _navigationPageKnownPages[navigationPage] = navigationPage.Navigation.NavigationStack.ToArray();
-    }
-
     private void TrackNavigationPage(NavigationPage navigationPage, string stackId)
     {
         var wasTracked = _navigationPageStackIds.ContainsKey(navigationPage);
@@ -2399,9 +2380,35 @@ internal sealed class MauiNavigationPresenter :
         }
 
         MauiNativeTreeEpoch epoch = EpochFor(navigationPage);
+        // Retirement can remove the tracking snapshot before queued cleanup gets the lock.
+        Page[] removedPages = [];
+        if (_navigationPageKnownPages.TryGetValue(navigationPage, out var knownPages))
+        {
+            var remainingPages = navigationPage.Navigation.NavigationStack
+                .ToHashSet(ReferenceEqualityComparer.Instance);
+            removedPages = knownPages.Where(page => !remainingPages.Contains(page)).Reverse().ToArray();
+        }
+
         QueueNativeCleanupForEpoch(epoch, async () =>
         {
-            await ReleaseNavigationPagesRemovedFromNativeStackAsync(navigationPage);
+            HashSet<Page> livePages = CollectLivePages(CurrentPage);
+            foreach (Page removedPage in removedPages)
+            {
+                if (!epoch.IsOpen)
+                    return;
+                if (!livePages.Contains(removedPage))
+                    await DetachPageTreeAsync(removedPage);
+            }
+
+            if (!livePages.Contains(navigationPage) ||
+                !CanMutatePage(navigationPage) ||
+                !_navigationPageStackIds.TryGetValue(navigationPage, out var currentStackId) ||
+                !StringComparer.Ordinal.Equals(currentStackId, stackId))
+            {
+                return;
+            }
+
+            UpdateKnownNavigationPages(navigationPage);
             ReconcileStackFromNative(stackId, navigationPage);
         });
     }

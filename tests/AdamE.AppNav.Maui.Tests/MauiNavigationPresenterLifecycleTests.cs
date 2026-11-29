@@ -313,12 +313,7 @@ public sealed class MauiNavigationPresenterLifecycleTests
         ValueTask release = Assert.IsType<ValueTask>(detach.Invoke(presenter, [routePage]));
         await Assert.ThrowsAsync<AggregateException>(() => release.AsTask());
 
-        FieldInfo epochField = typeof(MauiNavigationPresenter).GetField(
-            "_nativeTreeEpoch",
-            BindingFlags.Instance | BindingFlags.NonPublic) ??
-            throw new InvalidOperationException("Native-tree epoch field was not found.");
-        var epoch = Assert.IsType<MauiNativeTreeEpoch>(epochField.GetValue(presenter));
-        Assert.True(epoch.Owns(routePage));
+        Assert.True(NativeTreeEpoch(presenter).Owns(routePage));
         await presenter.StartShutdown();
     }
 
@@ -2848,6 +2843,43 @@ public sealed class MauiNavigationPresenterLifecycleTests
     }
 
     [UIFact]
+    public async Task QueuedNativePopReleasesRemovedPageWithoutRestoringRetiredStackTracking()
+    {
+        var dispatcher = new InterceptingMainThreadDispatcher();
+        var fixture = new PresenterFixture(mainThreadDispatcher: dispatcher);
+        var presenter = fixture.Presenter;
+        NavigationPlan initial = Plan(Stack("schools", Entry("schools"), Entry("details")));
+        await presenter.ApplyAsync(initial, Context(new TestPageRoute("details")));
+
+        var oldRoot = Assert.IsType<NavigationPage>(presenter.CurrentPage);
+        Page poppedPage = oldRoot.CurrentPage;
+        MauiNativeTreeEpoch epoch = NativeTreeEpoch(presenter);
+        var reconciliations = new List<NavigationReconciliation>();
+        presenter.ReconciliationRequested += (_, args) => reconciliations.Add(args.Reconciliation);
+
+        // The apply owns the lock, but its main-thread callback has yet to suppress native events.
+        dispatcher.BeforeNextInvocation = async () =>
+            Assert.Same(poppedPage, await oldRoot.Navigation.PopAsync(animated: false));
+        NavigationPlan replacement = Plan(Stack("schools", Entry("details"), Entry("schools")));
+        await presenter.ApplyAsync(replacement, Context(new TestPageRoute("schools"), initial.TargetState));
+
+        // Drain the cleanup that queued behind the apply before checking tracking and release.
+        SemaphoreSlim operationLock = PresentationOperationLock(presenter);
+        Assert.True(await operationLock.WaitAsync(TimeSpan.FromSeconds(5)));
+        operationLock.Release();
+
+        Assert.Same(epoch, NativeTreeEpoch(presenter));
+        Assert.False(epoch.NavigationPageStackIds.ContainsKey(oldRoot));
+        Assert.False(epoch.NavigationPageKnownPages.ContainsKey(oldRoot));
+        Assert.Equal(1, fixture.Factory.ReleaseCountFor(poppedPage));
+        Assert.Empty(reconciliations);
+        var newRoot = Assert.IsType<NavigationPage>(presenter.CurrentPage);
+        Assert.NotSame(oldRoot, newRoot);
+        Assert.Equal(["details", "schools"], newRoot.Navigation.NavigationStack.Select(page => page.Title));
+        await presenter.StartShutdown();
+    }
+
+    [UIFact]
     public async Task NativeStackPopsChainReconciliationBaseStates()
     {
         var fixture = new PresenterFixture();
@@ -3740,6 +3772,15 @@ public sealed class MauiNavigationPresenterLifecycleTests
         }
     }
 
+    private static MauiNativeTreeEpoch NativeTreeEpoch(MauiNavigationPresenter presenter)
+    {
+        FieldInfo field = typeof(MauiNavigationPresenter).GetField(
+            "_nativeTreeEpoch",
+            BindingFlags.Instance | BindingFlags.NonPublic) ??
+            throw new InvalidOperationException("Native-tree epoch field was not found.");
+        return Assert.IsType<MauiNativeTreeEpoch>(field.GetValue(presenter));
+    }
+
     private static SemaphoreSlim PresentationOperationLock(MauiNavigationPresenter presenter)
     {
         FieldInfo field = typeof(MauiNavigationPresenter).GetField(
@@ -3765,6 +3806,26 @@ public sealed class MauiNavigationPresenterLifecycleTests
                 Fail = false;
             return new MauiPresentationVerificationMismatch("$.root", "valid", "invalid");
         }
+    }
+
+    private sealed class InterceptingMainThreadDispatcher : IMauiMainThreadDispatcher
+    {
+        public Func<Task>? BeforeNextInvocation { get; set; }
+
+        public bool IsMainThread => BeforeNextInvocation is null && MainThread.IsMainThread;
+
+        public Task InvokeAsync(Func<Task> callback) => MainThread.InvokeOnMainThreadAsync(async () =>
+        {
+            Func<Task>? beforeInvocation = BeforeNextInvocation;
+            BeforeNextInvocation = null;
+            if (beforeInvocation is not null)
+                await beforeInvocation();
+            await callback();
+        });
+
+        public Task<T> InvokeAsync<T>(Func<Task<T>> callback) => MainThread.InvokeOnMainThreadAsync(callback);
+
+        public void BeginInvoke(Action callback) => MainThread.BeginInvokeOnMainThread(callback);
     }
 
     private sealed class ControlledMainThreadDispatcher : IMauiMainThreadDispatcher
