@@ -32,6 +32,15 @@ on:
         type: boolean
         default: false
 
+concurrency:
+  # Use a unique group for each release dispatch so both candidate runs can finish.
+  group: >-
+    release-confidence-${{ github.event_name }}-${{
+      (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/preview'))
+      && github.ref || github.run_id }}
+  cancel-in-progress: >-
+    ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/preview') }}
+
 permissions:
   contents: read
 
@@ -40,12 +49,80 @@ env:
   APPNAV_RELEASE_TAG: ${{ inputs.release_tag || '' }}
 
 jobs:
-  oahu-ios-pins:
-    name: OAHU iOS version pins
+  oahu-pins:
+    name: OAHU version pins
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: python3 eng/verify-oahu-ios-pins.py
+      - run: python3 eng/verify-oahu-pins.py
+      - run: python3 eng/test-verify-oahu-pins.py
+
+  oahu-presenter-checks:
+    name: OAHU presenter checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # The managed checks have no workloads. The prototype SDK pin also serves native projects.
+      MSBuildEnableWorkloadResolver: 'false'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - run: dotnet run --project prototype/Core/Checks/Checks.csproj -c Release
+
+  oahu-hosting-checks:
+    name: OAHU hosting checks
+    # Fork and Dependabot PRs cannot access the private OAHU checkout.
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.actor != 'dependabot[bot]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      MSBuildEnableWorkloadResolver: 'false'
+    steps:
+      - name: Verify private OAHU checkout access is configured
+        env:
+          OAHU_RUNTIME_READ_TOKEN: ${{ secrets.OAHU_RUNTIME_READ_TOKEN }}
+        run: |
+          if [[ -z "$OAHU_RUNTIME_READ_TOKEN" ]]; then
+            echo "::error::Set the OAHU_RUNTIME_READ_TOKEN repository Actions secret to a token with Contents read access to AdamEssenmacher/AdamE.Oahu."
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: tests/Hosting.Checks/global.json
+      - name: Check out the OAHU package sources
+        uses: actions/checkout@v7
+        with:
+          repository: AdamEssenmacher/AdamE.Oahu
+          ref: 55f15909aca327f2d307d5103cb0b123e0d750d2
+          token: ${{ secrets.OAHU_RUNTIME_READ_TOKEN }}
+          path: .oahu-source
+          persist-credentials: false
+      - name: Pack the managed OAHU dependencies
+        working-directory: .oahu-source
+        run: |
+          commit="$(git rev-parse HEAD)"
+          # Match eng/pack-preview.sh in the pinned OAHU checkout.
+          timestamp="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y%m%d%H%M%S "$commit")"
+          version="0.1.0-preview.t${timestamp}.g${commit:0:8}"
+          pack_args=(-c Release -o "$RUNNER_TEMP/oahu-nuget" "-p:Version=$version"
+            -p:ContinuousIntegrationBuild=true "-p:SourceRevisionId=$commit")
+          dotnet pack src/core/Oahu/Oahu.csproj "${pack_args[@]}"
+          dotnet pack src/integrations/Oahu.Testing/Oahu.Testing.csproj "${pack_args[@]}"
+      - name: Run hosting checks
+        working-directory: tests/Hosting.Checks
+        run: |
+          dotnet restore Hosting.Checks.csproj "-p:RestoreAdditionalProjectSources=$RUNNER_TEMP/oahu-nuget"
+          dotnet run --project Hosting.Checks.csproj -c Release --no-restore
 
   unit-api-allocation:
     name: Unit, API, and allocation contracts
@@ -65,6 +142,49 @@ jobs:
         with:
           name: contract-test-results
           path: artifacts/test-results/contracts
+
+  compose-robolectric:
+    name: Compose shell Robolectric tests
+    if: >-
+      vars.OAHU_FEED != '' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: prototype/Android/Native
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: prototype/global.json
+      - uses: actions/setup-java@v5
+        with:
+          distribution: microsoft
+          java-version: "21"
+      - name: Install Android SDK platform 37
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0"'
+      - name: Provision pinned OAHU Android AARs
+        env:
+          OAHU_FEED: ${{ vars.OAHU_FEED }}
+          NuGetPackageSourceCredentials_Oahu: ${{ secrets.OAHU_FEED_CREDENTIALS }}
+        run: |
+          version="$(sed -n 's/^oahuAndroidVersion=//p' gradle.properties)"
+          : "${version:?Set oahuAndroidVersion in gradle.properties}"
+          package_dir="$(mktemp -d)"
+          config="$package_dir/NuGet.Config"
+          printf '<configuration><packageSources><clear /></packageSources></configuration>\n' > "$config"
+          dotnet nuget add source "$OAHU_FEED" --name Oahu --configfile "$config"
+          packages="$RUNNER_TEMP/compose-nuget-packages"
+          dotnet package download "Oahu.Android@$version" --prerelease --configfile "$config" --output "$packages"
+          aar_dir="$packages/oahu.android/$version/lib/net11.0-android37.0"
+          test -s "$aar_dir/oahu-runtime-release.aar"
+          test -s "$aar_dir/oahu-compose-release.aar"
+          echo "NUGET_PACKAGES=$packages" >> "$GITHUB_ENV"
+      - name: Run Compose screens unit tests
+        run: ./gradlew --no-daemon :screens:testDebugUnitTest
 
   analyzer-pack:
     name: Supported targets, analyzers, and packages
@@ -148,11 +268,11 @@ jobs:
 
   swiftui-ios16-build:
     name: SwiftUI iOS 16 compile
-    # Fork PRs cannot access the private OAHU runtime checkout.
+    # Fork and Dependabot PRs cannot access the private OAHU runtime deploy key.
     if: >-
-      vars.APPNAV_SWIFTUI_IOS16_CI == 'true' &&
-      (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.actor != 'dependabot[bot]')
     runs-on: xcode-27
     timeout-minutes: 15
     env:
@@ -161,12 +281,20 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Verify OAHU checkout credentials are configured
+        env:
+          OAHU_RUNTIME_DEPLOY_KEY: ${{ secrets.OAHU_RUNTIME_DEPLOY_KEY }}
+        run: |
+          if [[ -z "$OAHU_RUNTIME_DEPLOY_KEY" ]]; then
+            echo '::error::Set OAHU_RUNTIME_DEPLOY_KEY to the private half of a read-only deploy key for AdamE.Oahu.'
+            exit 1
+          fi
       - name: Check out the iOS 16 OAHU Swift runtime
         uses: actions/checkout@v7
         with:
           repository: AdamEssenmacher/AdamE.Oahu
           ref: 55f15909aca327f2d307d5103cb0b123e0d750d2
-          token: ${{ secrets.OAHU_RUNTIME_READ_TOKEN }}
+          ssh-key: ${{ secrets.OAHU_RUNTIME_DEPLOY_KEY }}
           path: .oahu-runtime
           sparse-checkout: src/platforms/apple/OahuRuntime
           persist-credentials: false

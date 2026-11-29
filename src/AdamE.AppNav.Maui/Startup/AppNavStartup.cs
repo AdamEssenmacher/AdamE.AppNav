@@ -225,7 +225,7 @@ internal sealed class AppNavStartupService : IAppNavStartupService
                     deferredRequestStore,
                     operationId,
                     windowId,
-                    cancellationToken);
+                    cancellationToken).ConfigureAwait(continueOnCapturedContext: true);
 
                 if (hasDeferredRequests)
                 {

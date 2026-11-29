@@ -17,10 +17,10 @@ pages](../advanced/route-owned-presentation-pages.md).
 | --- | --- | --- | --- |
 | `APPNAV001` | Error | Route template is invalid | Use a valid absolute route template with well-formed parameters. |
 | `APPNAV002` | Error | Path parameter has no matching property | Add an accessible readable property matching the parameter name. |
-| `APPNAV003` | Error | Query property is invalid | Point `AppNavQuery` at a supported accessible property. |
+| `APPNAV003` | Error | Query property is invalid | Use an accessible query property or metadata member and container. |
 | `APPNAV004` | Error | Query name is registered more than once | Give every bound query value a unique name. |
 | `APPNAV005` | Error | A member is bound by both path and query | Remove the query binding for the path-owned member. |
-| `APPNAV006` | Error | No public constructor can materialize the route | Add a constructor compatible with all required path and query values. |
+| `APPNAV006` | Error | No public constructor can materialize the route | Add a constructor compatible with all required path and query values. For a route with required members, use a constructor that initializes them and is marked with `SetsRequiredMembersAttribute`. |
 | `APPNAV007` | Error | More than one constructor is compatible | Remove the ambiguity so exactly one public constructor can be selected. |
 | `APPNAV008` | Error | Query constructor parameter is not missing-safe | Make the optional query parameter nullable or give it a default. |
 | `APPNAV009` | Error | Route template is duplicated | Keep one route type per canonical template. |
@@ -36,12 +36,13 @@ pages](../advanced/route-owned-presentation-pages.md).
 
 | ID | Severity | Meaning | Remediation |
 | --- | --- | --- | --- |
-| `APPNAV020` | Error | Page maps a route that is not an attributed AppNav route | Add `AppNavRoute` to the route or use explicit page registration. |
-| `APPNAV021` | Error | Attributed type is not a MAUI `Page` | Move `MauiRoutePage` to a type derived from `Microsoft.Maui.Controls.Page`. |
+| `APPNAV020` | Error | Mapped route is invalid or inaccessible | Map an accessible, concrete, non-generic route with `AppNavRoute`. |
+| `APPNAV021` | Error | Attributed page type is invalid | Use an accessible, non-generic type derived from `Microsoft.Maui.Controls.Page`. Use a concrete type for direct construction. |
 | `APPNAV022` | Error | Page constructor selection is ambiguous | Mark one constructor with `ActivatorUtilitiesConstructorAttribute`. |
 | `APPNAV023` | Error | Selected page constructor cannot receive the mapped route | Add a parameter assignable from the mapped route type. |
 | `APPNAV024` | Error | A route is mapped to more than one page | Keep one generated page mapping for the route. |
 | `APPNAV025` | Error | Page model type is inaccessible or generic | Use a non-generic page model accessible to generated code. |
+| `APPNAV026` | Error | The selected constructor cannot be called for a page with required members | Initialize the required members in the selected constructor and mark it with `SetsRequiredMembersAttribute`. |
 
 ## Generated output
 

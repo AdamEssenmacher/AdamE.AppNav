@@ -1,8 +1,8 @@
 # AppNav with SwiftUI and OAHU
 
-The managed host targets .NET 11 for iOS. The Swift package provides an iOS 17+ renderer for one window with a linear stack, a tab host or a [split](#splits), plus one sheet with its own stack. The probe builds against AppNav from this checkout and OAHU `0.1.0-preview.t20261129165929.g55f15909`.
+The managed host targets .NET 11 for iOS. The Swift package renders one window with a linear stack or a tab host, plus one sheet with its own stack. It also supports a [split](#splits) on iOS 17 and later. The probe builds against AppNav from this checkout and OAHU `0.1.0-preview.t20261129165929.g55f15909`.
 
-The AppNav Swift package and managed iOS host declare iOS 17 as their minimum deployment target. The pinned OAHU runtime supports iOS 16. The zoom and `.native(style)` transitions need iOS 18. On earlier releases they fall back to the automatic push. Splits use `NavigationSplitView(preferredCompactColumn:)` and need iOS 17 whatever the package floor: on an earlier release the host does not report `PresentsSplits`, so the presenter refuses a split before it stages anything. The simulator suite runs at iOS 18 and later. It doesn't cover iOS 16 or 17.
+The AppNav Swift package, managed iOS host, and pinned OAHU runtime have a minimum deployment target of iOS 16. The presenter rejects split navigation before staging it on iOS 16. The zoom and `.native(style)` transitions need iOS 18. On earlier releases they fall back to the automatic transition. The simulator suite runs at iOS 18 and later.
 
 ## Check iOS 16 source compatibility
 
@@ -12,7 +12,7 @@ On a Mac with Xcode, run the floor check against an iOS 16-capable `OahuRuntime`
 OAHU_RUNTIME_SWIFT=/path/to/OahuRuntime bash eng/check-swiftui-ios16.sh
 ```
 
-The check compiles the renderer and Swift runtime for the arm64 iOS Simulator at a 16.0 deployment target. It uses a temporary copy of the Swift package. To enable the CI job, set the repository Actions variable `APPNAV_SWIFTUI_IOS16_CI` to `true` and set the Actions secret `OAHU_RUNTIME_READ_TOKEN` to a token with read-only contents access to `AdamEssenmacher/AdamE.Oahu`. The job skips pull requests from forks. Runtime coverage of the iOS 16 fallbacks requires an iOS 16 simulator or device.
+The check builds the AppNavSwiftUI package and Swift runtime for the arm64 iOS Simulator at a 16.0 deployment target. Release Confidence runs this check on same-repository pull requests and on its push, scheduled, and manual runs. The job uses a read-only deploy key for `AdamEssenmacher/AdamE.Oahu`. Register the public half in OAHU and store the private half as the `OAHU_RUNTIME_DEPLOY_KEY` Actions secret in AppNav. The job skips fork and Dependabot pull requests. Runtime coverage of the iOS 16 fallbacks requires an iOS 16 simulator or device.
 
 ## Integrate
 

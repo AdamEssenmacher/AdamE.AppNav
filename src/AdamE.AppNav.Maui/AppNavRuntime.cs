@@ -31,6 +31,8 @@ internal interface IAppNavRuntime : IRouterNavigator
 {
     bool IsDisposed { get; }
 
+    ValueTask<bool> IsShuttingDownAsync();
+
     ValueTask AttachWindowAsync(
         Window window,
         string windowId,
@@ -42,9 +44,29 @@ internal sealed class AppNavRuntime(
     MauiNavigationPresenter presenter)
     : IAppNavRuntime, IMauiWindowAttachment
 {
+    private readonly Lock _shutdownStartGate = new();
+    private TaskCompletionSource? _shutdownStartSettled;
+    private int _pendingShutdownStarts;
     private int _disposed;
 
     public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+
+    public async ValueTask<bool> IsShuttingDownAsync()
+    {
+        // The navigator can cancel Back before DisposeAsync can publish IsDisposed.
+        Task pendingStart;
+        lock (_shutdownStartGate)
+        {
+            if (IsDisposed || _pendingShutdownStarts == 0)
+                return IsDisposed;
+
+            pendingStart = (_shutdownStartSettled ??= new(
+                TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+        }
+
+        await pendingStart.ConfigureAwait(false);
+        return IsDisposed;
+    }
 
     public NavigationState CurrentState => navigator.CurrentState;
 
@@ -85,7 +107,7 @@ internal sealed class AppNavRuntime(
 
     public void Dispose()
     {
-        Interlocked.Exchange(ref _disposed, 1);
+        MarkDisposed();
         try
         {
             navigator.Dispose();
@@ -98,9 +120,7 @@ internal sealed class AppNavRuntime(
 
     public async ValueTask DisposeAsync()
     {
-        // Core rejects reentrant disposal synchronously, before the runtime or presenter starts shutdown.
-        ValueTask navigatorShutdown = navigator.DisposeAsync();
-        Interlocked.Exchange(ref _disposed, 1);
+        ValueTask navigatorShutdown = StartNavigatorShutdown();
         Task presenterShutdown = presenter.StartShutdown();
         Exception? navigatorFailure = null;
         try
@@ -123,6 +143,42 @@ internal sealed class AppNavRuntime(
 
         if (navigatorFailure is not null)
             ExceptionDispatchInfo.Capture(navigatorFailure).Throw();
+    }
+
+    private void MarkDisposed()
+    {
+        lock (_shutdownStartGate)
+        {
+            Volatile.Write(ref _disposed, 1);
+            _shutdownStartSettled?.TrySetResult();
+        }
+    }
+
+    private ValueTask StartNavigatorShutdown()
+    {
+        lock (_shutdownStartGate)
+        {
+            _pendingShutdownStarts++;
+        }
+
+        try
+        {
+            // Core can reject reentrant disposal synchronously. Publish disposal only after it accepts.
+            ValueTask shutdown = navigator.DisposeAsync();
+            MarkDisposed();
+            return shutdown;
+        }
+        finally
+        {
+            lock (_shutdownStartGate)
+            {
+                if (--_pendingShutdownStarts == 0)
+                {
+                    _shutdownStartSettled?.TrySetResult();
+                    _shutdownStartSettled = null;
+                }
+            }
+        }
     }
 
     public ValueTask AttachWindowAsync(

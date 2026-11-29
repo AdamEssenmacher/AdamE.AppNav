@@ -1,12 +1,11 @@
 plugins {
     id("com.android.library")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
     namespace = "com.adamessenmacher.appnav.probe"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         minSdk = 28
@@ -31,19 +30,14 @@ android {
 
 val appNavComposeKotlin = providers.gradleProperty("appNavComposeKotlin")
 
-kotlin {
-    sourceSets.named("main") {
-        kotlin.srcDir(rootProject.file(appNavComposeKotlin.get()))
-    }
-    compilerOptions {
-        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
-    }
+android.sourceSets.named("main") {
+    kotlin.directories += rootProject.file(appNavComposeKotlin.get()).absolutePath
 }
 
 val nugetPackages = providers.environmentVariable("NUGET_PACKAGES")
     .orElse("${System.getProperty("user.home")}/.nuget/packages")
-val oahuAndroid = nugetPackages.map {
-    "$it/oahu.android/0.1.0-preview.t20261129165929.g55f15909/lib/net11.0-android37.0"
+val oahuAndroid = nugetPackages.zip(providers.gradleProperty("oahuAndroidVersion")) { packages, version ->
+    "$packages/oahu.android/$version/lib/net11.0-android37.0"
 }
 
 dependencies {

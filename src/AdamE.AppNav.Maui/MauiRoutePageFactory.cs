@@ -156,7 +156,8 @@ internal sealed class MauiRoutePageFactory : IMauiRoutePageFactory
                 foreach (IMauiRoutePageLifecycleHook hook in handle.GetActiveHooks())
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    await hook.OnPageCreatedAsync(page, entry, cancellationToken);
+                    await hook.OnPageCreatedAsync(page, entry, cancellationToken)
+                        .ConfigureAwait(continueOnCapturedContext: true);
                     cancellationToken.ThrowIfCancellationRequested();
                 }
 
@@ -283,7 +284,8 @@ internal sealed class MauiRoutePageFactory : IMauiRoutePageFactory
         foreach (IMauiRoutePageLifecycleHook hook in handle.GetActiveHooks())
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await hook.OnPageUpdatedAsync(page, entry, context, cancellationToken);
+            await hook.OnPageUpdatedAsync(page, entry, context, cancellationToken)
+                .ConfigureAwait(continueOnCapturedContext: true);
             cancellationToken.ThrowIfCancellationRequested();
         }
     }
@@ -497,7 +499,8 @@ internal sealed class MauiRoutePageFactory : IMauiRoutePageFactory
                 break;
             try
             {
-                await hook.OnPageReleasedAsync(page, CancellationToken.None);
+                await hook.OnPageReleasedAsync(page, CancellationToken.None)
+                    .ConfigureAwait(continueOnCapturedContext: true);
             }
             catch (Exception ex)
             {

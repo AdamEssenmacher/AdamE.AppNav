@@ -245,6 +245,37 @@ public sealed class MauiPresentationVerifierTests
     }
 
     [Fact]
+    public void VerifyRejectsUnregisteredFlyoutAsRootlessModalHost()
+    {
+        var state = State(new WindowNode(
+            "main",
+            Root: null,
+            Modals: new[] { new ModalNode("cart-modal", Entry("cart")) }));
+
+        var mismatch = Verify(state, new FlyoutPage());
+
+        Assert.NotNull(mismatch);
+        Assert.Equal("$.root", mismatch.Path);
+        Assert.Equal("synthetic root page", mismatch.Expected);
+        Assert.Equal(nameof(FlyoutPage), mismatch.Actual);
+    }
+
+    [Fact]
+    public void VerifyRejectsUnregisteredFlyoutAsEmptyStackPage()
+    {
+        var state = State(Stack("stack"));
+
+        Assert.Null(Verify(state, new ContentPage()));
+
+        var mismatch = Verify(state, new FlyoutPage());
+
+        Assert.NotNull(mismatch);
+        Assert.Equal("$.root", mismatch.Path);
+        Assert.Equal("empty stack page", mismatch.Expected);
+        Assert.Equal(nameof(FlyoutPage), mismatch.Actual);
+    }
+
+    [Fact]
     public void VerifyReportsMissingStackEntry()
     {
         var state = State(Stack("stack", Entry("home"), Entry("detail")));

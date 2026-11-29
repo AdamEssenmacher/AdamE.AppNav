@@ -459,6 +459,27 @@ public sealed class RouteTableTests
     }
 
     [Fact]
+    public void FormatPropagatesConventionPathGetterException()
+    {
+        var table = RouteTable.Create(routes => routes.MapRoute<ThrowingGetterRoute>("/names/{name}"));
+        var failure = new InvalidOperationException("The route name could not be read.");
+        var route = new ThrowingGetterRoute("sample") { GetterException = failure };
+
+        Assert.Same(failure, Assert.Throws<InvalidOperationException>(() => table.Format(route)));
+    }
+
+    [Fact]
+    public void FormatPropagatesConventionQueryGetterException()
+    {
+        var table = RouteTable.Create(routes => routes.MapRoute<ThrowingGetterRoute>(
+            "/names", values => values.Query(route => route.Name)));
+        var failure = new InvalidOperationException("The route name could not be read.");
+        var route = new ThrowingGetterRoute("sample") { GetterException = failure };
+
+        Assert.Same(failure, Assert.Throws<InvalidOperationException>(() => table.Format(route)));
+    }
+
+    [Fact]
     public void MatchReturnsInvalidValueWhenConventionConstructorRejectsInput()
     {
         var table = RouteTable.Create(routes => routes.MapRoute<ValidatedNameRoute>("/names/{name}"));
@@ -1698,6 +1719,17 @@ public sealed class RouteTableTests
     private record BasePolymorphicRoute : AppRoute;
 
     private sealed record DerivedPolymorphicRoute : BasePolymorphicRoute;
+
+    private sealed record ThrowingGetterRoute : AppRoute
+    {
+        private readonly string _name;
+
+        public ThrowingGetterRoute(string name = "sample") => _name = name;
+
+        public InvalidOperationException? GetterException { get; init; }
+
+        public string Name => GetterException is null ? _name : throw GetterException;
+    }
 
     private sealed record ValidatedNameRoute : AppRoute
     {

@@ -19,6 +19,116 @@ public static class ReferencedMetadataKeys
 public sealed class AppNavSourceGeneratorTests
 {
     [Theory]
+    [InlineData("""
+        [AppNavRoute("/routes/{id}")]
+        file sealed record Route(int Id) : AppRoute;
+        """, "APPNAV012")]
+    [InlineData("""
+        file static class Container
+        {
+            [AppNavRoute("/routes/{id}")]
+            public sealed record Route(int Id) : AppRoute;
+        }
+        """, "APPNAV012")]
+    [InlineData("""
+        file static class Keys
+        {
+            public static RouteMetadataKey<string> Name { get; } = new("name");
+        }
+
+        [AppNavQueryMetadata(typeof(Keys), nameof(Keys.Name))]
+        [AppNavRoute("/routes/{id}")]
+        public sealed record Route(int Id) : AppRoute;
+        """, "APPNAV003")]
+    [InlineData("""
+        [AppNavRoute("/routes/{id}")]
+        public sealed record Route(int Id) : AppRoute
+        {
+            public required string Title { get; init; }
+        }
+        """, "APPNAV006")]
+    [InlineData("""
+        public abstract record BaseRoute : AppRoute
+        {
+            public required string Title;
+        }
+
+        [AppNavRoute("/routes/{id}")]
+        public sealed record Route(int Id) : BaseRoute;
+        """, "APPNAV006")]
+    public void UnconstructibleOrUnnameableRouteReportsDiagnostic(string declaration, string diagnosticId)
+    {
+        string source = """
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+            namespace Commerce.Sample;
+            """ + "\n" + declaration;
+
+        GeneratorResult result = RunGenerator(source);
+
+        Assert.Contains(result.GeneratorDiagnostics, diagnostic =>
+            diagnostic.Id == diagnosticId && diagnostic.Location.IsInSource);
+        AssertCompileClean(result.Compilation);
+    }
+
+    [Fact]
+    public void RouteFactoryBindsConstructorThatSetsInheritedRequiredMembers()
+    {
+        const string source = """
+            #nullable enable
+            using System.Diagnostics.CodeAnalysis;
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            namespace Commerce.Sample;
+
+            public abstract record BaseRoute : AppRoute
+            {
+                public required string Title { get; init; }
+            }
+
+            [AppNavRoute("/routes/{id}")]
+            public sealed record Route : BaseRoute
+            {
+                public int Id { get; }
+
+                [SetsRequiredMembers]
+                public Route(int id, object? title = null) => (Id, Title) = (id, title?.ToString() ?? "Default");
+
+                public Route(int id, string? other = null) => Id = id;
+            }
+            """;
+
+        GeneratorResult result = RunGenerator(source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        Assert.NotEmpty(result.GeneratedSource);
+        AssertCompileClean(result.Compilation);
+    }
+
+    [Fact]
+    public void NoUsableConstructorDiagnosticOmitsPeriodWithoutRequiredMemberGuidance()
+    {
+        const string source = """
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            namespace Commerce.Sample;
+
+            [AppNavRoute("/routes/{id}")]
+            public sealed record TestRoute(int Id, object Value) : AppRoute;
+            """;
+
+        GeneratorResult result = RunGenerator(source);
+
+        string message = Assert.Single(result.GeneratorDiagnostics
+            .Where(static diagnostic => diagnostic.Id == "APPNAV006")
+            .Select(static diagnostic => diagnostic.GetMessage())
+            .Distinct());
+        Assert.Equal("Route 'Commerce.Sample.TestRoute' does not expose a public constructor compatible with route template '/routes/{id}'", message);
+    }
+
+    [Theory]
     [InlineData("object? x = null", "Uri? y")]
     [InlineData("short x = 1", "int y")]
     [InlineData("object? x = null", "Uri? x")]
