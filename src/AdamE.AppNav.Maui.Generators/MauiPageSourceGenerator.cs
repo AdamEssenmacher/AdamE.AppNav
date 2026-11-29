@@ -15,6 +15,8 @@ namespace AdamE.AppNav.Maui.Generators;
 [Generator(LanguageNames.CSharp)]
 public sealed class MauiPageSourceGenerator : IIncrementalGenerator
 {
+    internal const string HintName = "AppNavMauiPages.g.cs";
+
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
         IncrementalValueProvider<(Compilation Compilation, AnalyzerConfigOptionsProvider Options)> input =
@@ -54,7 +56,7 @@ public sealed class MauiPageSourceGenerator : IIncrementalGenerator
 
         string rootNamespace = NamespaceFacts.GetRootNamespace(compilation, options);
         context.AddSource(
-            "AppNavMauiPages.g.cs",
+            HintName,
             SourceText.From(MauiPageSourceEmitter.Emit(rootNamespace, pages), Encoding.UTF8));
     }
 
