@@ -679,8 +679,8 @@ private fun StackScene(
                         },
                         backCancellations = { backCancellations },
                         splitColumn = column,
-                        isSplitExpanded = expanded,
-                        // The stack this entry was built in, so an entry animating out keeps its value.
+                        // Keep the entry's stack context while it animates out.
+                        isSplitExpanded = stack.isSplit && currentTwoPanes,
                         isNavigationRoot = currentRootsHaveNoUp && stack.isNavigationRoot(index, currentTwoPanes),
                     )
                     // Keep settlement effects in the scene. Only move the mounted UI and its registry.
