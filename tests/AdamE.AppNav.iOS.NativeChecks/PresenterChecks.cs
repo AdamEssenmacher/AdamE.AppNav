@@ -28,6 +28,7 @@ internal static class PresenterChecks
         ("presentation-retirement-failure", PresentationRetirementFailureAsync),
         ("factory-cleanup-failure", FactoryCleanupFailureAsync),
         ("stack-preparation", StackPreparationAsync),
+        ("foreign-stack-edits", ForeignStackEditsAsync),
         ("native-pop-is-a-fact", NativePopIsAFactAsync),
         ("pushed-page-confirmation", PushedPageConfirmationAsync),
         ("pushed-retirement-failure", PushedRetirementFailureAsync),
@@ -801,6 +802,85 @@ internal static class PresenterChecks
             unused.Retired && navigation.ViewControllers?.Length == 1 && !root.Retired,
             "Unused candidate cleanup disposed the original root page or leaked its native artifact.");
         Require(failures.Count == 0, "Controlled stack consistency reported a survived defect.");
+    }
+
+    private static async Task ForeignStackEditsAsync(UIWindow window, CancellationToken token)
+    {
+        var root = new ProbeController();
+        using var foreign = new UIViewController();
+        int popRecords = 0;
+        NavigationState rootState = Shows("foreign-root");
+        NavigationState pushedState = Pushed("foreign-root", "routed-top");
+        NavigationState sheetState = Shows("foreign-root", "sheet");
+        await using var presenter = Presenter(
+            window,
+            entry => entry.Id == "foreign-root" ? UIKitPage.InNavigationStack(root) : Page(new ProbeController()),
+            popped: (_, _) =>
+            {
+                popRecords++;
+                return Task.CompletedTask;
+            });
+        await ApplyAsync(presenter, rootState, NavigationState.Empty, token);
+        var navigation = window.RootViewController as UINavigationController
+                         ?? throw new InvalidOperationException("The root page has no navigation stack.");
+
+        navigation.PushViewController(foreign, false);
+        UIViewController[] extendedStack = [root, foreign];
+        await RequireForeignStackRefusedAsync(pushedState, extendedStack);
+        await RequireForeignStackRefusedAsync(sheetState, extendedStack);
+        await RequireForeignStackRefusedAsync(Shows("replacement-root"), extendedStack);
+        await RequireForeignStackRefusedAsync(rootState, extendedStack, NavigationPlanKind.Refresh);
+        _ = navigation.PopViewController(false);
+
+        navigation.SetViewControllers([foreign], false);
+        try
+        {
+            await RequireForeignStackRefusedAsync(rootState, [foreign], NavigationPlanKind.Refresh);
+        }
+        finally
+        {
+            navigation.SetViewControllers([root], false);
+        }
+
+        await ApplyAsync(presenter, sheetState, rootState, token);
+        Require(navigation.PresentedViewController is ProbeController,
+            "Restoring the stack did not restore routed sheet presentation.");
+        await ApplyAsync(presenter, rootState, sheetState, token);
+
+        await ApplyAsync(presenter, pushedState, rootState, token);
+        var routedStack = navigation.ViewControllers;
+        Require(routedStack is [_, _] && ReferenceEquals(routedStack[0], root),
+            "The routed push did not install a two-controller stack.");
+        navigation.SetViewControllers([root, foreign], false);
+        try
+        {
+            await RequireForeignStackRefusedAsync(pushedState, [root, foreign], NavigationPlanKind.Refresh, pushedState);
+        }
+        finally
+        {
+            navigation.SetViewControllers(routedStack!, false);
+        }
+
+        async Task RequireForeignStackRefusedAsync(
+            NavigationState target,
+            UIViewController[] expectedStack,
+            NavigationPlanKind kind = NavigationPlanKind.Navigate,
+            NavigationState? current = null)
+        {
+            try
+            {
+                await ApplyAsync(presenter, target, current ?? rootState, token, kind);
+                throw new InvalidOperationException("The presenter accepted a foreign stack edit.");
+            }
+            catch (InvalidOperationException failure) when (
+                failure.Message.Contains("changed outside the presenter", StringComparison.Ordinal)) { }
+
+            Require(ReferenceEquals(window.RootViewController, navigation)
+                    && (navigation.ViewControllers ?? []).SequenceEqual(expectedStack)
+                    && navigation.PresentedViewController is null
+                    && await NoHostCallAsync(() => popRecords),
+                "The refused operation changed the foreign stack, presented a sheet, or recorded a pop.");
+        }
     }
 
     private enum PopCrossing

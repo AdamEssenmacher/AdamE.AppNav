@@ -79,9 +79,30 @@ public sealed class AppNavSourceGeneratorTests
             }
             """;
 
-        GeneratorResult result = RunGenerator(source,
-            [MetadataReference.CreateFromFile(typeof(System.Linq.Expressions.Expression).Assembly.Location)]);
-        AssertGeneratedAndFluentUseSelectedConstructor(result, "/r/5?tags=blue&tags=green");
+        AssertGeneratedAndFluentUseSelectedConstructor(RunGenerator(source), "/r/5?tags=blue&tags=green");
+    }
+
+    [Fact]
+    public void GeneratedRouteDoesNotWarnForObliviousConstructorArguments()
+    {
+        const string source = """
+            #nullable disable
+            using System;
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            namespace Commerce.Sample;
+
+            [AppNavRoute("/r/{id}")]
+            [AppNavQuery(nameof(Tag))]
+            public sealed record R(int Id, string Tag = null, Uri Other = null, dynamic Value = null) : AppRoute;
+            """;
+
+        GeneratorResult result = RunGenerator(source);
+        Assert.Empty(result.Compilation.GetDiagnostics().Where(static diagnostic =>
+            diagnostic.Severity is DiagnosticSeverity.Warning or DiagnosticSeverity.Error &&
+            diagnostic.Location.SourceTree?.FilePath.EndsWith("AppNavRoutes.g.cs", StringComparison.Ordinal) == true));
+        _ = Emit(result.Compilation);
     }
 
     [Fact]
@@ -361,6 +382,28 @@ public sealed class AppNavSourceGeneratorTests
         var tags = Assert.IsAssignableFrom<IEnumerable<string>>(tagsValue);
         Assert.Equal(["blue", "green"], tags);
         Assert.Equal("/search?tag=blue&tag=green", table.Format(match.Route));
+    }
+
+    [Fact]
+    public void GeneratedRepeatedQueryWithNullableListElementsCompilesWithoutWarnings()
+    {
+        const string source = """
+            #nullable enable
+            using System.Collections.Generic;
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            namespace Commerce.Sample;
+
+            [AppNavRoute("/search")]
+            [AppNavQuery(nameof(Tags), Name = "tag")]
+            public sealed record SearchRoute(List<string?>? Tags = null) : AppRoute;
+            """;
+
+        GeneratorResult result = RunGenerator(source);
+        Assert.Empty(result.GeneratorDiagnostics.Where(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+        Assert.Empty(result.Compilation.GetDiagnostics()
+            .Where(static diagnostic => diagnostic.Severity is DiagnosticSeverity.Warning or DiagnosticSeverity.Error));
     }
 
     [Fact]
@@ -1406,6 +1449,50 @@ public sealed class AppNavSourceGeneratorTests
         Assert.Contains(diagnostics, static diagnostic => diagnostic.Id == "APPNAV011");
     }
 
+    [Theory]
+    [InlineData("public sealed record TestRoute : AppRoute { public int Id { get; init; } }",
+        "\"/{id}\"", "APPNAV006")]
+    [InlineData("public sealed record TestRoute(int Id) : AppRoute { public TestRoute(long id) : this((int)id) { } }",
+        "\"/{id}\"", "APPNAV007")]
+    [InlineData("public sealed record TestRoute(int Id) : AppRoute;", "\"/{id?}\"", "APPNAV014")]
+    [InlineData("public sealed record TestRoute(string Id) : AppRoute;", "\"/{*id}\"", "APPNAV014")]
+    [InlineData("public sealed record TestRoute(int Id) : AppRoute;", "\"/{id?}\", null", "APPNAV014")]
+    [InlineData("public sealed record TestRoute(int Id) : AppRoute;", "configure: default, template: \"/{id?}\"", "APPNAV014")]
+    [InlineData("public sealed record TestRoute(int Id) : AppRoute;", "configure: null, template: \"/{missing}\"", "APPNAV002")]
+    [InlineData("public sealed record TestRoute(int? Id) : AppRoute;", "\"/{id?}\"", null)]
+    [InlineData("public sealed record TestRoute(int Id = 0) : AppRoute;", "\"/{id?}\"", null)]
+    [InlineData("public sealed record TestRoute([param: MaybeNull] string Id) : AppRoute;", "\"/{id?}\"", null)]
+    [InlineData("public sealed record TestRoute([param: NotNull] string? Id) : AppRoute;", "\"/{id?}\"", "APPNAV014")]
+    public void FluentAnalyzerValidatesRoutesWithoutConfigureCallbacks(
+        string declaration,
+        string arguments,
+        string? expectedDiagnosticId)
+    {
+        string source = $$"""
+            #nullable enable
+            using System.Diagnostics.CodeAnalysis;
+            using AdamE.AppNav;
+            using AdamE.AppNav.Routing;
+
+            namespace Commerce.Sample;
+
+            {{declaration}}
+
+            public static class Routes
+            {
+                public static RouteTable Create() =>
+                    RouteTable.Create(routes => routes.MapRoute<TestRoute>({{arguments}}));
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = RunFluentAnalyzer(source);
+
+        if (expectedDiagnosticId is null)
+            Assert.Empty(diagnostics);
+        else
+            Assert.Equal(expectedDiagnosticId, Assert.Single(diagnostics).Id);
+    }
+
     [Fact]
     public void FluentAnalyzerAllowsQueryConfiguredConstructorParameters()
     {
@@ -1584,6 +1671,7 @@ public sealed class AppNavSourceGeneratorTests
         [
             MetadataReference.CreateFromFile(typeof(AppRoute).Assembly.Location),
             MetadataReference.CreateFromFile(typeof(RouteTable).Assembly.Location),
+            MetadataReference.CreateFromFile(typeof(System.Linq.Expressions.Expression).Assembly.Location),
         ];
 
         return explicitReferences

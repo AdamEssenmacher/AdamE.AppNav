@@ -8,6 +8,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
+using SymbolFacts = AdamE.AppNav.Generators.SymbolFacts;
 
 namespace AdamE.AppNav.Maui.Generators;
 
@@ -42,7 +43,7 @@ public sealed class MauiPageSourceGenerator : IIncrementalGenerator
             if (pageAttribute is null)
                 continue;
 
-            PageModel? model = PageModelFactory.TryCreate(type, pageAttribute, symbols, context.ReportDiagnostic);
+            PageModel? model = PageModelFactory.TryCreate(type, pageAttribute, symbols, compilation, context.ReportDiagnostic);
             if (model is not null)
                 pages.Add(model);
         }
@@ -209,97 +210,13 @@ internal static class SymbolWalker
     }
 }
 
-internal static class SymbolFacts
-{
-    public static bool InheritsFrom(ITypeSymbol? type, INamedTypeSymbol baseType)
-    {
-        for (ITypeSymbol? current = type; current is not null; current = current.BaseType)
-        {
-            if (SymbolEqualityComparer.Default.Equals(current, baseType))
-                return true;
-        }
-
-        return false;
-    }
-
-    public static AttributeData? GetAttribute(ISymbol symbol, string metadataName)
-    {
-        return symbol.GetAttributes()
-            .FirstOrDefault(attribute => IsAttribute(attribute, metadataName));
-    }
-
-    private static bool IsAttribute(AttributeData attribute, string metadataName)
-    {
-        INamedTypeSymbol? attributeClass = attribute.AttributeClass;
-        if (attributeClass is null)
-            return false;
-
-        return attributeClass.ToDisplayString() == metadataName ||
-               attributeClass.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) == "global::" + metadataName;
-    }
-
-    public static Location? GetLocation(ISymbol symbol, AttributeData? attribute = null)
-    {
-        SyntaxReference? syntaxReference = attribute?.ApplicationSyntaxReference;
-        return syntaxReference?.GetSyntax().GetLocation() ?? symbol.Locations.FirstOrDefault();
-    }
-
-    public static bool ContainsTypeParameters(INamedTypeSymbol type)
-    {
-        for (INamedTypeSymbol? current = type; current is not null; current = current.ContainingType)
-        {
-            if (current.TypeParameters.Length > 0)
-                return true;
-        }
-
-        return false;
-    }
-
-    public static bool IsAccessibleFromGeneratedCode(INamedTypeSymbol type)
-    {
-        for (INamedTypeSymbol? current = type; current is not null; current = current.ContainingType)
-        {
-            if (current.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal))
-                return false;
-        }
-
-        return true;
-    }
-
-    public static bool IsDeclaredInSource(ISymbol symbol)
-    {
-        return symbol.Locations.Any(static location => location.IsInSource);
-    }
-
-    public static bool IsAssignableTo(ITypeSymbol source, ITypeSymbol target)
-    {
-        if (SymbolEqualityComparer.Default.Equals(source, target))
-            return true;
-
-        if (target.SpecialType == SpecialType.System_Object)
-            return true;
-
-        for (ITypeSymbol? current = source.BaseType; current is not null; current = current.BaseType)
-        {
-            if (SymbolEqualityComparer.Default.Equals(current, target))
-                return true;
-        }
-
-        return source.AllInterfaces.Any(interfaceType => SymbolEqualityComparer.Default.Equals(interfaceType, target));
-    }
-
-    public static string TypeName(ITypeSymbol type)
-    {
-        return type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-    }
-}
-
 internal static class PageModelFactory
 {
     public static PageModel? TryCreate(
         INamedTypeSymbol pageType,
         AttributeData attribute,
         MauiPageSymbols symbols,
+        Compilation compilation,
         Action<Diagnostic> reportDiagnostic)
     {
         Location? location = SymbolFacts.GetLocation(pageType, attribute);
@@ -312,7 +229,7 @@ internal static class PageModelFactory
             !SymbolFacts.InheritsFrom(routeType, symbols.AppRoute) ||
             routeType.IsAbstract ||
             SymbolFacts.ContainsTypeParameters(routeType) ||
-            !SymbolFacts.IsAccessibleFromGeneratedCode(routeType) ||
+            !SymbolFacts.IsAccessibleFromGeneratedCode(routeType, compilation) ||
             SymbolFacts.GetAttribute(routeType, MauiPageSymbols.RouteAttributeName) is null)
         {
             reportDiagnostic(Diagnostic.Create(
@@ -324,7 +241,7 @@ internal static class PageModelFactory
         }
 
         if (SymbolFacts.ContainsTypeParameters(pageType) ||
-            !SymbolFacts.IsAccessibleFromGeneratedCode(pageType))
+            !SymbolFacts.IsAccessibleFromGeneratedCode(pageType, compilation))
         {
             reportDiagnostic(Diagnostic.Create(
                 MauiPageDiagnostics.InvalidPageType,
@@ -360,7 +277,7 @@ internal static class PageModelFactory
 
         if (pageModelType is not null &&
             (SymbolFacts.ContainsTypeParameters(pageModelType) ||
-             !SymbolFacts.IsAccessibleFromGeneratedCode(pageModelType)))
+             !SymbolFacts.IsAccessibleFromGeneratedCode(pageModelType, compilation)))
         {
             reportDiagnostic(Diagnostic.Create(
                 MauiPageDiagnostics.InvalidPageModelType,
@@ -567,6 +484,8 @@ internal static class ConstantEmitter
                 return dbl.ToString("R", CultureInfo.InvariantCulture) + "d";
             case decimal dec:
                 return dec.ToString(CultureInfo.InvariantCulture) + "m";
+            case DateTime dateTime:
+                return "new global::System.DateTime(" + dateTime.Ticks.ToString(CultureInfo.InvariantCulture) + "L)";
             case long integer:
                 return integer.ToString(CultureInfo.InvariantCulture) + "L";
             case ulong integer:
@@ -638,11 +557,8 @@ internal static class MauiPageSourceEmitter
             if (parameter.Type.ToDisplayString() == "System.IServiceProvider")
                 return "services";
 
-            if (parameter.HasExplicitDefaultValue)
-                return ConstantEmitter.Emit(parameter.Type, parameter.ExplicitDefaultValue);
-
-            if (parameter.IsOptional)
-                return "default(" + SymbolFacts.TypeName(parameter.Type) + ")";
+            if (parameter.HasExplicitDefaultValue || parameter.IsOptional)
+                return EmitOptionalArgument(parameter);
 
             return "global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<" +
                    SymbolFacts.TypeName(parameter.Type) + ">(services)";
@@ -650,5 +566,27 @@ internal static class MauiPageSourceEmitter
 
         builder.AppendLine("            pages.MapPage<" + routeTypeName + ">(static (services, route) =>");
         builder.AppendLine("                new " + pageTypeName + "(" + arguments + "));");
+    }
+
+    private static string EmitOptionalArgument(IParameterSymbol parameter)
+    {
+        ITypeSymbol type = parameter.Type;
+        bool isDynamic = type.TypeKind == TypeKind.Dynamic;
+        string lookupType = isDynamic ? "object" : SymbolFacts.TypeName(type);
+        string fallback = parameter.HasExplicitDefaultValue
+            ? ConstantEmitter.Emit(type, parameter.ExplicitDefaultValue)
+            : "default(" + lookupType + ")";
+
+        // IServiceProvider returns object, so these types can only use their defaults.
+        if (type.IsRefLikeType || type.TypeKind is TypeKind.Pointer or TypeKind.FunctionPointer)
+            return fallback;
+
+        string argumentType = isDynamic
+            ? "object?"
+            : type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat
+                .AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier));
+        string service = "service" + parameter.Ordinal.ToString(CultureInfo.InvariantCulture);
+        return "services.GetService(typeof(" + lookupType + ")) is { } " + service +
+               " ? (" + argumentType + ")" + service + " : (" + argumentType + ")(" + fallback + ")";
     }
 }

@@ -163,7 +163,14 @@ class NavigationSplitTests {
     @Test
     fun twoPaneBackAtTheDetailRootLeavesTheApp() {
         var requested = 0
-        compose.setContent { FakeWindow { Shell(split(listOf("game-a")), requestBack = { requested++ }) } }
+        compose.setContent {
+            FakeWindow {
+                Shell(split(listOf("game-a")), requestBack = {
+                    requested++
+                    ManagedBackResult.Handled
+                })
+            }
+        }
         compose.onNodeWithText("game-a").assertExists()
 
         compose.runOnIdle {
@@ -212,7 +219,14 @@ class NavigationSplitTests {
     fun onePaneManagedBackAsksTheRouterAtTheSecondaryRoot() {
         window.value = Folded
         var requested = 0
-        compose.setContent { FakeWindow { Shell(split(listOf("game-a")), requestBack = { requested++ }) } }
+        compose.setContent {
+            FakeWindow {
+                Shell(split(listOf("game-a")), requestBack = {
+                    requested++
+                    ManagedBackResult.Handled
+                })
+            }
+        }
         compose.onNodeWithText("game-a").assertExists()
 
         compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
@@ -352,7 +366,7 @@ class NavigationSplitTests {
         val target = mutableStateOf(split.copy(split = null, branches = split.branches.map {
             it.copy(entries = it.entries + MountedEntry("settings", 0))
         }))
-        compose.setContent { FakeWindow { Shell(target.value, requestBack = {}) } }
+        compose.setContent { FakeWindow { Shell(target.value, requestBack = { ManagedBackResult.Handled }) } }
         compose.onNodeWithText("settings").assertExists()
         val dispatcher = compose.activity.onBackPressedDispatcher
         compose.runOnIdle {
@@ -422,7 +436,14 @@ class NavigationSplitTests {
     fun unfoldingDuringAManagedBackGestureStillAsksTheRouter() {
         window.value = Folded
         var requested = 0
-        compose.setContent { FakeWindow { Shell(split(listOf("game-a")), requestBack = { requested++ }) } }
+        compose.setContent {
+            FakeWindow {
+                Shell(split(listOf("game-a")), requestBack = {
+                    requested++
+                    ManagedBackResult.Handled
+                })
+            }
+        }
         compose.onNodeWithText("game-a").assertExists()
         val dispatcher = compose.activity.onBackPressedDispatcher
 
@@ -718,7 +739,7 @@ class NavigationSplitTests {
     @Composable
     private fun Shell(
         target: NavigationProjection,
-        requestBack: (suspend () -> Unit)? = null,
+        requestBack: (suspend () -> ManagedBackResult)? = null,
         counters: Boolean = false,
         modalHost: (@Composable (NavigationModalPresentation, @Composable () -> Unit) -> Unit)? = null,
     ) {

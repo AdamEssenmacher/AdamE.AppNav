@@ -200,7 +200,7 @@ public sealed class UIKitNavigationPresenter : INavigationPresenter, IAsyncDispo
                     owned = CancellationTokenSource.CreateLinkedTokenSource(
                         [admissionToken, .. Retirements(target)]);
                     RequireCurrent(target);
-                    if (await PersonPoppedAsync(owned.Token) && !StackMatches(target) && !_popReportFailed)
+                    if (await CheckStackForCommittedPopAsync(owned.Token) && !StackMatches(target) && !_popReportFailed)
                     {
                         // A pop the person committed while this operation prepared wins. It is reported when this
                         // operation ends and AppNav records it then. An operation that would present the same pages
@@ -930,15 +930,24 @@ public sealed class UIKitNavigationPresenter : INavigationPresenter, IAsyncDispo
             ? SettleTransitionAsync(navigation, token)
             : Task.CompletedTask;
 
-    // Whether the stack differs from what the presenter last set: a pop the person committed. A swipe still being
-    // dragged ends first; a cancelled one leaves the stack as it was.
-    private async Task<bool> PersonPoppedAsync(CancellationToken token)
+    // A swipe still being dragged ends first; a cancelled one leaves the stack as it was.
+    private async Task<bool> CheckStackForCommittedPopAsync(CancellationToken token)
     {
         if (_lastSet is not { } last || !ReferenceEquals(_nativeRoot, last.Navigation))
             return false;
         await SettleTransitionAsync(last.Navigation, token);
-        return !(last.Navigation.ViewControllers ?? []).SequenceEqual(last.Stack);
+        UIViewController[] actual = last.Navigation.ViewControllers ?? [];
+        if (actual.SequenceEqual(last.Stack))
+            return false;
+        if (IsCommittedPop(last.Stack, actual))
+            return true;
+        throw new InvalidOperationException(
+            "The AppNav-owned UIKit navigation stack was changed outside the presenter. "
+            + "Restore the stack and use AppNav to push or replace routed controllers.");
     }
+
+    private static bool IsCommittedPop(UIViewController[] expected, UIViewController[] actual) =>
+        expected is [var root, _] && actual is [var remaining] && ReferenceEquals(root, remaining);
 
     // The person popped the page this operation just pushed: the operation stands, and the pop is reported when it
     // ends.
@@ -963,7 +972,7 @@ public sealed class UIKitNavigationPresenter : INavigationPresenter, IAsyncDispo
             || _lastSet is not { Stack: [_, var shown] } last
             || !ReferenceEquals(_nativeRoot, last.Navigation)
             || (!shownByUiKit && last.Navigation.GetTransitionCoordinator() is not null)
-            || (last.Navigation.ViewControllers ?? []).Any(child => ReferenceEquals(child, shown))
+            || !IsCommittedPop(last.Stack, last.Navigation.ViewControllers ?? [])
             || _surface is not { Top: { } top, TopEntry: { } entry }
             || !ReferenceEquals(top.Controller, shown)
             || ReferenceEquals(_reportedPop, top))
