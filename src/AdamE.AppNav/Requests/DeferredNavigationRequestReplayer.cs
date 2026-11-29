@@ -42,6 +42,8 @@ public sealed class DeferredNavigationRequestReplayer(
         for (var currentIndex = 0; currentIndex < lease.Requests.Count; currentIndex++)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (lease.IsInvalidated)
+                break;
 
             RouterNavigationRequest request = lease.Requests[currentIndex];
             attempted++;

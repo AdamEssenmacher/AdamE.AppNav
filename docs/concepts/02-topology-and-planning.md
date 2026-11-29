@@ -201,7 +201,7 @@ uses the branch-host model for its pause menu. Both implement
 | --- | --- |
 | `Auto` | An in-game item tap uses contextual navigation; an external map link uses canonical navigation |
 | `Contextual` | Push the item or spell on a compatible current branch, then use its canonical topology if that is not possible |
-| `ReplaceCurrent` | Replace the top entry on a compatible branch, then use canonical topology if that is not possible |
+| `ReplaceCurrent` | Replace the current entry contextually when possible, with canonical fallback |
 | `Canonical` | Build the route's declared branch and stack shape regardless of the current pause-menu state |
 
 For example, canonical navigation to `MapRegionRoute("ashen-coast")` selects
@@ -209,6 +209,12 @@ World Map and constructs `WorldMapRoute -> MapRegionRoute`. Contextual
 navigation can build `InventoryRoute -> InventoryCategoryRoute("weapons") ->
 InventoryItemRoute(itemId)`, and that whole stack remains available while
 another branch is selected.
+
+For a compatible cross-branch `ReplaceCurrent`, the branch-host model removes
+the top entry of the selected branch if it is above the root, then uses the
+destination branch's normal contextual navigation rules and selects it.
+Those rules include replacing an entry in the same slot and rebuilding the
+destination stack for a branch-root route.
 
 A direct branch selection preserves those inactive stacks. A new canonical
 plan instead rebuilds the declared destination shape and sanitizes inactive

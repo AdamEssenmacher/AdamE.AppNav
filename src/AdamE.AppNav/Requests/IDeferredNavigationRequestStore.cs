@@ -19,5 +19,13 @@ public interface IDeferredNavigationRequestStore
     ValueTask<IDeferredNavigationRequestLease> AcquireReplayLeaseAsync(
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Removes all pending deferred navigation requests from the store.
+    /// </summary>
+    /// <remarks>
+    /// The built-in stores allow clearing during replay, including from navigation policies.
+    /// Clearing invalidates the active replay snapshot without interrupting a navigation already started.
+    /// Requests enqueued after the clear are available to a subsequent replay.
+    /// </remarks>
     ValueTask ClearAsync(CancellationToken cancellationToken = default);
 }

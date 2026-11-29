@@ -235,17 +235,11 @@ internal sealed class RouterNavigator : IRouterNavigator
                 _diagnostics.WritePresentationCompleted(operationId, plan.Kind, startedAt);
                 activity.SetStatus(ActivityStatusCode.Ok);
             }
-            catch (Exception exception)
+            catch (Exception exception) when (
+                !RouterNavigationDiagnostics.IsOperationCancellation(exception, operationCancellation))
             {
                 activity.SetStatus(ActivityStatusCode.Error);
-                string planKind = plan.Kind.ToString();
-                _diagnostics.WriteFailure(
-                    NavigationDiagnosticEventKind.PresentationFailed,
-                    operationId,
-                    planKind,
-                    exception,
-                    startedAt,
-                    (NavigationDiagnosticDataKeys.PlanKind, planKind));
+                _diagnostics.WritePresentationFailure(operationId, plan.Kind, exception, startedAt);
                 throw;
             }
             finally
@@ -378,7 +372,7 @@ internal sealed class RouterNavigator : IRouterNavigator
                             (NavigationDiagnosticDataKeys.ContextualFallback, state.plan.ContextualFallback)));
                     });
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!RouterNavigationDiagnostics.IsOperationCancellation(ex, cancellationToken))
             {
                 _diagnostics.WriteFailure(
                     NavigationDiagnosticEventKind.PlanningFailed,
@@ -406,13 +400,8 @@ internal sealed class RouterNavigator : IRouterNavigator
             }
             catch (Exception ex)
             {
-                _diagnostics.WriteFailure(
-                    NavigationDiagnosticEventKind.PresentationFailed,
-                    operationId,
-                    plan.Kind.ToString(),
-                    ex,
-                    presentationStartedAt,
-                    (NavigationDiagnosticDataKeys.PlanKind, plan.Kind.ToString()));
+                if (!RouterNavigationDiagnostics.IsOperationCancellation(ex, cancellationToken))
+                    _diagnostics.WritePresentationFailure(operationId, plan.Kind, ex, presentationStartedAt);
                 _entryLeases?.Abandon(CurrentState);
                 throw;
             }
@@ -427,7 +416,7 @@ internal sealed class RouterNavigator : IRouterNavigator
 
             return new NavigationResult(finalRoute, plan, CurrentState, true);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!RouterNavigationDiagnostics.IsOperationCancellation(ex, cancellationToken))
         {
             activity.SetStatus(ActivityStatusCode.Error);
             _diagnostics.WriteFailure(
@@ -523,7 +512,7 @@ internal sealed class RouterNavigator : IRouterNavigator
                                 (NavigationDiagnosticDataKeys.Decision, decisionName)));
                         });
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!RouterNavigationDiagnostics.IsOperationCancellation(ex, cancellationToken))
                 {
                     _diagnostics.WriteFailure(
                         NavigationDiagnosticEventKind.BackPolicyFailed,
@@ -569,13 +558,8 @@ internal sealed class RouterNavigator : IRouterNavigator
             }
             catch (Exception ex)
             {
-                _diagnostics.WriteFailure(
-                    NavigationDiagnosticEventKind.PresentationFailed,
-                    operationId,
-                    plan.Kind.ToString(),
-                    ex,
-                    presentationStartedAt,
-                    (NavigationDiagnosticDataKeys.PlanKind, plan.Kind.ToString()));
+                if (!RouterNavigationDiagnostics.IsOperationCancellation(ex, cancellationToken))
+                    _diagnostics.WritePresentationFailure(operationId, plan.Kind, ex, presentationStartedAt);
                 _entryLeases?.Abandon(CurrentState);
                 throw;
             }
@@ -595,7 +579,7 @@ internal sealed class RouterNavigator : IRouterNavigator
             activity.SetStatus(ActivityStatusCode.Ok);
             return BackNavigationResult.CompletedBy(new NavigationResult(route, plan, CurrentState, true));
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!RouterNavigationDiagnostics.IsOperationCancellation(ex, cancellationToken))
         {
             activity.SetStatus(ActivityStatusCode.Error);
             _diagnostics.WriteFailure(
@@ -671,16 +655,8 @@ internal sealed class RouterNavigator : IRouterNavigator
             }
             catch (Exception ex)
             {
-                if (!IsReconciliationShutdownCancellation(ex, cancellationToken))
-                {
-                    _diagnostics.WriteFailure(
-                        NavigationDiagnosticEventKind.PresentationFailed,
-                        operationId,
-                        plan.Kind.ToString(),
-                        ex,
-                        presentationStartedAt,
-                        (NavigationDiagnosticDataKeys.PlanKind, plan.Kind.ToString()));
-                }
+                if (!RouterNavigationDiagnostics.IsOperationCancellation(ex, cancellationToken))
+                    _diagnostics.WritePresentationFailure(operationId, plan.Kind, ex, presentationStartedAt);
                 _entryLeases?.Abandon(CurrentState);
                 throw;
             }
@@ -705,7 +681,7 @@ internal sealed class RouterNavigator : IRouterNavigator
             activity.SetStatus(ActivityStatusCode.Ok);
             return new NavigationResult(finalRoute, plan, CurrentState, false);
         }
-        catch (Exception ex) when (!IsReconciliationShutdownCancellation(ex, cancellationToken))
+        catch (Exception ex) when (!RouterNavigationDiagnostics.IsOperationCancellation(ex, cancellationToken))
         {
             activity.SetStatus(ActivityStatusCode.Error);
             _diagnostics.WriteFailure(NavigationDiagnosticEventKind.ReconciliationFailed, operationId,
@@ -713,11 +689,6 @@ internal sealed class RouterNavigator : IRouterNavigator
             throw;
         }
     }
-
-    private bool IsReconciliationShutdownCancellation(Exception exception, CancellationToken operationToken) =>
-        exception is OperationCanceledException &&
-        operationToken.IsCancellationRequested &&
-        _shutdownCancellation.IsCancellationRequested;
 
     private void RecordPresentationSettlement(NavigationState state, NavigationPlanKind kind, string operationId)
     {
@@ -811,7 +782,7 @@ internal sealed class RouterNavigator : IRouterNavigator
             }
         }
         catch (Exception ex) when (operationContext is null &&
-            !IsReconciliationShutdownCancellation(ex, shutdownToken))
+            !RouterNavigationDiagnostics.IsOperationCancellation(ex, shutdownToken))
         {
             // Once the operation context is entered, the reconciliation reports its own outcome.
             _diagnostics.WriteFailure(
@@ -912,21 +883,6 @@ internal sealed class RouterNavigator : IRouterNavigator
                 if (operationAdmitted)
                     EndOperation();
             }
-        }
-
-        if (operationContext?.Settlement is { } settlement)
-        {
-            operationContext.Settlement = null;
-            // Cleanup runs independently of router admission. Do not flow an active operation
-            // context into arbitrary presenter code.
-            if (ExecutionContext.IsFlowSuppressed())
-                _ = Task.Run(SettleAsync);
-            else
-                using (ExecutionContext.SuppressFlow())
-                    _ = Task.Run(SettleAsync);
-
-            Task SettleAsync() => NotifyPresentationSettledAsync(
-                settlement.Presenter, settlement.State, settlement.Kind, settlement.OperationId);
         }
     }
 

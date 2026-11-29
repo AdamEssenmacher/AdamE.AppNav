@@ -8,6 +8,7 @@
 import Foundation
 import Observation
 import OahuRuntime
+import os
 
 /// The Page contract as this library was built against it.
 public enum PageContract {
@@ -32,7 +33,22 @@ public enum PageContract {
 /// connection holds the C# port weakly. Main thread only.
 @MainActor @Observable
 public final class PageModel {
-    public private(set) var title: String
+    @ObservationIgnored private var _title: String
+    public private(set) var title: String {
+        @storageRestrictions(initializes: _title)
+        init(initialValue) { _title = initialValue }
+        get {
+            access(keyPath: \.title)
+            return _title
+        }
+        set {
+            guard !(OahuRuntime.OahuOrdinal.equalString(_title, newValue)) else {
+                _title = newValue
+                return
+            }
+            withMutation(keyPath: \.title) { _title = newValue }
+        }
+    }
 
     @ObservationIgnored private let connection: OahuConnection
 
@@ -107,7 +123,34 @@ extension PageModel {
         do {
             return try connect(OahuConnection(previewPort: port))
         } catch {
-            preconditionFailure("The Page preview could not connect: \(error)")
+            Swift.preconditionFailure("The Page preview could not connect: \(error)")
         }
+    }
+}
+
+// MARK: - Screen provider
+
+@objc(OAHUScreen_bf247f199c1a7dd2dac4041c13d6bba110aa6f5631299e01443edbd069b3338a)
+public final class PageScreenProvider: NSObject, ScreenProvider {
+    private static let log = Logger(subsystem: "OahuRuntime", category: "screens")
+
+    public func contractHash(_ contract: String) -> Int64 {
+        contract == PageContract.name ? PageContract.hash : 0
+    }
+
+    public func createScreen(_ contract: String, hash: Int64, port: OahuPort) -> ScreenHandle? {
+        guard contract == PageContract.name else { return nil }
+        guard hash == PageContract.hash, port.contractHash == hash, port.contractName == contract else {
+            Self.log.error("Refusing \(contract, privacy: .public): the port's hash is \(port.contractHash), this library was built against \(PageContract.hash)")
+            return nil
+        }
+        let model: PageModel
+        do {
+            model = try PageModel.connect(port)
+        } catch {
+            Self.log.error("Page could not connect: \(error, privacy: .public)")
+            return nil
+        }
+        return OahuScreen(rootView: PageScreen(model: model)) { model.close() }
     }
 }

@@ -92,7 +92,7 @@ The initial direct-path prototype passed 6/6 UI test runs on the iPhone 16 Pro s
 
 ## Reproduce
 
-Use an arm64 Mac with the .NET 11 SDK and iOS workload, Xcode 27.2, and a booted iPhone simulator running iOS 18 or later. Set `OAHU_FEED` to a NuGet source containing OAHU preview `0.1.0-preview.g7a56b3ba` and set `DEVICE` to the simulator UDID. The build uses AppNav from this checkout.
+Use an arm64 Mac with the .NET 11 SDK and iOS workload, Xcode 27.2, and a booted iPhone simulator running iOS 18 or later. Set `OAHU_FEED` to a NuGet source containing OAHU preview `0.1.0-preview.t20261129165929.g55f15909` and set `DEVICE` to the simulator UDID. The build uses AppNav from this checkout.
 
 From the repository root, run:
 

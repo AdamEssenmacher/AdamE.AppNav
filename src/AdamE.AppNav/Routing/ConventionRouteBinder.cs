@@ -93,7 +93,8 @@ TRoute>
         for (var i = 0; i < _arguments.Count; i++)
             values[i] = _arguments[i].Resolve(context);
 
-        return (TRoute)_constructor.Invoke(values);
+        return (TRoute)_constructor.Invoke(
+            BindingFlags.DoNotWrapExceptions, binder: null, parameters: values, culture: null);
     }
 
     public void ApplyMetadata(RouteMatchContext context)

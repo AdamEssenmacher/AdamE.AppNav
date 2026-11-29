@@ -1437,6 +1437,51 @@ public sealed class MauiFileDeferredNavigationRequestStoreTests
     }
 
     [Fact]
+    public async Task ClearAsync_DuringReplayInvalidatesLeaseAndPreservesEquivalentRequestEnqueuedAfterClear()
+    {
+        var routes = RouteTable.Create(builder => builder.MapRoute<TestRoute>("/stores/{id}"));
+        var directory = CreateStoreDirectory();
+        Directory.CreateDirectory(directory);
+        var options = new MauiFileDeferredNavigationRequestStoreOptions
+        {
+            Path = Path.Combine(directory, "deferred-requests.json"),
+            BaseUri = BaseUri
+        };
+        var first = RouterNavigationRequest.FromRoute(new TestRoute("first"), NavigationRequestSource.AppLink);
+        var second = RouterNavigationRequest.FromRoute(new TestRoute("second"), NavigationRequestSource.Push);
+
+        try
+        {
+            var store = new MauiFileDeferredNavigationRequestStore(routes, options);
+            await store.EnqueueAsync(first);
+            await store.EnqueueAsync(second);
+
+            await using (IDeferredNavigationRequestLease lease = await store.AcquireReplayLeaseAsync())
+            {
+                Assert.False(lease.IsInvalidated);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await store.ClearAsync(timeout.Token);
+
+                Assert.True(lease.IsInvalidated);
+                Assert.Equal(2, lease.Requests.Count);
+                Assert.False(File.Exists(options.Path));
+
+                await store.EnqueueAsync(first);
+                await lease.AcknowledgeAsync(0);
+            }
+
+            var reopened = new MauiFileDeferredNavigationRequestStore(routes, options);
+            await using IDeferredNavigationRequestLease remaining = await reopened.AcquireReplayLeaseAsync();
+            Assert.False(remaining.IsInvalidated);
+            Assert.Equal(first.Route, Assert.Single(remaining.Requests).Route);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task ReplayLeaseAcknowledgement_IsIdempotentAfterConcurrentBoundedEviction()
     {
         var routes = RouteTable.Create(builder => builder.MapRoute<TestRoute>("/stores/{id}"));

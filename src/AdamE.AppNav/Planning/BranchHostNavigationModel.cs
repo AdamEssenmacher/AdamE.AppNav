@@ -90,7 +90,10 @@ public sealed class BranchHostNavigationModel<TRoute> : INavigationModel<TRoute>
 
         if (currentState.ActiveWindow is not
             {
-                Root: BranchHostNode { SelectedBranch.Content: StackNode currentSelectedStack } currentBranchHost
+                Root: BranchHostNode
+                {
+                    SelectedBranch: { Content: StackNode currentSelectedStack } selectedBranch
+                } currentBranchHost
             } window ||
             currentSelectedStack.Entries.Count == 0 ||
             currentSelectedStack.Entries[0].Route is not TRoute currentRootRoute)
@@ -104,9 +107,16 @@ public sealed class BranchHostNavigationModel<TRoute> : INavigationModel<TRoute>
                 { Content: StackNode currentOwningStack } currentBranch)
             return null;
 
+        if (mutation is ContextualStackMutationKind.ReplaceTop && currentOwningStack.Entries.Count == 0)
+            return null;
+
+        bool replaceAcrossBranches = mutation is ContextualStackMutationKind.ReplaceTop &&
+            !StringComparer.Ordinal.Equals(selectedBranch.Id, currentBranch.Id);
+        ContextualStackMutationKind owningMutation = replaceAcrossBranches ? ContextualStackMutationKind.Push : mutation;
+
         StackNode? nextOwningStack = IsBranchRoot(owningBranch, route)
             ? CreateCanonicalBranchStack(route, metadata, currentOwningStack.Id)
-            : mutation switch
+            : owningMutation switch
             {
                 ContextualStackMutationKind.Push => currentOwningStack with
                 {
@@ -114,14 +124,12 @@ public sealed class BranchHostNavigationModel<TRoute> : INavigationModel<TRoute>
                 },
                 ContextualStackMutationKind.ReplaceTop => currentOwningStack with
                 {
-                    Entries = BuildReplacedEntries(currentOwningStack.Entries, route, metadata) ??
-                              []
+                    Entries = BuildReplacedEntries(currentOwningStack.Entries, route, metadata)
                 },
                 _ => null
             };
 
-        if (nextOwningStack is null ||
-            (mutation is ContextualStackMutationKind.ReplaceTop && currentOwningStack.Entries.Count == 0))
+        if (nextOwningStack is null)
             return null;
 
         BranchHostNode nextBranchHost =
@@ -129,6 +137,17 @@ public sealed class BranchHostNavigationModel<TRoute> : INavigationModel<TRoute>
             {
                 SelectedBranchId = owningBranch.Id
             };
+
+        if (replaceAcrossBranches && currentSelectedStack.Entries.Count > 1)
+        {
+            nextBranchHost = nextBranchHost.ReplaceBranch(selectedBranch with
+            {
+                Content = currentSelectedStack with
+                {
+                    Entries = currentSelectedStack.Entries.Take(currentSelectedStack.Entries.Count - 1).ToArray()
+                }
+            });
+        }
 
         return currentState.ReplaceWindow(window with { Root = nextBranchHost });
     }
@@ -219,13 +238,11 @@ public sealed class BranchHostNavigationModel<TRoute> : INavigationModel<TRoute>
         return nextEntries;
     }
 
-    private List<RouteEntry>? BuildReplacedEntries(
+    private List<RouteEntry> BuildReplacedEntries(
         IReadOnlyList<RouteEntry> currentEntries,
         TRoute route,
         IReadOnlyDictionary<string, object?>? metadata)
     {
-        if (currentEntries.Count == 0) return null;
-
         int preservedCount = currentEntries.Count == 1 ? 1 : currentEntries.Count - 1;
         List<RouteEntry> nextEntries = currentEntries
             .Take(preservedCount)

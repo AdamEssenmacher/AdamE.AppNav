@@ -11,7 +11,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AndroidPackageFormats>apk</AndroidPackageFormats>
-    <OahuVersion>0.1.0-preview.g7a56b3ba</OahuVersion>
+    <OahuVersion>0.1.0-preview.t20261129165929.g55f15909</OahuVersion>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">
     <AndroidLinkTool>r8</AndroidLinkTool>
@@ -20,7 +20,7 @@
     <ProjectReference Include="../../Core/Core.csproj" />
     <ProjectReference Include="../../../src/AdamE.AppNav.Compose/AdamE.AppNav.Compose.csproj" />
     <ProjectReference Include="../Contracts/Contracts.csproj" />
-    <PackageReference Include="Oahu.Gen.Build" Version="$(OahuVersion)" PrivateAssets="all" />
+    <PackageReference Include="Oahu.CodeGen.Build" Version="$(OahuVersion)" PrivateAssets="all" />
     <AndroidGradleProject Include="../Native/build.gradle.kts" ModuleName="screens" Bind="false" Configuration="Release" />
     <OahuGen Include="../Contracts/Contracts.csproj" KotlinOut="../Native/screens/src/main/kotlin"
              KotlinPackage="com.adamessenmacher.appnav.probe" />

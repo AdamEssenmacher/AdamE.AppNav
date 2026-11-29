@@ -7,6 +7,7 @@ public sealed class InMemoryDeferredNavigationRequestStore : IDeferredNavigation
     private readonly List<StoredRequest> _requests = [];
     private readonly HashSet<RouterNavigationRequest> _deduped = new(NavigationRequestEquivalenceComparer.Instance);
     private readonly HashSet<Guid> _activeReplayRequestIds = [];
+    private long _clearVersion;
 
     public ValueTask<bool> HasDeferredRequestsAsync(CancellationToken cancellationToken = default)
     {
@@ -73,21 +74,19 @@ public sealed class InMemoryDeferredNavigationRequestStore : IDeferredNavigation
         }
     }
 
-    public async ValueTask ClearAsync(CancellationToken cancellationToken = default)
+    public ValueTask ClearAsync(CancellationToken cancellationToken = default)
     {
-        await _replayGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        lock (_gate)
         {
-            lock (_gate)
-            {
-                _requests.Clear();
-                _deduped.Clear();
-            }
+            if (cancellationToken.IsCancellationRequested)
+                return ValueTask.FromCanceled(cancellationToken);
+
+            _requests.Clear();
+            _deduped.Clear();
+            Volatile.Write(ref _clearVersion, _clearVersion + 1);
         }
-        finally
-        {
-            _replayGate.Release();
-        }
+
+        return ValueTask.CompletedTask;
     }
 
     private ValueTask AcknowledgeAsync(Guid id, CancellationToken cancellationToken)
@@ -99,8 +98,8 @@ public sealed class InMemoryDeferredNavigationRequestStore : IDeferredNavigation
             int index = _requests.FindIndex(entry => entry.Id == id);
             if (index < 0)
             {
-                // An equivalent enqueue can renew a request while its prior identity is leased.
-                // Acknowledging that snapshot must not remove the renewed request.
+                // Clearing or renewing a leased request removes its old ID.
+                // An equivalent request may now be queued under a new ID.
                 if (_activeReplayRequestIds.Contains(id))
                     return ValueTask.CompletedTask;
 
@@ -131,6 +130,7 @@ public sealed class InMemoryDeferredNavigationRequestStore : IDeferredNavigation
     {
         private readonly InMemoryDeferredNavigationRequestStore _owner;
         private readonly StoredRequest[] _entries;
+        private readonly long _clearVersion;
         private readonly SemaphoreSlim _operationGate = new(1, 1);
         private readonly bool[] _acknowledged;
         private int _disposeStarted;
@@ -139,11 +139,14 @@ public sealed class InMemoryDeferredNavigationRequestStore : IDeferredNavigation
         {
             _owner = owner;
             _entries = entries;
+            _clearVersion = owner._clearVersion;
             _acknowledged = new bool[entries.Length];
             Requests = Array.AsReadOnly(entries.Select(static entry => entry.Request).ToArray());
         }
 
         public IReadOnlyList<RouterNavigationRequest> Requests { get; }
+
+        public bool IsInvalidated => _clearVersion != Volatile.Read(ref _owner._clearVersion);
 
         public async ValueTask AcknowledgeAsync(
             int requestIndex,

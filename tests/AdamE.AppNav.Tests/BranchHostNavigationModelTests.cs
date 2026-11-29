@@ -1,5 +1,7 @@
 using AdamE.AppNav.Navigation;
 using AdamE.AppNav.Planning;
+using AdamE.AppNav.Policies;
+using AdamE.AppNav.Requests;
 using AdamE.AppNav.State;
 
 namespace AdamE.AppNav.Tests;
@@ -136,6 +138,44 @@ public sealed class BranchHostNavigationModelTests
                 var route = Assert.IsType<OrdersDetailRoute>(entry.Route);
                 Assert.Equal("order-2", route.OrderId);
             });
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task ReplaceCurrentAcrossBranchesReplacesTheSelectedNonRootTop(
+        bool sourceHasDetail,
+        bool targetIsBranchRoot)
+    {
+        var model = CreateModel();
+        var previousDetail = new CatalogDetailRoute("scope-1", "detail-1");
+        var currentState = model.CreateCanonicalState(previousDetail);
+        var sourceRoot = new OrdersRootRoute("scope-1");
+        TestRoute source = sourceHasDetail ? new OrdersDetailRoute("scope-1", "order-1") : sourceRoot;
+        currentState = model.TryCreateContextualState(currentState, source, ContextualStackMutationKind.Push)!;
+        var currentHost = AssertBranchHost(currentState, "orders", "overview", "catalog", "orders");
+
+        var targetRoot = new CatalogRootRoute("scope-1");
+        TestRoute target = targetIsBranchRoot ? targetRoot : new CatalogDetailRoute("scope-1", "detail-2");
+        var request = RouterNavigationRequest.FromRoute(
+            target,
+            NavigationRequestSource.InAppCommand,
+            disposition: RouterNavigationDisposition.ReplaceCurrent);
+        var planner = new NavigationModelPlanner<TestRoute>(model);
+        var plan = await planner.CreatePlanAsync(new NavigationPlanningContext(request, target, currentState, "replace"));
+
+        Assert.False(plan.ContextualFallback);
+        var nextHost = AssertBranchHost(plan.TargetState, "catalog", "overview", "catalog", "orders");
+        Assert.Equal(sourceRoot, Assert.Single(AssertBranchStackNode(nextHost, "orders").Entries).Route);
+        Assert.Same(AssertBranchStackNode(currentHost, "overview"), AssertBranchStackNode(nextHost, "overview"));
+
+        AppRoute[] expectedCatalogRoutes = targetIsBranchRoot
+            ? [targetRoot]
+            : [targetRoot, previousDetail, target];
+        Assert.Equal(
+            expectedCatalogRoutes,
+            AssertBranchStackNode(nextHost, "catalog").Entries.Select(entry => entry.Route));
     }
 
     [Fact]
