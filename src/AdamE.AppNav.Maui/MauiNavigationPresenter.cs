@@ -728,6 +728,7 @@ internal sealed class MauiNavigationPresenter :
         window.Stopped += HandleWindowStopped;
         window.Resumed += HandleWindowResumed;
         window.Destroying += HandleWindowDestroying;
+        window.ModalPopped += HandleWindowModalPopped;
     }
 
     private void UnsubscribeWindowLifecycle(Window window)
@@ -737,6 +738,7 @@ internal sealed class MauiNavigationPresenter :
         window.Stopped -= HandleWindowStopped;
         window.Resumed -= HandleWindowResumed;
         window.Destroying -= HandleWindowDestroying;
+        window.ModalPopped -= HandleWindowModalPopped;
     }
 
     private void HandleWindowActivated(object? sender, EventArgs e)
@@ -763,6 +765,12 @@ internal sealed class MauiNavigationPresenter :
     {
         if (sender is Window window && ReferenceEquals(window, _attachedWindow))
             SuspendWindow(window);
+    }
+
+    private void HandleWindowModalPopped(object? sender, ModalPoppedEventArgs e)
+    {
+        if (ReferenceEquals(sender, _attachedWindow) && _pendingModalDismissals.Contains(e.Modal))
+            ScheduleModalDismissalReconciliation(e.Modal);
     }
 
     private void SuspendWindow(Window window)
@@ -3065,7 +3073,7 @@ internal sealed class MauiNavigationPresenter :
 
         _pendingModalDismissals.Add(page);
         // The page can still be on the native modal stack when Disappearing fires, so look again on the next turn.
-        // A page still presented then stays a candidate for the next presentation or drain to fold in.
+        // If it is still presented, ModalPopped can wake the drain when the pop completes.
         _mainThreadDispatcher.BeginInvoke(() =>
         {
             if (ReferenceEquals(epoch, _nativeTreeEpoch) && epoch.IsOpen && !_disposed)
