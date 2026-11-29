@@ -50,6 +50,8 @@ internal static class ConstantEmitter
                     return "global::System.Single.PositiveInfinity";
                 if (float.IsNegativeInfinity(single))
                     return "global::System.Single.NegativeInfinity";
+                if (IsNegativeZero(single))
+                    return "-0.0f";
 
                 // Use explicit round-trip precision for older compiler hosts.
                 return single.ToString("G9", CultureInfo.InvariantCulture) + "f";
@@ -60,6 +62,8 @@ internal static class ConstantEmitter
                     return "global::System.Double.PositiveInfinity";
                 if (double.IsNegativeInfinity(dbl))
                     return "global::System.Double.NegativeInfinity";
+                if (IsNegativeZero(dbl))
+                    return "-0.0d";
 
                 // "R" can lose precision on .NET Framework.
                 return dbl.ToString("G17", CultureInfo.InvariantCulture) + "d";
@@ -76,4 +80,8 @@ internal static class ConstantEmitter
                        "default(" + SymbolFacts.TypeName(type) + ")";
         }
     }
+
+    // .NET Framework formatting drops the sign of negative zero.
+    private static bool IsNegativeZero(double value) =>
+        BitConverter.DoubleToInt64Bits(value) == long.MinValue;
 }

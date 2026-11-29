@@ -467,6 +467,55 @@ public sealed class MauiExternalNavigationDispatcherTests
     }
 
     [Fact]
+    public async Task BootstrapQueue_PrunesExpiredEquivalentBeforeDeduplicationAndOverflow()
+    {
+        var options = TrustedOptions();
+        options.MaximumPendingRequests = 2;
+        DateTimeOffset retryTime = DateTimeOffset.UtcNow;
+        DateTimeOffset firstDelivery = retryTime - TimeSpan.FromMinutes(1);
+        var surviving = RouterNavigationRequest.FromUri(
+            new Uri("https://example.com/other"),
+            NavigationRequestSource.AppLink) with { Timestamp = firstDelivery };
+        var stale = RouterNavigationRequest.FromUri(
+            new Uri("https://example.com/detail"),
+            NavigationRequestSource.AppLink) with { Timestamp = retryTime - options.MaximumRequestAge };
+        var fresh = stale with { Timestamp = retryTime };
+
+        bool survivorAccepted = MauiExternalNavigationBridge.Submit(surviving, options, firstDelivery);
+        bool staleAccepted = MauiExternalNavigationBridge.Submit(stale, options, firstDelivery);
+        bool freshAccepted = MauiExternalNavigationBridge.Submit(fresh, options, retryTime);
+        var duplicate = fresh with { Timestamp = retryTime.AddTicks(1) };
+        bool duplicateAccepted = MauiExternalNavigationBridge.Submit(duplicate, options, duplicate.Timestamp);
+
+        var diagnostics = new NavigationDiagnostics();
+        var events = new ConcurrentQueue<NavigationDiagnosticEvent>();
+        diagnostics.EventWritten += (_, diagnosticEvent) => events.Enqueue(diagnosticEvent);
+        var navigator = new RecordingRouterNavigator((request, _) =>
+            SuccessfulResult(request.WithTarget(new TestRoute("matched"))));
+        using ServiceProvider provider = CreateDispatcherProvider(navigator, diagnostics, options);
+        var dispatcher = provider.GetRequiredService<MauiExternalNavigationDispatcher>();
+
+        Assert.True(survivorAccepted);
+        Assert.True(staleAccepted);
+        Assert.True(freshAccepted);
+        Assert.False(duplicateAccepted);
+        NavigationDiagnosticEvent expired = Assert.Single(events, diagnosticEvent =>
+            diagnosticEvent.Kind == NavigationDiagnosticEventKind.ExternalNavigationExpired);
+        Assert.Equal("Expired", expired.Data[NavigationDiagnosticDataKeys.ExternalNavigationReason]);
+        Assert.False(expired.Data.ContainsKey(NavigationDiagnosticDataKeys.Uri));
+        Assert.Single(events, diagnosticEvent =>
+            diagnosticEvent.Kind == NavigationDiagnosticEventKind.ExternalNavigationDeduplicated);
+        Assert.DoesNotContain(events, diagnosticEvent =>
+            diagnosticEvent.Kind == NavigationDiagnosticEventKind.ExternalNavigationOverflowed);
+
+        dispatcher.MarkReady();
+        dispatcher.SetForegrounded(true);
+        await WaitUntilAsync(() => !dispatcher.HasPendingRequests);
+
+        Assert.Equal([surviving, fresh], navigator.Calls);
+    }
+
+    [Fact]
     public async Task BootstrapRequest_IsRevalidatedAgainstRegisteredDispatcherOptions()
     {
         var request = RouterNavigationRequest.FromUri(
@@ -751,6 +800,55 @@ public sealed class MauiExternalNavigationDispatcherTests
         replacement.SetForegrounded(true);
 
         await WaitUntilAsync(() => replacementNavigator.Calls.Count == 1);
+
+        Assert.Empty(firstNavigator.Calls);
+        Assert.Equal([request], replacementNavigator.Calls);
+    }
+
+    [Fact]
+    public async Task StaticSubmitRacingHostDisposal_IsDeliveredToReplacementHost()
+    {
+        var timeout = TimeSpan.FromSeconds(5);
+        var validationStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resumeValidation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var options = TrustedOptions();
+        var firstOptions = TrustedOptions();
+        firstOptions.ShouldDispatch = _ =>
+        {
+            validationStarted.TrySetResult();
+            resumeValidation.Task.WaitAsync(timeout).GetAwaiter().GetResult();
+            return true;
+        };
+
+        var firstNavigator = new RecordingRouterNavigator();
+        using var firstProvider = CreateDispatcherProvider(firstNavigator, options: firstOptions);
+        firstProvider.GetRequiredService<MauiExternalNavigationDispatcher>();
+
+        var request = RouterNavigationRequest.FromUri(
+            new Uri("https://example.com/replacement"),
+            NavigationRequestSource.AppLink);
+        Task<bool> submission = Task.Run(() => MauiExternalNavigationBridge.Submit(request, options));
+        try
+        {
+            await validationStarted.Task.WaitAsync(timeout);
+            firstProvider.Dispose();
+        }
+        finally
+        {
+            resumeValidation.TrySetResult();
+        }
+
+        Assert.True(await submission.WaitAsync(timeout));
+
+        var resolvedRequest = RouterNavigationRequest.FromRoute(
+            new TestRoute("replacement"), NavigationRequestSource.AppLink);
+        var replacementNavigator = new RecordingRouterNavigator((_, _) => SuccessfulResult(resolvedRequest));
+        using var replacementProvider = CreateDispatcherProvider(replacementNavigator, options: options);
+        var replacement = replacementProvider.GetRequiredService<MauiExternalNavigationDispatcher>();
+        Assert.True(replacement.HasPendingRequests);
+        replacement.MarkReady();
+        replacement.SetForegrounded(true);
+        await WaitUntilAsync(() => !replacement.HasPendingRequests);
 
         Assert.Empty(firstNavigator.Calls);
         Assert.Equal([request], replacementNavigator.Calls);

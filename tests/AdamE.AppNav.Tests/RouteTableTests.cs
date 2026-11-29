@@ -947,6 +947,27 @@ public sealed class RouteTableTests
     }
 
     [Fact]
+    public void FormatRejectsMetadataValuesWithAnIncompatibleType()
+    {
+        var key = new RouteMetadataKey<long>("cartId");
+        var table = RouteTable.Create(routes => routes.MapRoute<CartRoute>(
+            "/cart",
+            route => route.QueryMetadata(key)));
+        var route = new CartRoute();
+        var metadata = new Dictionary<string, object?> { [key.Name] = 42 };
+
+        FormatException error = Assert.Throws<FormatException>(
+            () => table.Format(new AppRouteRequest(route, metadata)));
+
+        Assert.Contains("cartId", error.Message, StringComparison.Ordinal);
+        Assert.Contains("System.Int64", error.Message, StringComparison.Ordinal);
+        Assert.Contains("System.Int32", error.Message, StringComparison.Ordinal);
+
+        metadata[key.Name] = 42L;
+        Assert.Equal("/cart?cartId=42", table.Format(new AppRouteRequest(route, metadata)));
+    }
+
+    [Fact]
     public void ExplicitRouteFormattersRetainDeclaredBaseTypesAndNullEmission()
     {
         var metadataKey = new RouteMetadataKey<DeclaredRouteValueBase>("context");
@@ -1779,6 +1800,8 @@ public sealed class RouteTableTests
     private sealed record DocsRoute(string Path) : AppRoute;
 
     private sealed record DocsIndexRoute : AppRoute;
+
+    private sealed record CartRoute : AppRoute;
 
     private sealed record SearchRoute(string? LastTag, IReadOnlyList<string> Tags) : AppRoute;
 

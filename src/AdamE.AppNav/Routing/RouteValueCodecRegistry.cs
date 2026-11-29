@@ -78,6 +78,11 @@ internal sealed class RouteValueCodecRegistry
             throw new NotSupportedException(
                 $"Route value type '{valueType.FullName}' has no registered codec.");
 
+        if (!valueType.IsInstanceOfType(value))
+            throw new FormatException(
+                $"Route value '{name}' could not be formatted as {valueType.FullName}. " +
+                $"The supplied value has type {value.GetType().FullName}.");
+
         try
         {
             return codec.Format(value) ?? throw new InvalidOperationException(

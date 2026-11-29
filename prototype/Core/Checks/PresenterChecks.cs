@@ -135,6 +135,9 @@ internal static class PresenterChecks
         await CheckPublicationReentrancy();
         await CheckRapidNativePops();
         await CheckAbandonedPresentation();
+        await CheckRollbackRetry();
+        await CheckRollbackRetryExhaustion(readyForRetry: true);
+        await CheckRollbackRetryExhaustion(readyForRetry: false);
         await CheckPublicAttachInitializesEpochBeforePublication();
         await CheckPresentationReadiness();
         await CheckRollbackSettlementFailure();
@@ -237,6 +240,123 @@ internal static class PresenterChecks
         await Ack(presenter, epoch, await surface.Next());
         await retry;
         Assert(router.HistoryCount == 2 && router.CurrentEntryIds.Last() == "game", "Navigation failed after rollback");
+    }
+
+    private static async Task CheckRollbackRetry()
+    {
+        const string reason = "Native Back displaced the staged push.";
+        using var presenter = new OahuNavigationPresenter(TimeSpan.FromSeconds(2));
+        await using var router = new ProbeRouter(presenter);
+        var checkingReadiness = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var settled = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var readinessChecks = 0;
+        var surface = new Surface
+        {
+            OnSettle = target =>
+            {
+                if (target.Transition.Operation == "rollback") settled.TrySetResult(target.Revision);
+                return Task.CompletedTask;
+            }
+        };
+        var epoch = presenter.Attach(surface, token =>
+        {
+            if (Interlocked.Increment(ref readinessChecks) != 4) return Task.CompletedTask;
+            checkingReadiness.SetResult();
+            return ready.Task.WaitAsync(token);
+        });
+        var start = router.StartAsync();
+        var home = await surface.Next();
+        await Ack(presenter, epoch, home);
+        await start;
+
+        var push = router.OpenGameAsync();
+        var game = await surface.Next();
+        presenter.ReportPresentationFailure(epoch, game.Revision, reason);
+        var rollback = await surface.Next();
+        presenter.ReportPresentationFailure(epoch, rollback.Revision, "Native Back displaced the rollback.");
+        await presenter.ObserveAsync(epoch, rollback.Revision, rollback.Branch, ["home"]);
+
+        await checkingReadiness.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await surface.NextFailsIfPublished();
+        // Neither a late match nor a gesture from the preceding projection can enter history during readiness.
+        await Ack(presenter, epoch, rollback);
+        var staleGesture = presenter.ObserveAsync(epoch, home.Revision, home.Branch, ["home"]);
+        Assert(staleGesture.IsCompletedSuccessfully, "A stale native gesture queued reconciliation during recovery");
+        ready.SetResult();
+
+        var retry = await surface.Next();
+        Assert(retry.Revision > rollback.Revision && retry.Transition.Operation == "rollback" &&
+            retry.Branches[retry.Branch].Select(entry => entry.Id).SequenceEqual(["home", "home-detail"]),
+            "The retry must stage the committed surface with a fresh rollback revision");
+        await Ack(presenter, epoch, rollback);
+        await presenter.ObserveAsync(epoch, retry.Revision, retry.Branch, ["home"]);
+        Assert(!push.IsCompleted, "A stale or partial reading settled the retry");
+        await Ack(presenter, epoch, retry);
+        try
+        {
+            await push;
+            throw new Exception("The abandoned push unexpectedly committed");
+        }
+        catch (InvalidOperationException error) when (error.Message.Contains(reason, StringComparison.Ordinal)) { }
+        var settledRevision = await settled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert(router.HistoryCount == 1 && router.CurrentEntryIds.SequenceEqual(["home", "home-detail"]) &&
+            surface.Accepted.Select(target => target.Revision).SequenceEqual([home.Revision, retry.Revision]) &&
+            settledRevision == retry.Revision,
+            "Recovery must preserve history and accept and settle only the acknowledged rollback revision");
+
+        var next = router.OpenGameAsync();
+        await Ack(presenter, epoch, await surface.Next());
+        await next;
+        Assert(router.HistoryCount == 2, "The original attachment could not navigate after recovery");
+    }
+
+    private static async Task CheckRollbackRetryExhaustion(bool readyForRetry)
+    {
+        using var presenter = new OahuNavigationPresenter(TimeSpan.FromSeconds(1));
+        await using var router = new ProbeRouter(presenter);
+        var surface = new Surface();
+        var readinessChecks = 0;
+        var epoch = presenter.Attach(surface, token => Interlocked.Increment(ref readinessChecks) == 4 && !readyForRetry
+            ? Task.Delay(Timeout.InfiniteTimeSpan, token)
+            : Task.CompletedTask);
+        var start = router.StartAsync();
+        await Ack(presenter, epoch, await surface.Next());
+        await start;
+
+        var push = router.OpenGameAsync();
+        var game = await surface.Next();
+        presenter.ReportPresentationFailure(epoch, game.Revision, "Native Back displaced the push.");
+        var lastFrame = await surface.Next();
+        if (readyForRetry)
+        {
+            var retry = await surface.Next();
+            Assert(retry.Revision > lastFrame.Revision && retry.Transition.Operation == "rollback", "Expected a rollback retry");
+            lastFrame = retry;
+        }
+        try
+        {
+            await push.WaitAsync(TimeSpan.FromSeconds(5));
+            throw new Exception("An unacknowledged retry unexpectedly succeeded");
+        }
+        catch (InvalidOperationException error) when (error.InnerException is AggregateException failures &&
+            failures.InnerExceptions.Count == 3 && failures.InnerExceptions.Skip(1).All(cause => cause is TimeoutException)) { }
+        await surface.NextFailsIfPublished();
+        await Ack(presenter, epoch, lastFrame);
+        Assert(router.HistoryCount == 1, "An unacknowledged retry changed committed history");
+        try
+        {
+            await router.OpenGameAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            throw new Exception("The attachment navigated after exhausting its rollback retry");
+        }
+        catch (InvalidOperationException error) when (error.Message == "Replace the native host after failed rollback.") { }
+
+        var replacement = new Surface();
+        var replacementEpoch = presenter.Attach(replacement);
+        var next = router.OpenGameAsync();
+        await Ack(presenter, replacementEpoch, await replacement.Next());
+        await next;
+        Assert(router.HistoryCount == 2, "The replacement attachment could not navigate");
     }
 
     private static async Task CheckPresentationReadiness()

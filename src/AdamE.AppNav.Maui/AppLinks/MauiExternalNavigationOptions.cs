@@ -130,7 +130,7 @@ public sealed class MauiExternalNavigationOptions
             return false;
         }
 
-        if (IsExpired(request, now))
+        if (IsPendingRequestExpired(request, now))
         {
             rejectionReason = MauiExternalNavigationRejectionReason.Expired;
             return false;
@@ -149,9 +149,9 @@ public sealed class MauiExternalNavigationOptions
         return true;
     }
 
-    internal bool IsExpired(RouterNavigationRequest request, DateTimeOffset now)
+    internal bool IsPendingRequestExpired(RouterNavigationRequest request, DateTimeOffset now)
     {
-        return now - request.Timestamp >= MaximumRequestAge;
+        return request.Timestamp <= now && now - request.Timestamp >= MaximumRequestAge;
     }
 
     internal MauiExternalNavigationFailureDisposition Classify(Exception exception)
