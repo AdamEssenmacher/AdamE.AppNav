@@ -78,6 +78,35 @@ public sealed class MauiNavigationPresenterLifecycleTests
     }
 
     [UIFact]
+    public async Task RecreatedWindowCanBeAttachedAfterItsNextCreatedEvent()
+    {
+        var fixture = new PresenterFixture();
+        var window = new Window();
+        var lifecycle = (Microsoft.Maui.IWindow)window;
+        await fixture.Presenter.AttachWindowAsync(window);
+        await fixture.Presenter.ApplyAsync(
+            Plan(Stack("schools", Entry("schools"))),
+            Context(new TestPageRoute("schools")));
+        var oldRoot = window.Page;
+
+        lifecycle.Created();
+        lifecycle.Destroying();
+        lifecycle.Created();
+        lifecycle.Destroying();
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fixture.Presenter.AttachWindowAsync(window).AsTask());
+
+        lifecycle.Created();
+        await fixture.Presenter.AttachWindowAsync(window);
+
+        Assert.Same(window, fixture.Presenter.AttachedWindow);
+        Assert.IsType<NavigationPage>(window.Page);
+        Assert.NotSame(oldRoot, window.Page);
+        Assert.Same(window.Page, fixture.Presenter.CurrentPage);
+        await fixture.Presenter.StartShutdown();
+    }
+
+    [UIFact]
     public async Task FailedReplacementPublishesNoPartialTreeAndRemainsRetryable()
     {
         var verifier = new TogglePresentationVerifier();

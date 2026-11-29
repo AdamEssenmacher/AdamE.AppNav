@@ -111,9 +111,11 @@ internal sealed class AppNavStartupService : IAppNavStartupService
         ArgumentNullException.ThrowIfNull(window);
         ArgumentException.ThrowIfNullOrWhiteSpace(windowId);
 
-        // CreateWindow can call Start before MAUI has attached the Android activity. A restored
-        // modal needs the replacement window's native handler before its first push.
-        if (MainThread.IsMainThread && window.Handler is null && _windowAttachment.IsAwaitingReplacement(windowId))
+        // CreateWindow runs before MAUI installs the new native handler. A reused window may
+        // still reference the previous handler, so wait for its next Created event as well.
+        if (MainThread.IsMainThread &&
+            (_windowAttachment.IsWaitingForWindowRecreation(window) ||
+             (window.Handler is null && _windowAttachment.IsAwaitingReplacement(windowId))))
         {
             window.Created += OnCreated;
             return;
