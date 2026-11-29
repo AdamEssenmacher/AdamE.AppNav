@@ -288,6 +288,14 @@ internal sealed class RouterNavigator : IRouterNavigator
                 "Await disposal after the operation has completed.");
         }
 
+        if (ShutdownCallbackScope.IsActiveFor(this) ||
+            (_entryLeases is not null && ShutdownCallbackScope.IsActiveFor(_entryLeases)))
+        {
+            throw new InvalidOperationException(
+                "DisposeAsync cannot be called from a presentation settlement or lease callback on the same RouterNavigator. " +
+                "Await disposal after the callback has completed.");
+        }
+
         Task shutdown = StartShutdown();
         return shutdown.IsCompletedSuccessfully ? ValueTask.CompletedTask : new ValueTask(shutdown);
     }
@@ -726,6 +734,7 @@ internal sealed class RouterNavigator : IRouterNavigator
         var startedAt = Stopwatch.GetTimestamp();
         try
         {
+            using var callback = new ShutdownCallbackScope(this);
             await settlement.OnPresentationSettledAsync(state, operationId).ConfigureAwait(false);
         }
         catch (Exception exception)

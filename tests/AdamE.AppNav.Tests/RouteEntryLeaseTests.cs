@@ -356,6 +356,45 @@ public sealed class RouteEntryLeaseTests : IAsyncLifetime
             () => router.DisposeAsync().AsTask().WaitAsync(Timeout));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task LeaseCallbackCannotStartOrJoinRouterDisposal(bool retirementWork, bool shutdownStarted)
+    {
+        var leases = new RouteEntryLeaseRegistry(new RecordingLeaseHost(flowExecutionContext: false));
+        IRouterNavigator router = TrackRouter(CreateRouter(leases, new RecordingNavigationPresenter()));
+        RouteEntryLease lease = TrackLease(leases.Open("one"));
+        await router.NavigateAsync(Request("one"), lease);
+        var checkedDisposal = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        if (retirementWork)
+            lease.OnRetired(CheckDisposalAsync);
+        else
+            lease.Own(new CallbackResource(CheckDisposalAsync));
+        lease.Close();
+
+        Task? shutdown = null;
+        if (shutdownStarted)
+            shutdown = router.DisposeAsync().AsTask();
+        else
+            lease.Retire();
+
+        var exception = Assert.IsType<InvalidOperationException>(await checkedDisposal.Task.WaitAsync(Timeout));
+        Assert.Contains("DisposeAsync", exception.Message, StringComparison.Ordinal);
+        await lease.Released.WaitAsync(Timeout);
+        if (!shutdownStarted)
+            Assert.True((await router.NavigateAsync(Request("two")).AsTask().WaitAsync(Timeout)).Presented);
+        await (shutdown ?? router.DisposeAsync().AsTask()).WaitAsync(Timeout);
+
+        async ValueTask CheckDisposalAsync()
+        {
+            await Task.Yield();
+            checkedDisposal.SetResult(Record.Exception(() => { _ = router.DisposeAsync(); }));
+        }
+    }
+
     [Fact]
     public async Task RouterDisposalRetiresEveryLeaseAndReturnsAfterDetachmentCloseAndRelease()
     {
@@ -1229,6 +1268,11 @@ public sealed class RouteEntryLeaseTests : IAsyncLifetime
         public void ReportFatal(RouteEntryLeaseReleaseException failure) => Fatal.TrySetResult(failure);
     }
 
+    private sealed class CallbackResource(Func<ValueTask> dispose) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync() => dispose();
+    }
+
     private sealed class SlowResource(Task disposal) : IAsyncDisposable
     {
         public ValueTask DisposeAsync() => new(disposal);
@@ -1267,7 +1311,7 @@ public sealed class RouteEntryLeaseTests : IAsyncLifetime
         }
     }
 
-    private sealed class RecordingLeaseHost : IRouteEntryLeaseHost
+    private sealed class RecordingLeaseHost(bool flowExecutionContext = true) : IRouteEntryLeaseHost
     {
         private readonly AsyncLocal<bool> _onDispatcher = new();
         private readonly List<RouteEntryLeaseReleaseException> _defects = [];
@@ -1290,13 +1334,22 @@ public sealed class RouteEntryLeaseTests : IAsyncLifetime
 
         public bool FailInvocations { get; set; }
 
-        public async Task InvokeAsync(Func<ValueTask> work)
+        public Task InvokeAsync(Func<ValueTask> work)
         {
-            await Task.Yield();
-            if (FailInvocations)
-                throw new InvalidOperationException("The dispatcher is gone.");
-            _onDispatcher.Value = true;
-            await work();
+            if (flowExecutionContext)
+                return InvokeCoreAsync();
+
+            using (ExecutionContext.SuppressFlow())
+                return Task.Run(InvokeCoreAsync);
+
+            async Task InvokeCoreAsync()
+            {
+                await Task.Yield();
+                if (FailInvocations)
+                    throw new InvalidOperationException("The dispatcher is gone.");
+                _onDispatcher.Value = true;
+                await work();
+            }
         }
 
         public void ReportDefect(RouteEntryLeaseReleaseException defect)

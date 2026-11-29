@@ -138,6 +138,62 @@ public sealed class RouterNavigatorPresentationTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SettlementCannotStartOrJoinRouterDisposal(bool shutdownStarted)
+    {
+        var presenter = new SettlingPresenter();
+        var navigator = new RouterNavigator(TestRoutes.CreateTable(), TestNavigationPlanner.EchoStack(), presenter);
+        var otherNavigator = new RouterNavigator(
+            TestRoutes.CreateTable(), TestNavigationPlanner.EchoStack(), new SettlingPresenter());
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checkDisposal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checkedDisposal = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checkAfterSettlement = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? disposeFromCapturedContext = null;
+        var timeout = TimeSpan.FromSeconds(5);
+
+        presenter.Settle = async (_, _) =>
+        {
+            disposeFromCapturedContext = Task.Run(async () =>
+            {
+                await checkAfterSettlement.Task.WaitAsync(timeout);
+                await navigator.DisposeAsync();
+            });
+            entered.SetResult();
+            await checkDisposal.Task.WaitAsync(timeout);
+            await otherNavigator.DisposeAsync().AsTask().WaitAsync(timeout);
+            checkedDisposal.SetResult(Record.Exception(() => { _ = navigator.DisposeAsync(); }));
+        };
+
+        try
+        {
+            await navigator.NavigateAsync(new TestRoutes.StoreRoute("first")).AsTask().WaitAsync(timeout);
+            await entered.Task.WaitAsync(timeout);
+            Task? shutdown = shutdownStarted ? navigator.DisposeAsync().AsTask() : null;
+            checkDisposal.SetResult();
+
+            var exception = Assert.IsType<InvalidOperationException>(await checkedDisposal.Task.WaitAsync(timeout));
+            Assert.Contains("DisposeAsync", exception.Message, StringComparison.Ordinal);
+            if (!shutdownStarted)
+            {
+                presenter.Settle = null;
+                Assert.True((await navigator.NavigateAsync(new TestRoutes.StoreRoute("later"))
+                    .AsTask().WaitAsync(timeout)).Presented);
+            }
+
+            await (shutdown ?? navigator.DisposeAsync().AsTask()).WaitAsync(timeout);
+        }
+        finally
+        {
+            checkDisposal.TrySetResult();
+            checkAfterSettlement.TrySetResult();
+            if (disposeFromCapturedContext is { } disposal)
+                await disposal.WaitAsync(timeout);
+        }
+    }
+
     private sealed class SettlingPresenter : INavigationPresenter, INavigationPresentationSettlement
     {
         public List<string> AppliedOperations { get; } = [];
