@@ -1032,7 +1032,8 @@ internal sealed class MauiNavigationPresenter :
                 await RebuildStateFromScratchAsync(
                     transaction.RollbackChanges.EffectiveState,
                     operationId,
-                    _nativeTreeEpoch.CancellationToken);
+                    _nativeTreeEpoch.CancellationToken,
+                    transaction.WindowPageForEmptyRecovery);
                 await transaction.ReleaseAllNonLivePagesAsync();
                 MarkSuppressedNativeChangesPending(transaction.RollbackChanges, modalDismissalChangedState: false);
             }
@@ -3416,7 +3417,8 @@ internal sealed class MauiNavigationPresenter :
     private async Task RebuildStateFromScratchAsync(
         NavigationState state,
         string operationId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Page? windowPageWhenEmpty = null)
     {
         Page? failedRoot = CurrentPage;
         Page? rebuiltRoot = null;
@@ -3445,7 +3447,7 @@ internal sealed class MauiNavigationPresenter :
 
             cancellationToken.ThrowIfCancellationRequested();
             CurrentPage = rebuiltRoot;
-            SetAttachedWindowPage(rebuiltRoot);
+            SetAttachedWindowPage(rebuiltRoot ?? windowPageWhenEmpty);
             if (rebuiltRoot is not null && window is not null)
             {
                 // MAUI replays modal pushes queued on a detached root without awaiting them.
@@ -3997,6 +3999,11 @@ internal sealed class MauiNavigationPresenter :
         public NavigationState PreviousState { get; }
 
         public SuppressedNativeChangeFold RollbackChanges { get; private set; }
+
+        public Page? WindowPageForEmptyRecovery =>
+            _previousCurrentPage is null && ReferenceEquals(_previousAttachedWindow, _presenter._attachedWindow)
+                ? _previousWindowPage
+                : null;
 
         public void TrackCreated(Page page) => _createdPages.Add(page);
 

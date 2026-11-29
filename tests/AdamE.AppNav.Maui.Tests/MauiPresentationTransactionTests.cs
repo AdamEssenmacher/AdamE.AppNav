@@ -789,8 +789,7 @@ public sealed class MauiPresentationTransactionTests
         Assert.Same(pushHost, pop.WindowPage);
         Assert.Equal(0, pop.ReleaseCount);
         Assert.Null(presenter.CurrentPage);
-        if (!failFirstPop)
-            Assert.Same(startupPage, window.Page);
+        Assert.Same(startupPage, window.Page);
         Assert.Empty(window.Navigation.ModalStack);
         Assert.Equal(1, factory.ReleaseCountFor(modal));
         await presenter.StartShutdown();
