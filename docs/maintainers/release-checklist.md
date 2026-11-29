@@ -6,11 +6,11 @@ This checklist is for AppNav repository maintainers, not application
 integration.
 
 This checklist validates a `0.1.0-preview.*` candidate. Stable qualification and NuGet.org publication are separate
-work. The supported baseline is .NET 10, Android API 28+, iOS 15+, and Mac Catalyst 17+.
+work. The supported baseline is .NET 11, Android API 28+, iOS 15+, and Mac Catalyst 17+.
 
 ## Pinned toolchain
 
-The repository root `global.json` pins SDK `10.0.403`, workload set `10.0.402.1`, and `latestFeature` roll-forward.
+The repository root `global.json` pins SDK `11.0.100`, workload set `11.0.100.1`, and `latestFeature` roll-forward.
 Android builds require JDK 21; CI pins Microsoft's JDK 21 distribution.
 Run commands from the repository root so the pin is honored. Install the matching workload set once:
 
@@ -76,7 +76,7 @@ The API and schema changes for this candidate are recorded in
 [`docs/release-notes/0.1.0-preview.1.md`](../release-notes/0.1.0-preview.1.md).
 
 - Exactly one `.nupkg` and `.snupkg` exist for both `AdamE.AppNav` and `AdamE.AppNav.Maui`.
-- Packages contain only the documented .NET 10 target assets and their assigned source generators.
+- Packages contain only the documented .NET 11 target assets and their assigned source generators.
 - Package metadata points to `AdamEssenmacher/AdamE.AppNav`.
 - Public API and schema baselines match the release notes.
 - Run Release Confidence twice on the same `preview` commit with `release_tag` set to the intended tag

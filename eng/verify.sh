@@ -169,12 +169,12 @@ build_supported_targets() {
   require_jdk_21
   dotnet build "$ROOT/src/AdamE.AppNav/AdamE.AppNav.csproj" \
     -c "$CONFIGURATION" \
-    -f net10.0 \
+    -f net11.0 \
     "${package_properties[@]}" \
     -warnaserror
 
   local framework
-  for framework in net10.0 net10.0-android net10.0-ios net10.0-maccatalyst; do
+  for framework in net11.0 net11.0-android net11.0-ios net11.0-maccatalyst; do
     dotnet build "$ROOT/src/AdamE.AppNav.Maui/AdamE.AppNav.Maui.csproj" \
       -c "$CONFIGURATION" \
       -f "$framework" \
@@ -204,14 +204,14 @@ build_supported_targets() {
 
   dotnet build "$ROOT/src/AdamE.AppNav.Maui/AdamE.AppNav.Maui.csproj" \
     -c "$CONFIGURATION" \
-    -f net10.0 \
+    -f net11.0 \
     -p:EnableTrimAnalyzer=true \
     -p:EnableAotAnalyzer=true \
     -p:SuppressTrimAnalysisWarnings=false \
     "${package_properties[@]}" \
     -warnaserror
 
-  for framework in net10.0-android net10.0-ios net10.0-maccatalyst; do
+  for framework in net11.0-android net11.0-ios net11.0-maccatalyst; do
     dotnet build "$ROOT/samples/GettingStarted.Sample/GettingStarted.Sample.csproj" \
       -c "$CONFIGURATION" \
       -f "$framework" \
@@ -335,7 +335,7 @@ publish_android() {
   prepare_output "$output"
   dotnet publish "$ROOT/samples/Commerce.Sample/Commerce.Sample.csproj" \
     -c "$CONFIGURATION" \
-    -f net10.0-android \
+    -f net11.0-android \
     -r android-arm64 \
     -p:PublishTrimmed=true \
     -p:TrimMode=full \
@@ -365,9 +365,8 @@ publish_ios() {
   prepare_output "$output"
   dotnet publish "$ROOT/samples/Commerce.Sample/Commerce.Sample.csproj" \
     -c "$CONFIGURATION" \
-    -f net10.0-ios \
+    -f net11.0-ios \
     -r ios-arm64 \
-    -p:PublishTrimmed=true \
     -p:MtouchLink=SdkOnly \
     -p:EnableCodeSigning=false \
     -p:CodesignKey=- \
@@ -391,21 +390,19 @@ publish_ios_uikit() {
     -o "$output"
 }
 
-# IL2037 comes from MAUI's Apple assemblies under the 27.x SDK packs (dotnet/macios#26969, fixed upstream
-# but not yet in a .NET 10 servicing release). Remove it from both allowances once that release is pinned.
 publish_maccatalyst() {
   local output="$ARTIFACT_ROOT/native/maccatalyst-arm64"
   prepare_output "$output"
   dotnet publish "$ROOT/samples/Commerce.Sample/Commerce.Sample.csproj" \
     -c "$CONFIGURATION" \
-    -f net10.0-maccatalyst \
+    -f net11.0-maccatalyst \
     -r maccatalyst-arm64 \
     -p:PublishAot=true \
     -p:EnableCodeSigning=false \
     -p:CodesignKey=- \
     -p:CodesignProvision= \
     -warnaserror \
-    -warnnotaserror:IL2104,IL3053,IL2037 \
+    -warnnotaserror:IL2104,IL3053 \
     -o "$output"
 }
 

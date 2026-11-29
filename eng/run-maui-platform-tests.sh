@@ -196,11 +196,6 @@ run_platform() {
     args+=("-p:RuntimeIdentifier=$rid")
   fi
 
-  # Upstream MAUI trim warning on Apple targets; see dotnet/macios#26969 and the matching note in eng/verify.sh.
-  if [[ "$platform" == "ios" || "$platform" == "maccatalyst" ]]; then
-    args+=("-p:WarningsNotAsErrors=IL2037")
-  fi
-
   if [[ -n "$device" ]]; then
     args+=("-p:DeviceRunnersDevice=$device")
   fi
@@ -227,7 +222,7 @@ run_platform() {
 run_android() {
   run_platform \
     android \
-    net10.0-android \
+    net11.0-android \
     "" \
     "${ANDROID_DEVICE:-${DEVICE_RUNNERS_DEVICE:-}}"
 }
@@ -235,7 +230,7 @@ run_android() {
 run_ios() {
   run_platform \
     ios \
-    net10.0-ios \
+    net11.0-ios \
     "${IOS_RUNTIME_IDENTIFIER:-iossimulator-arm64}" \
     "${IOS_DEVICE:-${DEVICE_RUNNERS_DEVICE:-}}"
 }
@@ -243,7 +238,7 @@ run_ios() {
 run_maccatalyst() {
   run_platform \
     maccatalyst \
-    net10.0-maccatalyst \
+    net11.0-maccatalyst \
     "${MACCATALYST_RUNTIME_IDENTIFIER:-maccatalyst-arm64}" \
     "${DEVICE_RUNNERS_DEVICE:-}"
 }

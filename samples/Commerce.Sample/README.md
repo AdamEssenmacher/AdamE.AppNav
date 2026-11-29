@@ -80,11 +80,11 @@ From the repository root, build any supported target with warnings treated as er
 ```sh
 dotnet build samples/Commerce.Sample/Commerce.Sample.csproj \
   -c Debug \
-  -f net10.0-maccatalyst \
+  -f net11.0-maccatalyst \
   -warnaserror
 ```
 
-Substitute `net10.0-android` or `net10.0-ios` as needed. The canonical release gate also publishes
+Substitute `net11.0-android` or `net11.0-ios` as needed. The canonical release gate also publishes
 Commerce with representative full-trim, linked, and NativeAOT settings.
 
 The HTTPS origins demonstrate production trust configuration, but a real app must additionally
@@ -109,7 +109,7 @@ Launch the Debug app once from Rider or with `dotnet build -t:Run`, then issue a
 ```sh
 dotnet build samples/Commerce.Sample/Commerce.Sample.csproj \
   -c Debug \
-  -f net10.0-android \
+  -f net11.0-android \
   -t:Run
 
 adb shell am force-stop com.companyname.commerce.sample
@@ -131,11 +131,11 @@ process is terminated:
 ```sh
 dotnet build samples/Commerce.Sample/Commerce.Sample.csproj \
   -c Debug \
-  -f net10.0-ios \
+  -f net11.0-ios \
   -r iossimulator-arm64
 
 xcrun simctl install booted \
-  samples/Commerce.Sample/bin/Debug/net10.0-ios/iossimulator-arm64/Commerce.Sample.app
+  samples/Commerce.Sample/bin/Debug/net11.0-ios/iossimulator-arm64/Commerce.Sample.app
 xcrun simctl terminate booted com.companyname.commerce.sample 2>/dev/null || true
 xcrun simctl openurl booted \
   'appnav-commerce://shop/stores/northwind/products/456?variant=black&campaign=cold'
@@ -151,10 +151,10 @@ Build and open the Debug bundle once so Launch Services sees its URL registratio
 ```sh
 dotnet build samples/Commerce.Sample/Commerce.Sample.csproj \
   -c Debug \
-  -f net10.0-maccatalyst \
+  -f net11.0-maccatalyst \
   -r maccatalyst-arm64
 
-open samples/Commerce.Sample/bin/Debug/net10.0-maccatalyst/maccatalyst-arm64/Commerce.Sample.app
+open samples/Commerce.Sample/bin/Debug/net11.0-maccatalyst/maccatalyst-arm64/Commerce.Sample.app
 ```
 
 Quit Commerce, then run the first command for cold ingress. Run the second while the app remains
