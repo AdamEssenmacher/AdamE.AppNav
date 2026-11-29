@@ -747,6 +747,46 @@ public sealed class MauiPresentationTransactionTests
     }
 
     [Fact]
+    public async Task FailedFirstPresentationPopsModalBeforeRestoringStartupPageAndReleasingIt()
+    {
+        var nativeOperations = new FaultingNativeOperations
+        {
+            FaultAfterMutation = NativeMutation.PushModal
+        };
+        var factory = new InstrumentedRoutePageFactory();
+        var presenter = new MauiNavigationPresenter(factory, nativeOperations: nativeOperations);
+        var startupPage = new ContentPage();
+        var window = new Window(startupPage);
+        await presenter.AttachWindowAsync(window);
+        Assert.Null(presenter.CurrentPage);
+
+        Page? pushHost = null;
+        nativeOperations.BeforeModalPush = host => pushHost = host;
+        var modalPops = new List<(Page Modal, Page? WindowPage, int ReleaseCount)>();
+        window.ModalPopped += (_, args) =>
+            modalPops.Add((args.Modal, window.Page, factory.ReleaseCountFor(args.Modal)));
+
+        InvalidOperationException failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            presenter.ApplyAsync(
+                new NavigationPlan(ModalState("first")),
+                Context("first", NavigationState.Empty)).AsTask());
+
+        Assert.Equal("Injected PushModal failure after mutation.", failure.Message);
+        Page modal = Assert.Single(factory.CreatedPages, page =>
+            MauiPresentationMetadata.GetRouteEntryId(page) == "first-entry");
+        var pop = Assert.Single(modalPops);
+        Assert.Same(modal, pop.Modal);
+        Assert.NotNull(pushHost);
+        Assert.Same(pushHost, pop.WindowPage);
+        Assert.Equal(0, pop.ReleaseCount);
+        Assert.Null(presenter.CurrentPage);
+        Assert.Same(startupPage, window.Page);
+        Assert.Empty(window.Navigation.ModalStack);
+        Assert.Equal(1, factory.ReleaseCountFor(modal));
+        await presenter.StartShutdown();
+    }
+
+    [Fact]
     public async Task RollbackFailureRestoresModalsThroughTheAttachedRoot()
     {
         var nativeOperations = new FaultingNativeOperations();
