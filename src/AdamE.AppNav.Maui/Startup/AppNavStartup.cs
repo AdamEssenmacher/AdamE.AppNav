@@ -15,10 +15,26 @@ public interface IAppNavStartupService
     void Start(Window window, string windowId);
 
 #pragma warning disable RS0026 // The default-window and explicit-window advanced coordination overloads are intentional.
+    /// <summary>
+    /// Runs AppNav startup for the default window ID and returns its result.
+    /// </summary>
+    /// <remarks>
+    /// Call <see cref="Start"/> from <c>CreateWindow</c>. If MAUI reuses a destroyed
+    /// window, call this method after the window raises its next <see cref="Window.Created"/> event.
+    /// This method does not wait for that event.
+    /// </remarks>
     ValueTask<AppNavStartupResult> StartAsync(
         Window window,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Runs AppNav startup for the specified window ID and returns its result.
+    /// </summary>
+    /// <remarks>
+    /// Call <see cref="Start"/> from <c>CreateWindow</c>. If MAUI reuses a destroyed
+    /// window, call this method after the window raises its next <see cref="Window.Created"/> event.
+    /// This method does not wait for that event.
+    /// </remarks>
     ValueTask<AppNavStartupResult> StartAsync(
         Window window,
         string windowId,
