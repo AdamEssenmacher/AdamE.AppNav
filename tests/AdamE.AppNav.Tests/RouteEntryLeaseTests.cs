@@ -21,6 +21,66 @@ public sealed class RouteEntryLeaseTests : IAsyncLifetime
     [ThreadStatic]
     private static bool t_retiring;
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DeferredReplayDistinguishesLeaseRegistryShutdownFromForeignRegistryDisposal(bool usesOwnRegistry)
+    {
+        var leases = new RouteEntryLeaseRegistry(new RecordingLeaseHost());
+        var foreignLeases = new RouteEntryLeaseRegistry(new RecordingLeaseHost());
+        IRouterNavigator foreignRouter = TrackRouter(CreateRouter(foreignLeases, new RecordingNavigationPresenter()));
+        await foreignRouter.DisposeAsync();
+        RouteEntryLeaseRegistry presenterLeases = usesOwnRegistry ? leases : foreignLeases;
+        var applyStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var continueApply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var presenter = new RecordingNavigationPresenter
+        {
+            OnApplyAsync = async (_, _, _) =>
+            {
+                applyStarted.SetResult();
+                await continueApply.Task;
+                presenterLeases.GetOrOpen("first", out _);
+            }
+        };
+        IRouterNavigator router = TrackRouter(CreateRouter(leases, presenter));
+        var store = new InMemoryDeferredNavigationRequestStore();
+        RouterNavigationRequest first = Request("first");
+        RouterNavigationRequest second = Request("second");
+        await store.EnqueueAsync(first);
+        await store.EnqueueAsync(second);
+        var failures = new List<NavigationDiagnosticEvent>();
+        var diagnostics = new NavigationDiagnostics();
+        diagnostics.EventWritten += (_, diagnosticEvent) => failures.Add(diagnosticEvent);
+        var replayer = new DeferredNavigationRequestReplayer(store, router, logger: null, diagnostics: diagnostics);
+
+        Task<DeferredNavigationReplayResult> replay = replayer.ReplayAsync().AsTask();
+        try
+        {
+            await applyStarted.Task.WaitAsync(Timeout);
+            router.Dispose();
+        }
+        finally
+        {
+            continueApply.TrySetResult();
+        }
+
+        var exception = await Assert.ThrowsAsync<ObjectDisposedException>(() => replay.WaitAsync(Timeout));
+        if (usesOwnRegistry)
+        {
+            Assert.Equal(typeof(RouteEntryLeaseRegistry).FullName, exception.ObjectName);
+            Assert.Empty(failures);
+        }
+        else
+        {
+            Assert.Equal(nameof(RouterNavigator), exception.ObjectName);
+            Assert.Equal(NavigationDiagnosticEventKind.DeferredRequestReplayFailed, Assert.Single(failures).Kind);
+        }
+
+        using var timeout = new CancellationTokenSource(Timeout);
+        await using IDeferredNavigationRequestLease lease = await store.AcquireReplayLeaseAsync(timeout.Token);
+        Assert.Equal([first, second], lease.Requests);
+    }
+
     [Fact]
     public async Task CommitThatDropsTheEntryRetiresAndReleasesItOnTheHostDispatcher()
     {

@@ -17,6 +17,7 @@ namespace AdamE.AppNav.Navigation;
 internal sealed class RouterNavigator : IRouterNavigator
 {
     private static readonly AsyncLocal<RouterOperationContext?> CurrentOperationContext = new();
+    private static readonly object ShutdownExceptionMarker = new();
 
     private readonly IAppNavigationPlanner _planner;
     private readonly INavigationPresenter _presenter;
@@ -115,10 +116,16 @@ internal sealed class RouterNavigator : IRouterNavigator
                 operationCancellation => NavigateCoreAsync(request, operationCancellation),
                 cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException ex) when (_shutdownCancellation.IsCancellationRequested &&
-                                                    !cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (
+            (ex is OperationCanceledException && _shutdownCancellation.IsCancellationRequested &&
+             !cancellationToken.IsCancellationRequested) ||
+            (ex is ObjectDisposedException disposed && _shutdown.HasStarted &&
+             _entryLeases?.IsDisposalException(disposed) == true))
         {
-            throw new ShutdownCancellationException(ex);
+            // The registry is sealed before the shutdown token is signaled. Preserve the original exception
+            // while allowing replay to recognize a shutdown failure through a forwarding adapter.
+            ex.Data[ShutdownExceptionMarker] = true;
+            throw;
         }
     }
 
@@ -801,12 +808,17 @@ internal sealed class RouterNavigator : IRouterNavigator
     }
 
     internal static bool IsShutdownException(Exception exception) =>
-        exception is ShutdownCancellationException or ObjectDisposedException { ObjectName: nameof(RouterNavigator) };
+        exception is OperationCanceledException or ObjectDisposedException &&
+        exception.Data.Contains(ShutdownExceptionMarker);
 
     private void BeginOperation()
     {
         if (!_shutdown.TryBeginOperation())
-            throw new ObjectDisposedException(nameof(RouterNavigator));
+        {
+            var exception = new ObjectDisposedException(nameof(RouterNavigator));
+            exception.Data[ShutdownExceptionMarker] = true;
+            throw exception;
+        }
     }
 
     private RouterOperationContext EnterOperationContext()
@@ -1066,10 +1078,6 @@ internal sealed class RouterNavigator : IRouterNavigator
             _ => NavigationRequestSource.InAppCommand
         };
     }
-
-    // The caller's token may still be active, and adapters forward the exception without the router's lifetime state.
-    private sealed class ShutdownCancellationException(OperationCanceledException cause)
-        : OperationCanceledException(cause.Message, cause, cause.CancellationToken);
 
     private sealed record BackRoute : AppRoute;
 }
