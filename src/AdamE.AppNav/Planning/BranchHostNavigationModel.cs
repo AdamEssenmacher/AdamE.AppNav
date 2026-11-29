@@ -12,6 +12,7 @@ public sealed class BranchHostNavigationModel<TRoute> : INavigationModel<TRoute>
     private readonly BranchHostBranchDefinition<TRoute>[] _branches;
     private readonly Dictionary<string, BranchHostBranchDefinition<TRoute>> _branchesById;
     private readonly IReadOnlyDictionary<Type, BranchHostRouteRecipe<TRoute>> _recipes;
+    private readonly ContextualStackTail<TRoute> _contextualTail;
     private readonly string _defaultWindowId;
     private readonly string _defaultBranchHostId;
 
@@ -26,6 +27,7 @@ public sealed class BranchHostNavigationModel<TRoute> : INavigationModel<TRoute>
         _branches = branches.ToArray();
         _branchesById = _branches.ToDictionary(static branch => branch.Id, StringComparer.Ordinal);
         _recipes = recipes;
+        _contextualTail = new(GetSlotId, GetScopeKey);
     }
 
     /// <summary>
@@ -100,7 +102,7 @@ public sealed class BranchHostNavigationModel<TRoute> : INavigationModel<TRoute>
             return null;
 
         BranchHostRouteRecipe<TRoute> recipe = GetRecipe(route);
-        if (!IsEligible(currentRootRoute, route, recipe.ContextualEligibility) ||
+        if (!_contextualTail.IsEligible(currentRootRoute, route, recipe.ContextualEligibility) ||
             !_branchesById.TryGetValue(recipe.BranchId, out BranchHostBranchDefinition<TRoute>? owningBranch) ||
             currentBranchHost.Branches.FirstOrDefault(branch =>
                     StringComparer.Ordinal.Equals(branch.Id, recipe.BranchId)) is not
@@ -234,7 +236,7 @@ public sealed class BranchHostNavigationModel<TRoute> : INavigationModel<TRoute>
         IReadOnlyDictionary<string, object?>? metadata)
     {
         List<RouteEntry> nextEntries = currentEntries.ToList();
-        AppendTail(nextEntries, BuildContextualTailEntries(route, metadata));
+        _contextualTail.AppendTail(nextEntries, BuildContextualTailEntries(route, metadata));
         return nextEntries;
     }
 
@@ -247,72 +249,8 @@ public sealed class BranchHostNavigationModel<TRoute> : INavigationModel<TRoute>
         List<RouteEntry> nextEntries = currentEntries
             .Take(preservedCount)
             .ToList();
-        AppendTail(nextEntries, BuildContextualTailEntries(route, metadata));
+        _contextualTail.AppendTail(nextEntries, BuildContextualTailEntries(route, metadata));
         return nextEntries;
-    }
-
-    private void AppendTail(List<RouteEntry> entries, IReadOnlyList<RouteEntry> tailEntries)
-    {
-        foreach (RouteEntry tailEntry in tailEntries)
-        {
-            int matchIndex = FindMatchingEntryIndex(entries, tailEntry);
-            if (matchIndex >= 0)
-            {
-                entries[matchIndex] = tailEntry;
-                entries.RemoveRange(matchIndex + 1, entries.Count - matchIndex - 1);
-                continue;
-            }
-
-            entries.Add(tailEntry);
-        }
-    }
-
-    private bool ShouldReplaceWith(RouteEntry existingEntry, RouteEntry replacementEntry)
-    {
-        return StringComparer.Ordinal.Equals(existingEntry.Id, replacementEntry.Id) ||
-               AreSameSlot(existingEntry, replacementEntry);
-    }
-
-    private int FindMatchingEntryIndex(List<RouteEntry> entries, RouteEntry replacementEntry)
-    {
-        for (var i = 0; i < entries.Count; i++)
-            if (ShouldReplaceWith(entries[i], replacementEntry))
-                return i;
-
-        return -1;
-    }
-
-    private bool AreSameSlot(RouteEntry left, RouteEntry right)
-    {
-        if (left.Route is not TRoute leftRoute || right.Route is not TRoute rightRoute) return false;
-
-        string leftSlotId = GetSlotId(leftRoute);
-        string rightSlotId = GetSlotId(rightRoute);
-        return !string.IsNullOrWhiteSpace(leftSlotId) &&
-               !string.IsNullOrWhiteSpace(rightSlotId) &&
-               StringComparer.Ordinal.Equals(leftSlotId, rightSlotId);
-    }
-
-    private bool IsEligible(
-        TRoute currentRootRoute,
-        TRoute targetRoute,
-        ContextualStackEligibility contextualEligibility)
-    {
-        return contextualEligibility switch
-        {
-            ContextualStackEligibility.AnyScope => true,
-            ContextualStackEligibility.MatchingScope => HasMatchingScope(currentRootRoute, targetRoute),
-            _ => false
-        };
-    }
-
-    private bool HasMatchingScope(TRoute currentRootRoute, TRoute targetRoute)
-    {
-        string? currentScope = GetScopeKey(currentRootRoute);
-        string? targetScope = GetScopeKey(targetRoute);
-        return !string.IsNullOrWhiteSpace(currentScope) &&
-               !string.IsNullOrWhiteSpace(targetScope) &&
-               StringComparer.Ordinal.Equals(currentScope, targetScope);
     }
 
     private static bool IsBranchRoot(BranchHostBranchDefinition<TRoute> branch, TRoute route)

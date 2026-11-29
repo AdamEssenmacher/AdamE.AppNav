@@ -10,6 +10,7 @@ public sealed class StackNavigationModel<TRoute> : INavigationModel<TRoute>
     where TRoute : AppRoute
 {
     private readonly IReadOnlyDictionary<Type, StackRouteRecipe<TRoute>> _recipes;
+    private readonly ContextualStackTail<TRoute> _contextualTail;
     private readonly string _defaultWindowId;
     private readonly string _defaultStackId;
 
@@ -21,6 +22,7 @@ public sealed class StackNavigationModel<TRoute> : INavigationModel<TRoute>
         _defaultWindowId = defaultWindowId;
         _defaultStackId = defaultStackId;
         _recipes = recipes;
+        _contextualTail = new(GetSlotId, GetScopeKey);
     }
 
     /// <summary>
@@ -92,7 +94,7 @@ public sealed class StackNavigationModel<TRoute> : INavigationModel<TRoute>
             return null;
 
         StackRouteRecipe<TRoute> recipe = GetRecipe(route);
-        if (!IsEligible(currentRootRoute, route, recipe.ContextualEligibility)) return null;
+        if (!_contextualTail.IsEligible(currentRootRoute, route, recipe.ContextualEligibility)) return null;
 
         if (recipe.ContextualPushBehavior == ContextualStackPushBehavior.ReplaceWithCanonicalStack)
             return currentState.ReplaceWindow(window with
@@ -157,7 +159,7 @@ public sealed class StackNavigationModel<TRoute> : INavigationModel<TRoute>
     {
         List<RouteEntry> nextEntries = currentEntries.ToList();
         IReadOnlyList<RouteEntry> tailEntries = BuildContextualTailEntries(route, metadata);
-        AppendTail(nextEntries, tailEntries);
+        _contextualTail.AppendTail(nextEntries, tailEntries);
 
         return nextEntries;
     }
@@ -173,74 +175,9 @@ public sealed class StackNavigationModel<TRoute> : INavigationModel<TRoute>
             .Take(Math.Max(0, currentEntries.Count - 1))
             .ToList();
 
-        AppendTail(nextEntries, BuildContextualTailEntries(route, metadata));
+        _contextualTail.AppendTail(nextEntries, BuildContextualTailEntries(route, metadata));
 
         return nextEntries;
-    }
-
-    private void AppendTail(List<RouteEntry> entries, IReadOnlyList<RouteEntry> tailEntries)
-    {
-        foreach (RouteEntry tailEntry in tailEntries)
-        {
-            int matchIndex = FindMatchingEntryIndex(entries, tailEntry);
-            if (matchIndex >= 0)
-            {
-                entries[matchIndex] = tailEntry;
-                entries.RemoveRange(matchIndex + 1, entries.Count - matchIndex - 1);
-                continue;
-            }
-
-            entries.Add(tailEntry);
-        }
-    }
-
-    private bool ShouldReplaceWith(RouteEntry existingEntry, RouteEntry replacementEntry)
-    {
-        return StringComparer.Ordinal.Equals(existingEntry.Id, replacementEntry.Id) ||
-               AreSameSlot(existingEntry, replacementEntry);
-    }
-
-    private int FindMatchingEntryIndex(List<RouteEntry> entries, RouteEntry replacementEntry)
-    {
-        for (var i = 0; i < entries.Count; i++)
-            if (ShouldReplaceWith(entries[i], replacementEntry))
-                return i;
-
-        return -1;
-    }
-
-    private bool AreSameSlot(RouteEntry left, RouteEntry right)
-    {
-        if (left.Route is not TRoute leftRoute || right.Route is not TRoute rightRoute) return false;
-
-        string leftSlotId = GetSlotId(leftRoute);
-        string rightSlotId = GetSlotId(rightRoute);
-        return !string.IsNullOrWhiteSpace(leftSlotId) &&
-               !string.IsNullOrWhiteSpace(rightSlotId) &&
-               StringComparer.Ordinal.Equals(leftSlotId, rightSlotId);
-    }
-
-    private bool IsEligible(
-        TRoute currentRootRoute,
-        TRoute targetRoute,
-        ContextualStackEligibility contextualEligibility)
-    {
-        return contextualEligibility switch
-        {
-            ContextualStackEligibility.AnyScope => true,
-            ContextualStackEligibility.MatchingScope => HasMatchingScope(currentRootRoute, targetRoute),
-            _ => false
-        };
-    }
-
-    private bool HasMatchingScope(TRoute currentRootRoute, TRoute targetRoute)
-    {
-        string? currentScope = GetScopeKey(currentRootRoute);
-        string? targetScope = GetScopeKey(targetRoute);
-
-        return !string.IsNullOrWhiteSpace(currentScope) &&
-               !string.IsNullOrWhiteSpace(targetScope) &&
-               StringComparer.Ordinal.Equals(currentScope, targetScope);
     }
 
     private string GetSlotId(TRoute route)

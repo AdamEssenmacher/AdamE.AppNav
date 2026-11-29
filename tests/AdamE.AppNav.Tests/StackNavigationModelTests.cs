@@ -181,6 +181,21 @@ public sealed class StackNavigationModelTests
     }
 
     [Fact]
+    public void TryCreateContextualState_ReplaceTopOnSingleEntryStackReplacesRoot()
+    {
+        var model = CreateModel();
+        var currentState = model.CreateCanonicalState(new RootRoute("scope-1"));
+
+        var nextState = model.TryCreateContextualState(
+            currentState,
+            new SecondaryRoute("scope-1", "secondary-1"),
+            ContextualStackMutationKind.ReplaceTop);
+
+        Assert.NotNull(nextState);
+        AssertStackRoutes(nextState, typeof(SecondaryRoute));
+    }
+
+    [Fact]
     public void TryCreateContextualState_ReplaceTopMergesByConfiguredSlotId()
     {
         var model = CreateModel();

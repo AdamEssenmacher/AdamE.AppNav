@@ -179,6 +179,22 @@ public sealed class BranchHostNavigationModelTests
     }
 
     [Fact]
+    public void TryCreateContextualState_ReplaceTopOnSingleEntryBranchPreservesRoot()
+    {
+        var model = CreateModel();
+        var currentState = model.CreateCanonicalState(new CatalogRootRoute("scope-1"));
+
+        var nextState = model.TryCreateContextualState(
+            currentState,
+            new CatalogDetailRoute("scope-1", "detail-1"),
+            ContextualStackMutationKind.ReplaceTop);
+
+        Assert.NotNull(nextState);
+        var branchHost = AssertBranchHost(nextState, "catalog", "overview", "catalog", "orders");
+        AssertBranchRoutes(branchHost, "catalog", typeof(CatalogRootRoute), typeof(CatalogDetailRoute));
+    }
+
+    [Fact]
     public void TryCreateContextualState_ReplaceTopExistingEntryRewindsOwningBranchAndPreservesUnrelatedBranches()
     {
         var model = CreateModel();
