@@ -3,6 +3,7 @@ package com.adamessenmacher.appnav.compose
 import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.Text
+import androidx.navigation3.ui.NavDisplay
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -88,6 +89,22 @@ class NavigationSplitTests {
             assertEquals(emptyList<String>(), observations.last().secondaryEntries)
             assertEquals(NavigationSplitColumn.Primary, observations.last().compactColumn)
         }
+    }
+
+    @Test
+    fun replacingPlaceholderUpdatesAnUnselectedDetail() {
+        val label = mutableStateOf("First")
+        val target = split(emptyList())
+        compose.setContent {
+            val captured = label.value
+            CompositionLocalProvider(LocalNavigationSplitPlaceholder provides { Text(captured) }) {
+                AppNavNavigationShell(target, observations::add, unavailableContent = { Text(it.entryId) })
+            }
+        }
+        compose.onNodeWithText("First").assertExists()
+        compose.runOnIdle { label.value = "Second" }
+        compose.onNodeWithText("Second").assertExists()
+        compose.runOnIdle { assertEquals(1, observations.size) }
     }
 
     @Test
@@ -296,6 +313,58 @@ class NavigationSplitTests {
         compose.runOnIdle { assertEquals(1, observations.size) }
     }
 
+    @Test
+    fun plainEntryTransitionsSkipRootLayoutSwapsButStillHandlePlainPushes() {
+        val split = split(listOf("game-a"))
+        val plain = split.copy(split = null, revision = 2)
+        val target = mutableStateOf(split)
+        val calls = mutableListOf<Boolean>()
+        val animations = NavigationAnimations(entryMetadata = { _, _ ->
+            NavDisplay.transitionSpec { calls.add(isSplitLayoutChange()); null } +
+                NavDisplay.popTransitionSpec { calls.add(isSplitLayoutChange()); null }
+        })
+        compose.setContent {
+            FakeWindow {
+                AppNavNavigationShell(target.value, observations::add, animations = animations,
+                    unavailableContent = { Text(it.entryId) })
+            }
+        }
+        compose.onNodeWithText("game-a").assertExists()
+        compose.runOnIdle { calls.clear(); target.value = plain }
+        compose.onNodeWithText("game-a").assertDoesNotExist()
+        compose.runOnIdle {
+            target.value = plain.copy(revision = 3, branches = plain.branches.map {
+                it.copy(entries = it.entries + MountedEntry("settings", 0))
+            })
+        }
+        compose.onNodeWithText("settings").assertExists()
+        compose.runOnIdle {
+            assertTrue(false in calls)
+            target.value = split.copy(revision = 4)
+        }
+        compose.onNodeWithText("game-a").assertExists()
+        compose.runOnIdle { assertFalse(true in calls) }
+    }
+
+    @Test
+    fun firstSplitDuringManagedBackUsesCurrentWindowSize() {
+        val split = split(listOf("game-a"))
+        val target = mutableStateOf(split.copy(split = null, branches = split.branches.map {
+            it.copy(entries = it.entries + MountedEntry("settings", 0))
+        }))
+        compose.setContent { FakeWindow { Shell(target.value, requestBack = {}) } }
+        compose.onNodeWithText("settings").assertExists()
+        val dispatcher = compose.activity.onBackPressedDispatcher
+        compose.runOnIdle {
+            dispatcher.dispatchOnBackStarted(BackEventCompat(10f, 500f, 0f, BackEventCompat.EDGE_LEFT))
+            dispatcher.dispatchOnBackProgressed(BackEventCompat(200f, 500f, 0.4f, BackEventCompat.EDGE_LEFT))
+        }
+        compose.runOnIdle { target.value = split.copy(revision = 2) }
+        compose.onNodeWithText("game-a").assertExists()
+        compose.onNodeWithText("home").assertExists()
+        compose.runOnIdle { dispatcher.dispatchOnBackCancelled() }
+    }
+
     private fun framesUntil(done: () -> Boolean): Int {
         var frames = 0
         while (!done() && frames < 120) {
@@ -384,21 +453,27 @@ class NavigationSplitTests {
             NavigationPresentationTransition("push", "home", "game-a", "cover", "home", "game-a"),
             NavigationSplit("games", "game-a-stack", listOf(game), NavigationSplitColumn.Secondary))
         origins.stage(selection)
-        val zoom = origins.pushFor(game, selection.transition, listOf(home, game))
+        val zoom = origins.pushFor(game, selection.revision, selection.transition, listOf(home, game))
         assertEquals("cover", zoom?.sourceKey)
 
         // Unfolded: the selection shows beside its source, so neither now nor after a fold does it zoom.
         origins.dropSplit(selection)
         origins.stage(selection)
-        assertNull(origins.pushFor(game, selection.transition, listOf(home, game)))
+        assertNull(origins.pushFor(game, selection.revision, selection.transition, listOf(home, game)))
 
         // A sheet over the unfolded split keeps its own push's origin.
         val sheet = selection.copy(revision = 2, modalId = "sheet", modalEntries = listOf(edit, review),
             transition = NavigationPresentationTransition("push", "edit", "review", "review-cover", "edit", "review"))
         origins.dropSplit(sheet)
         origins.stage(sheet)
-        assertEquals("review-cover", origins.pushFor(review, sheet.transition, listOf(edit, review))?.sourceKey)
-        assertNull(origins.pushFor(game, sheet.transition, listOf(home, game)))
+        assertEquals("review-cover", origins.pushFor(review, sheet.revision, sheet.transition, listOf(edit, review))?.sourceKey)
+        assertNull(origins.pushFor(game, sheet.revision, sheet.transition, listOf(home, game)))
+
+        val reselection = selection.copy(revision = 3)
+        // Entry content can ask before the SideEffect stages the new one-pane push.
+        assertEquals("cover", origins.pushFor(game, reselection.revision, reselection.transition, listOf(home, game))?.sourceKey)
+        origins.stage(reselection)
+        assertEquals("cover", origins.pushFor(game, reselection.revision, NavigationPresentationTransition(), listOf(home, game))?.sourceKey)
     }
 
     @Test

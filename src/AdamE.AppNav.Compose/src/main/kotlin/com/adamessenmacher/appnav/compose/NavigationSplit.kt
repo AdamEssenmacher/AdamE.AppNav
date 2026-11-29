@@ -76,7 +76,6 @@ internal data class SplitTops(val list: Any, val detail: Any?)
 internal class SplitSceneStrategy(
     private val twoPanes: Boolean,
     private val compactColumn: NavigationSplitColumn,
-    private val placeholder: @Composable () -> Unit,
 ) : SceneStrategy<MountedEntry> {
     override fun SceneStrategyScope<MountedEntry>.calculateScene(entries: List<NavEntry<MountedEntry>>): Scene<MountedEntry>? {
         val primary = entries.filter { it.splitColumn == NavigationSplitColumn.Primary }
@@ -89,7 +88,7 @@ internal class SplitSceneStrategy(
             SplitBack.PopPrimary -> primary.dropLast(1)
             SplitBack.None -> emptyList()
         }
-        if (twoPanes) return TwoPaneSplitScene(primary.last(), secondary.lastOrNull(), previous, placeholder)
+        if (twoPanes) return TwoPaneSplitScene(primary.last(), secondary.lastOrNull(), previous)
         val top = if (compact == NavigationSplitColumn.Secondary) secondary.last() else primary.last()
         // A default secondary column under a primary column on top stays in the stack, unrendered, so its saved
         // state survives until the window shows it again.
@@ -104,7 +103,7 @@ internal data class OnePaneSplitScene(
     override val previousEntries: List<NavEntry<MountedEntry>>,
 ) : Scene<MountedEntry> {
     override val entries: List<NavEntry<MountedEntry>> = listOf(entry)
-    override val metadata: Map<String, Any> get() = layoutGuarded(entry.metadata)
+    override val metadata: Map<String, Any> get() = entry.metadata
     override val content: @Composable () -> Unit = { entry.Content() }
 }
 
@@ -113,7 +112,6 @@ internal class TwoPaneSplitScene(
     val list: NavEntry<MountedEntry>,
     val detail: NavEntry<MountedEntry>?,
     override val previousEntries: List<NavEntry<MountedEntry>>,
-    private val placeholder: @Composable () -> Unit,
 ) : Scene<MountedEntry> {
     override val key: Any = SplitTops(list.contentKey, detail?.contentKey)
     override val entries: List<NavEntry<MountedEntry>> = listOfNotNull(list, detail)
@@ -134,7 +132,7 @@ internal class TwoPaneSplitScene(
             }
             VerticalDivider()
             Pane(Modifier.weight(1f), other != null && other.detail?.contentKey != detail?.contentKey) {
-                detail?.Content() ?: placeholder()
+                detail?.Content() ?: LocalNavigationSplitPlaceholder.current.invoke()
             }
         }
     }
@@ -184,11 +182,12 @@ private val PaneTransitions: Map<String, Any> =
         NavDisplay.predictivePopTransitionSpec { _ -> splitTransform() }
 
 // An entry's own transition must not animate a fold or unfold, which is not navigation.
-private fun layoutGuarded(metadata: Map<String, Any>): Map<String, Any> {
+internal fun layoutGuarded(metadata: Map<String, Any>): Map<String, Any> {
     val forward: (AnimatedContentTransitionScope<Scene<*>>.() -> ContentTransform?)? = metadata[NavDisplay.TransitionKey]
     val pop: (AnimatedContentTransitionScope<Scene<*>>.() -> ContentTransform?)? = metadata[NavDisplay.PopTransitionKey]
     val predictive: (AnimatedContentTransitionScope<Scene<*>>.(@NavigationEvent.SwipeEdge Int) -> ContentTransform?)? =
         metadata[NavDisplay.PredictivePopTransitionKey]
+    if (forward == null && pop == null && predictive == null) return metadata
     return buildMap {
         putAll(metadata)
         putAll(NavDisplay.transitionSpec { splitTransform() ?: forward?.invoke(this) })

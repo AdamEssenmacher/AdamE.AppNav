@@ -174,7 +174,6 @@ public fun AppNavNavigationShell(
     onBackFailure: (Throwable) -> Unit = { Log.e("AppNav", "Managed Back failed", it) },
     controls: @Composable () -> Unit = {},
 ) {
-    val splitPlaceholder = LocalNavigationSplitPlaceholder.current
     val surface = remember(target.revision) { DisplayedSurface(target) }
     // A layout change waits for a Back gesture under way, in Nav3 or through managed Back, so the callback
     // that started it keeps its enabled state and the Back it completes. The new layout applies once the
@@ -189,7 +188,7 @@ public fun AppNavNavigationShell(
         }
         val window = LocalWindowInfo.current
         val windowShowsBothColumns = remember(window) { derivedStateOf { showsBothColumns(window.containerDpSize) } }
-        val layoutLatch = remember { LayoutLatch(false) }
+        val layoutLatch = remember { LayoutLatch(windowShowsBothColumns.value) }
         val twoPanes = if (inBackGesture.value) layoutLatch.twoPanes else windowShowsBothColumns.value
         SideEffect { if (!inBackGesture.value) layoutLatch.twoPanes = twoPanes }
         twoPanes
@@ -305,7 +304,7 @@ public fun AppNavNavigationShell(
             } else {
                 branchStates.SaveableStateProvider(branch) {
                     MountedStack(expectedPrimary, target.transition, animations, origins, allowPrimaryPreview,
-                        { back(modalBack = false) }, unavailableContent, twoPanes, splitPlaceholder, rootsHaveNoUp = true) {
+                        { back(modalBack = false) }, unavailableContent, twoPanes, rootsHaveNoUp = true) {
                         renderedPrimary = it
                     }
                 }
@@ -499,7 +498,6 @@ private fun MountedStack(
     onBack: () -> Unit,
     unavailableContent: @Composable (MountedEntry) -> Unit,
     twoPanes: Boolean = false,
-    splitPlaceholder: @Composable () -> Unit = {},
     rootsHaveNoUp: Boolean = false,
     onSettled: (StackRender) -> Unit,
 ) {
@@ -517,7 +515,7 @@ private fun MountedStack(
     // owns a distinct NavEntry saveable holder while the old and new compositions exchange places.
     key(epoch) {
         StackScene(stack, presentation, animations, origins, allowBackPreview, onBack, unavailableContent,
-            twoPanes, splitPlaceholder, rootsHaveNoUp) { seen, isStillSettled ->
+            twoPanes, rootsHaveNoUp) { seen, isStillSettled ->
             history.settledStack = seen
             history.isStillSettled = isStillSettled
             onSettled(seen)
@@ -535,7 +533,6 @@ private fun StackScene(
     onBack: () -> Unit,
     unavailableContent: @Composable (MountedEntry) -> Unit,
     twoPanes: Boolean,
-    splitPlaceholder: @Composable () -> Unit,
     rootsHaveNoUp: Boolean,
     onSettled: (StackRender, () -> Boolean) -> Unit,
 ) {
@@ -555,7 +552,7 @@ private fun StackScene(
                 val column = stack.columnOf(index)
                 val metadata = animations.metadataFor(entry, presentation) + (AppNavMountedEntry to entry) +
                     listOfNotNull(column?.let { AppNavSplitColumn to it })
-                NavEntry(entry, contentKey = entry.entryId, metadata = metadata) {
+                NavEntry(entry, contentKey = entry.entryId, metadata = layoutGuarded(metadata)) {
                     val animationScope = LocalNavAnimatedContentScope.current
                     val transition = animationScope.transition
                     val expected = currentStack
@@ -569,7 +566,7 @@ private fun StackScene(
                     }
                     val expanded = expected.isSplit && currentTwoPanes
                     // A selection shown beside its source does not zoom, and an unfold drops a zoom already shown.
-                    val origin = if (expanded) null else origins.pushFor(entry, context, expected.presented)
+                    val origin = if (expanded) null else origins.pushFor(entry, expected.revision, context, expected.presented)
                     val scope = NavigationEntryScope(
                         entry, expected.revision, context, origin,
                         sharedScope, animationScope,
@@ -610,9 +607,9 @@ private fun StackScene(
             entryDecorators = listOf(rememberSaveableStateHolderNavEntryDecorator()),
         )
         val compactColumn = stack.compactColumn
-        val strategies = remember(compactColumn, twoPanes, splitPlaceholder) {
+        val strategies = remember(compactColumn, twoPanes) {
             listOfNotNull(
-                compactColumn?.let { SplitSceneStrategy(twoPanes, it, splitPlaceholder) },
+                compactColumn?.let { SplitSceneStrategy(twoPanes, it) },
                 SinglePaneSceneStrategy(),
             )
         }

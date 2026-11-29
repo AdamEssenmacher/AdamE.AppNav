@@ -133,9 +133,11 @@ internal class NavigationOrigins {
     private data class Origin(val source: MountedEntry, val push: NavigationPresentationTransition)
     private val origins = mutableStateMapOf<MountedEntry, Origin>()
     private var resetRevision = Long.MIN_VALUE
+    private var droppedRevision: Long? = null
     private var dropped = emptySet<MountedEntry>()
 
     fun stage(target: NavigationProjection) {
+        if (target.revision != droppedRevision) dropped = emptySet()
         val transition = target.transition
         if (transition.resetsOrigins && resetRevision != target.revision) {
             origins.clear()
@@ -161,6 +163,7 @@ internal class NavigationOrigins {
         val split = target.split ?: return
         val columns = target.branches.firstOrNull { it.branch == target.selectedBranch }?.entries.orEmpty() +
             split.secondaryEntries
+        droppedRevision = target.revision
         dropped = columns.toSet()
         origins.keys.removeAll(dropped)
     }
@@ -172,10 +175,11 @@ internal class NavigationOrigins {
 
     fun pushFor(
         destination: MountedEntry,
+        revision: Long,
         projection: NavigationPresentationTransition,
         stack: List<MountedEntry>,
     ): NavigationPresentationTransition? {
-        if (projection.resetsOrigins || destination in dropped) return null
+        if (projection.resetsOrigins || (revision == droppedRevision && destination in dropped)) return null
         if (projection.matchingPush(stack)?.second == destination) return projection
         val origin = origins[destination] ?: return null
         val index = stack.indexOf(destination)

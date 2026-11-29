@@ -552,13 +552,20 @@ def verify_split_sideways(probe):
     start_split(probe, folded=False)
     probe.tap("Game A")
     probe.wait_for_log(GAME_A)
-    probe.run("shell", "settings", "put", "system", "accelerometer_rotation", "0")
+    settings = ("shell", "settings")
+    original = {key: probe.run(*settings, "get", "system", key)
+                for key in ("user_rotation", "accelerometer_rotation")}
     try:
-        probe.run("shell", "settings", "put", "system", "user_rotation", "1")
+        probe.run(*settings, "put", "system", "accelerometer_rotation", "0")
+        probe.run(*settings, "put", "system", "user_rotation", "1")
         time.sleep(3)
         probe.wait_for_texts("Page: home", "Page: game-a")
     finally:
-        probe.run("shell", "settings", "put", "system", "user_rotation", "0")
+        for key, value in original.items():
+            if value == "null":
+                probe.run(*settings, "delete", "system", key)
+            else:
+                probe.run(*settings, "put", "system", key, value)
     print("PASS unfolded sideways (883x852 dp) keeps two panes")
 
 
