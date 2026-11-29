@@ -491,8 +491,10 @@ private data class StackRender(
 
 private class LayoutLatch(var twoPanes: Boolean)
 
+private typealias EntryContent = @Composable (@Composable () -> Unit) -> Unit
+
 private class SceneRenderHistory {
-    var shownStack: StackRender? = null
+    var shownRevision: Long? = null
     var settledStack: StackRender? = null
     var isStillSettled: () -> Boolean = { false }
 }
@@ -513,35 +515,43 @@ private fun MountedStack(
     val entryStates = rememberSaveableStateHolder()
     val history = remember { SceneRenderHistory() }
     var lastReset by remember { mutableLongStateOf(0) }
-    val previous = history.shownStack
-    val resetScene = previous != null && previous.revision != stack.revision && presentation.resetsOrigins &&
+    val newRevision = history.shownRevision?.let { it != stack.revision } == true
+    val resetScene = newRevision && presentation.resetsOrigins &&
         (history.settledStack?.copy(revision = stack.revision) != stack || !history.isStillSettled())
     val epoch = if (resetScene) stack.revision else lastReset
 
-    // Move a surviving entry's provider with its content when Nav3's scene is replaced.
-    // An entry still on screen keeps its live registry. Hidden entries restore from the holder.
-    val entryContents = stack.entries.associate { entry ->
-        val entryId = entry.entryId
-        key(entryId) {
-            val content = remember(entryStates) {
-                movableContentOf<@Composable () -> Unit> { body ->
-                    entryStates.SaveableStateProvider(entryId, body)
-                }
+    val retainedContents = remember { mutableMapOf<String, EntryContent>() }
+    val entryContents = remember(stack.entries) {
+        stack.entries.associate { entry ->
+            val entryId = entry.entryId
+            val content = retainedContents[entryId] ?: movableContentOf<@Composable () -> Unit> { body ->
+                entryStates.SaveableStateProvider(entryId, body)
             }
             entryId to content
         }
     }
+    val currentEntryIds by rememberUpdatedState(entryContents.keys)
     val removeEntryState = remember(entryStates) {
-        NavEntryDecorator<MountedEntry>(onPop = entryStates::removeState) { it.Content() }
+        NavEntryDecorator<MountedEntry>(onPop = { key ->
+            // An outgoing scene can report a pop after a replacement scene has reclaimed the entry.
+            if (key is String && key !in currentEntryIds) {
+                retainedContents.remove(key)
+                entryStates.removeState(key)
+            }
+        }) { it.Content() }
     }
     SideEffect {
+        // A popped entry can still be composing its provider while its exit animation runs.
+        // Keep the same movable content available until Nav3 reports that the entry has left.
+        retainedContents.putAll(entryContents)
         if (resetScene) {
-            // Disposing the old scene bypasses Nav3's pop cleanup for entries still in its stack.
-            for (entry in previous.entries) {
-                if (entry.entryId !in entryContents) entryStates.removeState(entry.entryId)
+            // Replacing the entire scene also retires entries that Nav3 never sees as popped.
+            for (entryId in retainedContents.keys - entryContents.keys) {
+                retainedContents.remove(entryId)
+                entryStates.removeState(entryId)
             }
         }
-        history.shownStack = stack
+        history.shownRevision = stack.revision
         lastReset = epoch
     }
     key(epoch) {
@@ -565,7 +575,7 @@ private fun StackScene(
     unavailableContent: @Composable (MountedEntry) -> Unit,
     twoPanes: Boolean,
     rootsHaveNoUp: Boolean,
-    entryContents: Map<String, @Composable (@Composable () -> Unit) -> Unit>,
+    entryContents: Map<String, EntryContent>,
     removeEntryState: NavEntryDecorator<MountedEntry>,
     onSettled: (StackRender, () -> Boolean) -> Unit,
 ) {

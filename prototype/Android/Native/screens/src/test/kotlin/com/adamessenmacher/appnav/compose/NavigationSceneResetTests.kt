@@ -93,6 +93,48 @@ class NavigationSceneResetTests {
         })
     }
 
+    @Test
+    fun rollbackRestoresAnEntryThatIsStillAnimatingOut() {
+        returnDuringPop("rollback")
+    }
+
+    @Test
+    fun pushReusesAnEntryThatIsStillAnimatingOut() {
+        returnDuringPop("push")
+    }
+
+    @Test
+    fun settledPopDiscardsTheRemovedEntryState() {
+        showShell()
+        present(2, "push", home, detail)
+        edit("detail")
+        present(3, "pop", home)
+        compose.onNodeWithText("detail edited").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(listOf(1L, 2L, 3L), observed) }
+
+        present(4, "push", home, detail)
+        compose.onNodeWithText("detail fresh").assertExists()
+    }
+
+    private fun returnDuringPop(operation: String) {
+        showShell()
+        present(2, "push", home, detail)
+        edit("detail")
+
+        compose.mainClock.autoAdvance = false
+        present(3, "pop", home)
+        assertTrue("The incoming home and outgoing detail are both composed", advanceFramesUntil {
+            compose.onAllNodesWithText("home fresh").fetchSemanticsNodes().isNotEmpty() &&
+                compose.onAllNodesWithText("detail edited").fetchSemanticsNodes().isNotEmpty()
+        })
+        compose.runOnIdle { assertEquals(listOf(1L, 2L), observed) }
+
+        present(4, operation, home, detail)
+        compose.mainClock.autoAdvance = true
+        compose.onNodeWithText("detail edited").assertExists()
+        compose.runOnIdle { assertEquals(listOf(1L, 2L, 4L), observed) }
+    }
+
     private fun advanceFramesUntil(condition: () -> Boolean): Boolean {
         repeat(15) {
             compose.mainClock.advanceTimeByFrame()
