@@ -1095,6 +1095,49 @@ public sealed class MauiPresentationTransactionTests
     }
 
     [UIFact]
+    public async Task NativePopOfPreviouslyPresentedPageSurvivesFailedApply()
+    {
+        var nativeOperations = new FaultingNativeOperations();
+        var factory = new InstrumentedRoutePageFactory();
+        var presenter = new MauiNavigationPresenter(factory, nativeOperations: nativeOperations);
+        NavigationState initialState = StackState("home", "detail");
+        await presenter.ApplyAsync(new NavigationPlan(initialState), Context("detail", NavigationState.Empty));
+        var navigationPage = Assert.IsType<NavigationPage>(presenter.CurrentPage);
+        Page detailPage = navigationPage.Navigation.NavigationStack[^1];
+        var reconciliations = new List<NavigationReconciliation>();
+        var reconciliationPublished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        presenter.ReconciliationRequested += (_, args) =>
+        {
+            reconciliations.Add(args.Reconciliation);
+            reconciliationPublished.TrySetResult();
+        };
+        nativeOperations.BlockNextPushAfterMutation = true;
+        nativeOperations.FaultAfterMutation = NativeMutation.PushStack;
+
+        Task apply = presenter.ApplyAsync(
+            new NavigationPlan(StackState("home", "detail", "settings")),
+            Context("settings", initialState)).AsTask();
+        await nativeOperations.BlockedPushAfterMutationStarted.WaitAsync(TimeSpan.FromSeconds(5));
+        Page settingsPage = await MauiNativeNavigationOperations.Instance.PopAsync(navigationPage, animated: false)
+            ?? throw new InvalidOperationException("Expected to pop the pending settings page.");
+        Assert.Same(detailPage, await MauiNativeNavigationOperations.Instance.PopAsync(navigationPage, animated: false));
+        nativeOperations.ReleaseBlockedPushAfterMutation();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => apply);
+        await reconciliationPublished.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        NavigationReconciliation hostBack = Assert.Single(reconciliations);
+        Assert.Same(initialState, hostBack.BaseState);
+        Assert.Equal(NavigationReconciliationSource.HostBack, hostBack.Source);
+        Assert.Equal("home", Assert.Single(Assert.IsType<StackNode>(hostBack.TargetState.ActiveWindow?.Root).Entries).Id);
+        Assert.Equal(["home"], NativeRouteEntryIds(navigationPage));
+        Assert.Equal(1, factory.ReleaseCountFor(detailPage));
+        Assert.Equal(1, factory.ReleaseCountFor(settingsPage));
+        await presenter.StartShutdown();
+        Assert.Equal(1, factory.ReleaseCountFor(detailPage));
+        Assert.Equal(1, factory.ReleaseCountFor(settingsPage));
+    }
+
+    [UIFact]
     public async Task DisposalWhileSuppressedExternalPopIsPendingReleasesEveryPageOnce()
     {
         var nativeOperations = new FaultingNativeOperations();
