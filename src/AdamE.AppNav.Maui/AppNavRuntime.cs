@@ -21,7 +21,10 @@ internal interface IMauiWindowAttachment
     /// </summary>
     bool IsAwaitingReplacement(string windowId);
 
-    bool IsWaitingForWindowRecreation(Window window);
+    /// <summary>
+    /// Observes the managed window on the main thread and reports whether it needs another Created event.
+    /// </summary>
+    bool ObserveWindowAndCheckForRecreation(Window window);
 }
 
 internal interface IAppNavRuntime : IRouterNavigator
@@ -131,5 +134,6 @@ internal sealed class AppNavRuntime(
 
     public bool IsAwaitingReplacement(string windowId) => presenter.IsAwaitingReplacement(windowId);
 
-    public bool IsWaitingForWindowRecreation(Window window) => presenter.IsWaitingForWindowRecreation(window);
+    public bool ObserveWindowAndCheckForRecreation(Window window) =>
+        presenter.ObserveWindowAndCheckForRecreation(window);
 }
