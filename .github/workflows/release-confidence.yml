@@ -40,6 +40,13 @@ env:
   APPNAV_RELEASE_TAG: ${{ inputs.release_tag || '' }}
 
 jobs:
+  oahu-ios-pins:
+    name: OAHU iOS version pins
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 eng/verify-oahu-ios-pins.py
+
   unit-api-allocation:
     name: Unit, API, and allocation contracts
     runs-on: macos-26
