@@ -811,6 +811,7 @@ internal static class PresenterChecks
         int popRecords = 0;
         NavigationState rootState = Shows("foreign-root");
         NavigationState pushedState = Pushed("foreign-root", "routed-top");
+        NavigationState sheetState = Shows("foreign-root", "sheet");
         await using var presenter = Presenter(
             window,
             entry => entry.Id == "foreign-root" ? UIKitPage.InNavigationStack(root) : Page(new ProbeController()),
@@ -824,39 +825,43 @@ internal static class PresenterChecks
                          ?? throw new InvalidOperationException("The root page has no navigation stack.");
 
         navigation.PushViewController(foreign, false);
-        await RequireForeignStackRefusedAsync(pushedState, rootState);
-        await RequireForeignStackRefusedAsync(Shows("foreign-root", "sheet"), rootState);
-        await RequireForeignStackRefusedAsync(Shows("replacement-root"), rootState);
-        await RequireForeignStackRefusedAsync(rootState, rootState, NavigationPlanKind.Refresh);
+        UIViewController[] extendedStack = [root, foreign];
+        await RequireForeignStackRefusedAsync(pushedState, extendedStack);
+        await RequireForeignStackRefusedAsync(sheetState, extendedStack);
+        await RequireForeignStackRefusedAsync(Shows("replacement-root"), extendedStack);
+        await RequireForeignStackRefusedAsync(rootState, extendedStack, NavigationPlanKind.Refresh);
         _ = navigation.PopViewController(false);
-        await ApplyAsync(presenter, pushedState, rootState, token);
-        UIViewController routedTop = navigation.TopViewController
-                                     ?? throw new InvalidOperationException("The routed push has no top controller.");
-        Require(!ReferenceEquals(routedTop, root) && !ReferenceEquals(routedTop, foreign),
-            "Removing the foreign controller did not restore routed pushes.");
 
-        navigation.SetViewControllers([root, foreign], false);
-        await RequireForeignStackRefusedAsync(pushedState, pushedState, NavigationPlanKind.Refresh);
-        navigation.SetViewControllers([root, routedTop], false);
-        await ApplyAsync(presenter, pushedState, pushedState, token, NavigationPlanKind.Refresh);
+        navigation.SetViewControllers([foreign], false);
+        try
+        {
+            await RequireForeignStackRefusedAsync(rootState, [foreign], NavigationPlanKind.Refresh);
+        }
+        finally
+        {
+            navigation.SetViewControllers([root], false);
+        }
+
+        await ApplyAsync(presenter, sheetState, rootState, token);
+        Require(navigation.PresentedViewController is ProbeController,
+            "Restoring the stack did not restore routed sheet presentation.");
+        await ApplyAsync(presenter, rootState, sheetState, token);
 
         async Task RequireForeignStackRefusedAsync(
             NavigationState target,
-            NavigationState current,
+            UIViewController[] expectedStack,
             NavigationPlanKind kind = NavigationPlanKind.Navigate)
         {
             try
             {
-                await ApplyAsync(presenter, target, current, token, kind);
+                await ApplyAsync(presenter, target, rootState, token, kind);
                 throw new InvalidOperationException("The presenter accepted a foreign stack edit.");
             }
             catch (InvalidOperationException failure) when (
                 failure.Message.Contains("changed outside the presenter", StringComparison.Ordinal)) { }
 
             Require(ReferenceEquals(window.RootViewController, navigation)
-                    && navigation.ViewControllers is [var bottom, var top]
-                    && ReferenceEquals(bottom, root)
-                    && ReferenceEquals(top, foreign)
+                    && (navigation.ViewControllers ?? []).SequenceEqual(expectedStack)
                     && navigation.PresentedViewController is null
                     && await NoHostCallAsync(() => popRecords),
                 "The refused operation changed the foreign stack, presented a sheet, or recorded a pop.");
