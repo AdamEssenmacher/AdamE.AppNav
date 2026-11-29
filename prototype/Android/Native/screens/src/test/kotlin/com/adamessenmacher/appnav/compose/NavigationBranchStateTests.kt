@@ -3,6 +3,7 @@ package com.adamessenmacher.appnav.compose
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,6 +25,102 @@ class NavigationBranchStateTests {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test
+    fun reopeningAnEntryRemovedFromTheSelectedTabStartsFresh() {
+        val scene = DetailScene()
+        scene.editDetail()
+        scene.show("inbox", withDetail = false)
+        scene.show("inbox")
+        scene.assertDetail("fresh")
+    }
+
+    @Test
+    fun reopeningAnEntryRemovedFromAHiddenTabStartsFresh() {
+        val scene = DetailScene()
+        scene.editDetail()
+        scene.show("home")
+        scene.show("home", withDetail = false)
+        scene.show("home")
+        scene.show("inbox")
+        scene.assertDetail("fresh")
+    }
+
+    @Test
+    fun selectingAndResettingATabInOneRevisionDiscardsTheRemovedEntryState() {
+        val scene = DetailScene()
+        scene.editDetail()
+        scene.show("home")
+        scene.show("inbox", withDetail = false)
+        scene.show("inbox")
+        scene.assertDetail("fresh")
+    }
+
+    @Test
+    fun aStagedRemovalCanRollBackToTheSameEntryState() {
+        val scene = DetailScene()
+        scene.editDetail()
+        scene.show("home")
+        scene.show("inbox", withDetail = false)
+        scene.show("inbox", operation = "rollback")
+        scene.assertDetail("edited")
+    }
+
+    @Test
+    fun recreationKeepsStateForASurvivingEntry() {
+        val scene = DetailScene()
+        scene.editDetail()
+        scene.show("home")
+        scene.restore()
+        scene.show("inbox", operation = "reattach")
+        scene.assertDetail("edited")
+    }
+
+    @Test
+    fun recreationBetweenRemovalAndReuseDoesNotBringBackOldEntryState() {
+        val scene = DetailScene()
+        scene.editDetail()
+        scene.show("home")
+        scene.show("home", withDetail = false)
+        scene.restore()
+        scene.show("inbox")
+        scene.assertDetail("fresh")
+    }
+
+    private inner class DetailScene {
+        private val home = NavigationBranch("home", "Home", listOf(MountedEntry("home-entry", 0)))
+        private val inbox = NavigationBranch("inbox", "Inbox", listOf(MountedEntry("inbox-entry", 0)))
+        private val inboxWithDetail = inbox.copy(entries = inbox.entries + MountedEntry("detail-5", 0))
+        private val target = mutableStateOf(NavigationProjection(1, "inbox", true, listOf(home, inboxWithDetail), "", emptyList()))
+        private val restoration = StateRestorationTester(compose)
+
+        init {
+            restoration.setContent { AppNavNavigationShell(target.value, report = {}, unavailableContent = { EditableEntry(it) }) }
+        }
+
+        fun editDetail() {
+            compose.onNodeWithText("detail-5 fresh").performClick()
+            assertDetail("edited")
+        }
+
+        fun show(branch: String, withDetail: Boolean = true, operation: String = "") {
+            compose.runOnIdle {
+                target.value = target.value.copy(
+                    revision = target.value.revision + 1,
+                    selectedBranch = branch,
+                    branches = listOf(home, if (withDetail) inboxWithDetail else inbox),
+                    transition = NavigationPresentationTransition(operation = operation),
+                )
+            }
+            compose.waitForIdle()
+        }
+
+        fun restore() = restoration.emulateSavedInstanceStateRestore()
+
+        fun assertDetail(state: String) {
+            compose.onNodeWithText("detail-5 $state").assertExists()
+        }
+    }
+
+    @Test
     fun restoreKeepsSurvivingBranchStateAndDiscardsRemovedBranchState() {
         val home = NavigationBranch("home", "Home", listOf(MountedEntry("home-entry", 0)))
         val inbox = NavigationBranch("inbox", "Inbox", listOf(MountedEntry("inbox-entry", 0)))
@@ -34,12 +131,7 @@ class NavigationBranchStateTests {
         val restoration = StateRestorationTester(compose)
         restoration.setContent {
             val target by remember { initialTarget }
-            AppNavNavigationShell(target, report = {}, unavailableContent = { entry ->
-                var edited by rememberSaveable { mutableStateOf(false) }
-                TextButton(onClick = { edited = true }) {
-                    Text("${entry.entryId} ${if (edited) "edited" else "fresh"}")
-                }
-            })
+            AppNavNavigationShell(target, report = {}, unavailableContent = { EditableEntry(it) })
         }
 
         compose.onNodeWithText("inbox-entry fresh").performClick()
@@ -56,5 +148,13 @@ class NavigationBranchStateTests {
             restored.value = restored.value.copy(revision = 4, selectedBranch = "inbox", branches = both)
         }
         compose.onNodeWithText("inbox-entry fresh").assertExists()
+    }
+
+    @Composable
+    private fun EditableEntry(entry: MountedEntry) {
+        var edited by rememberSaveable { mutableStateOf(false) }
+        TextButton(onClick = { edited = true }) {
+            Text("${entry.entryId} ${if (edited) "edited" else "fresh"}")
+        }
     }
 }
