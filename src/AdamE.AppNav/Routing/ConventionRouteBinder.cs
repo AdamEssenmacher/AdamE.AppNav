@@ -126,7 +126,7 @@ TRoute>
         {
             PropertyInfo property = _pathProperties[parameter];
             string? value = RouteValueFormatting.Format(
-                property.GetValue(route),
+                ReadProperty(property, route),
                 property.PropertyType,
                 parameter,
                 codecs);
@@ -138,7 +138,7 @@ TRoute>
         var query = new List<string>();
         foreach (ConventionQueryBinding binding in _queryBindings)
             query.AddRange(from value in RouteValueFormatting.FormatMany(
-                    binding.Property.GetValue(route),
+                    ReadProperty(binding.Property, route),
                     binding.Property.PropertyType,
                     binding.QueryName,
                     codecs,
@@ -162,6 +162,9 @@ TRoute>
 
         return query.Count == 0 ? path : $"{path}?{string.Join("&", query)}";
     }
+
+    private static object? ReadProperty(PropertyInfo property, TRoute route)
+        => property.GetValue(route, BindingFlags.DoNotWrapExceptions, binder: null, index: null, culture: null);
 
     private static Dictionary<string, PropertyInfo> GetPublicProperties()
     {
