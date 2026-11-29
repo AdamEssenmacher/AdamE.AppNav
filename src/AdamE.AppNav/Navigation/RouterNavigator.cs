@@ -155,7 +155,7 @@ internal sealed class RouterNavigator : IRouterNavigator
             await _operationLock.ReserveReconciliation().EnterAsync(operationCancellation).ConfigureAwait(false);
             lockTaken = true;
             operationCancellation.ThrowIfCancellationRequested();
-            return await ReconcileAdmittedAsync(reconciliation, operationCancellation).ConfigureAwait(false);
+            return await ReconcileCoreAsync(reconciliation, operationCancellation).ConfigureAwait(false);
         }
         finally
         {
@@ -271,17 +271,6 @@ internal sealed class RouterNavigator : IRouterNavigator
 
         Task shutdown = StartShutdown();
         return shutdown.IsCompletedSuccessfully ? ValueTask.CompletedTask : new ValueTask(shutdown);
-    }
-
-    private ValueTask<NavigationResult> ReconcileAdmittedAsync(
-        NavigationReconciliation reconciliation,
-        CancellationToken cancellationToken)
-    {
-        RouterNavigationRequest request = RouterNavigationRequest.FromRoute(
-            reconciliation.Route ?? new ReconciledRoute(),
-            NavigationRequestSource.HostReconciliation);
-
-        return ReconcileCoreAsync(request, reconciliation, cancellationToken);
     }
 
     private async ValueTask<NavigationResult> NavigateCoreAsync(
@@ -538,7 +527,6 @@ internal sealed class RouterNavigator : IRouterNavigator
     }
 
     private async ValueTask<NavigationResult> ReconcileCoreAsync(
-        RouterNavigationRequest request,
         NavigationReconciliation reconciliation,
         CancellationToken cancellationToken)
     {
@@ -546,7 +534,6 @@ internal sealed class RouterNavigator : IRouterNavigator
         using RouterNavigationActivityScope activity =
             _diagnostics.StartActivity("Navigation.Reconcile", operationId, reconciliation.Source.ToString());
         var startedAt = Stopwatch.GetTimestamp();
-        AppRoute route = request.Route ?? new ReconciledRoute();
         var plan = new NavigationPlan(reconciliation.TargetState, NavigationPlanKind.Reconcile, reconciliation.Reason);
 
         _diagnostics.WriteLazy(
@@ -584,15 +571,20 @@ internal sealed class RouterNavigator : IRouterNavigator
             if (_entryLeases is not null)
                 RouteEntryLeaseRegistry.ValidateUniqueEntryIds(plan.TargetState, "Navigation reconciliation");
 
-            AppRoute finalRoute = ResolvePresentedRoute(plan.TargetState, request.WindowId, route);
-            RouterNavigationRequest finalizedRequest = request;
-            await ApplyPlanWithDiagnosticsAsync(plan, finalizedRequest, finalRoute, operationId, cancellationToken)
+            string? windowId = reconciliation.WindowId ??
+                FindChangedReconciliationWindowId(reconciliation.BaseState, plan.TargetState);
+            WindowNode? window = windowId is null ? plan.TargetState.ActiveWindow : plan.TargetState.FindWindow(windowId);
+            AppRoute fallbackRoute = reconciliation.Route ?? new ReconciledRoute();
+            AppRoute finalRoute = PresentedRouteResolver.FindPresentedRoute(window) ?? fallbackRoute;
+            var request = RouterNavigationRequest.FromRoute(
+                fallbackRoute, NavigationRequestSource.HostReconciliation, windowId);
+            await ApplyPlanWithDiagnosticsAsync(plan, request, finalRoute, operationId, cancellationToken)
                 .ConfigureAwait(false);
 
             CurrentState = plan.TargetState;
             _entryLeases?.Commit(CurrentState);
             History = History.Push(
-                CreateHistoryEntry(finalizedRequest, finalRoute, CurrentState),
+                CreateHistoryEntry(request, finalRoute, CurrentState),
                 _maxHistoryEntries);
             RecordPresentationSettlement(CurrentState, plan.Kind, operationId);
 
@@ -730,7 +722,7 @@ internal sealed class RouterNavigator : IRouterNavigator
                 lockTaken = true;
                 shutdownToken.ThrowIfCancellationRequested();
                 operationContext = EnterOperationContext();
-                await ReconcileAdmittedAsync(reconciliation, shutdownToken).ConfigureAwait(false);
+                await ReconcileCoreAsync(reconciliation, shutdownToken).ConfigureAwait(false);
             }
             finally
             {
@@ -757,6 +749,35 @@ internal sealed class RouterNavigator : IRouterNavigator
         NavigationState state)
     {
         return new NavigationHistoryEntry(request, route, state);
+    }
+
+    private static string? FindChangedReconciliationWindowId(NavigationState baseState, NavigationState targetState)
+    {
+        if (baseState.Windows.Count <= 1 && targetState.Windows.Count <= 1)
+            return null;
+
+        string? changedWindowId = null;
+        foreach (WindowNode window in targetState.Windows)
+        {
+            if (ReferenceEquals(window, baseState.FindWindow(window.Id)))
+                continue;
+            if (changedWindowId is not null)
+                return null;
+
+            changedWindowId = window.Id;
+        }
+
+        foreach (WindowNode window in baseState.Windows)
+        {
+            if (targetState.FindWindow(window.Id) is not null)
+                continue;
+            if (changedWindowId is not null)
+                return null;
+
+            changedWindowId = window.Id;
+        }
+
+        return changedWindowId;
     }
 
     private static AppRoute ResolvePresentedRoute(
